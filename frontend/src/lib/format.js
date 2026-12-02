@@ -108,6 +108,7 @@ export function auditActionLabel(action) {
     delete_user: '删除成员',
     create_task: '创建任务',
     update_task: '修改任务',
+    maintenance_rollback: '启用历史版本',
     delete_task: '删除任务',
     archive_task: '删除任务',
     run_task: '发起运行',

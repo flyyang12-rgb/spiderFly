@@ -4,6 +4,26 @@ import { triggerOptions } from '../../lib/constants'
 import { emptyPlan, validatePlan } from '../../lib/plans'
 import { request } from '../../lib/api'
 
+function isVersionConflict(error) {
+  return error.status === 409 && error.message.includes('其他伙伴修改')
+}
+
+function taskSettings(task) {
+  return JSON.stringify({
+    id: task.id, app_id: task.app_id,
+    name: task.name || '', description: task.description || '',
+    timeout_seconds: task.timeout_seconds ?? 600,
+    enabled: Boolean(task.enabled),
+    notify_on_success: Boolean(task.notify_on_success),
+    notify_on_failure: Boolean(task.notify_on_failure),
+    failure_screenshot: Boolean(task.failure_screenshot),
+    target_host_id: task.target_host_id ?? null,
+    trigger_type: task.trigger_type, trigger_config: task.trigger_config || {},
+  }, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)))
+    : value)
+}
+
 function manualRequestId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
   return 'task-manual-' + [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -234,17 +254,30 @@ export function useTasks({
     const validSession = operation()
     const editor = editorGeneration
     const current = () => validSession() && editor === editorGeneration
+    const originalSettings = editingTask.value ? taskSettings(editingTask.value) : null
+    const taskId = editingTask.value?.id
+    const payload = taskPayload()
     try {
       const method = editingTask.value ? 'PATCH' : 'POST'
       const path = editingTask.value ? '/tasks/' + editingTask.value.id : '/tasks'
-      await api(path, { method, body: JSON.stringify(taskPayload()) })
+      try {
+        await api(path, { method, body: JSON.stringify(payload) })
+      } catch (error) {
+        if (!originalSettings || !isVersionConflict(error) || !current()) throw error
+        const latest = (await api('/tasks')).find(task => task.id === taskId)
+        if (!current()) return
+        // A code-version activation changes the revision without changing these
+        // settings. Retry once only when no saved setting would be overwritten.
+        if (!latest || taskSettings(latest) !== originalSettings || latest.version <= payload.version) throw error
+        await api(path, { method, body: JSON.stringify({ ...payload, version: latest.version }) })
+      }
       if (!current()) return
       taskModalOpen.value = false
       showToast('success', '任务已更新')
       await loadAll({ quiet: true, includeAdmin: false })
     } catch (error) {
       if (!current() || error.name === 'AbortError') return
-      if (error.status === 409 && error.message.includes('其他伙伴修改')) {
+      if (isVersionConflict(error)) {
         showToast('error', '这项任务已被其他人修改', '输入已保留，请核对最新设置后重新编辑')
       } else {
         reportError(error, '保存失败')

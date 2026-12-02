@@ -8,7 +8,8 @@ const names={request:'原始要求',summary:'用途',input:'输入',urls:'站点
 const origins={user:'用户要求',inferred:'从代码推断',unspecified:'未说明'}
 const labels={candidate:'未运行，等待确认',pending:'等待验证',testing:'正在验证',repairing:'正在修复',conflict:'需要确认差异',ready:'验证通过，等待确认',activated:'已启用',failed:'更新失败',cancelled:'已取消',interrupted:'已中断'}
 const latestUpdate=computed(()=>state.value?.updates?.[0])
-const updateNotice=computed(()=>state.value ? updateContext(state.value,latestUpdate.value) : null)
+const activeVersion=computed(()=>state.value?.versions.find(v=>v.id===state.value.active_version_id))
+const updateNotice=computed(()=>state.value && !['activated','cancelled'].includes(latestUpdate.value?.status) ? updateContext(state.value,latestUpdate.value) : null)
 const uploadNotice=ref(''), loadError=ref('')
 const dependencyDecisions=ref([]), dependencyStatus=ref('idle')
 let timer,alive=true
@@ -27,7 +28,7 @@ async function upload(){
  }catch(e){error.value=e.message}finally{busy.value=false}
 }
 async function action(path){busy.value=true;error.value='';uploadNotice.value='';try{await api(path,{method:'POST'});await load()}catch(e){error.value=e.message}finally{busy.value=false}}
-async function rollback(id){busy.value=true;error.value='';try{const r=await fetch(`/api/maintenance/tasks/${props.taskId}/rollback/${id}`,{method:'POST',credentials:'include'});const v=await r.json();if(!r.ok)throw new Error(v.detail||'回退失败');await load()}catch(e){error.value=e.message}finally{busy.value=false}}
+async function rollback(id){busy.value=true;error.value='';uploadNotice.value='';try{const r=await fetch(`/api/maintenance/tasks/${props.taskId}/rollback/${id}`,{method:'POST',credentials:'include'});const v=await r.json();if(!r.ok)throw new Error(v.detail||'启用失败');await load()}catch(e){error.value=e.message}finally{busy.value=false}}
 async function activate(id){await action(`/updates/${id}/activate`)}
 async function dismiss(id){await action(`/updates/${id}/stop`)}
 function formatted(value){return value==null?'未说明':typeof value==='object'?JSON.stringify(value):String(value)}
@@ -57,10 +58,10 @@ onBeforeUnmount(()=>{alive=false;clearInterval(timer)})
  <section class="task-versions" v-if="state">
   <p v-if="error" role="alert">{{error}}</p>
   <p v-if="loadError" role="alert">{{loadError}}</p>
+  <p v-if="activeVersion" class="version-update-notice" role="status"><strong>当前启用 v{{activeVersion.sequence}}</strong></p>
   <p v-if="uploadNotice && (!latestUpdate || ['pending','testing','repairing'].includes(latestUpdate.status))" class="version-update-notice" role="status">{{uploadNotice}}</p>
   <div v-if="updateNotice" class="version-update-notice" :class="{ 'needs-attention': updateNotice.repaired || ['repairing','failed','ready'].includes(latestUpdate.status) }" role="status">
    <strong>{{updateNotice.title}}</strong>
-   <small>{{updateNotice.current}}</small>
    <div v-if="['candidate','ready'].includes(latestUpdate.status)" class="version-notice-actions"><button class="button compact" :disabled="busy" @click="activate(latestUpdate.id)">确认使用 v{{latestUpdate.sequence}}</button><button class="button ghost compact" :disabled="busy" @click="dismiss(latestUpdate.id)">暂不使用</button></div>
    <details v-if="(updateNotice.repaired || ['repairing','failed'].includes(latestUpdate.status)) && updateNotice.originalLog"><summary>查看上传版本的验证信息</summary><pre>{{updateNotice.originalLog}}</pre></details>
   </div>
@@ -98,7 +99,7 @@ onBeforeUnmount(()=>{alive=false;clearInterval(timer)})
         <span v-if="v.origin==='repair'||v.kind==='repair'" class="version-badge">自动修复</span>
         <span v-else-if="v.origin==='manual_candidate'||v.kind==='manual_candidate'||v.origin==='upload'||v.kind==='upload'" class="version-badge">手动上传</span>
         <span v-else-if="v.origin==='ai_candidate'||v.kind==='ai_candidate'" class="version-badge">AI 建议</span>
-        <span v-else-if="v.origin==='rollback'||v.kind==='rollback'" class="version-badge">历史内容副本</span>
+        <span v-else-if="v.origin==='rollback'||v.kind==='rollback'" class="version-badge">历史版本启用</span>
        </div>
        <div class="version-meta"><span>运行环境：{{v.runtime||'原任务环境'}}</span><span>基于：{{versionBase(v)}}</span></div>
        <p v-if="repairFor(state,v)" class="version-lineage">验证未通过，已生成修复版 v{{repairFor(state,v).sequence}}</p>
@@ -108,7 +109,7 @@ onBeforeUnmount(()=>{alive=false;clearInterval(timer)})
        <a class="version-action" :href="`/api/task-versions/versions/${v.id}/download`"><span aria-hidden="true">↓</span> 下载 PY</a>
        <button type="button" class="version-action" :aria-expanded="detail===v.id" @click="detail=detail===v.id?null:v.id">{{detail===v.id?'收起':'详情'}}</button>
        <template v-if="['candidate','ready'].includes(v.update_status)&&v.update_id"><button type="button" class="version-action" :disabled="busy" @click="dismiss(v.update_id)">暂不使用</button><button type="button" class="version-action activate" :disabled="busy" @click="activate(v.update_id)">确认使用</button></template>
-       <button type="button" class="version-action rollback" v-else-if="v.approved&&v.id!==state.active_version_id" :disabled="busy" @click="rollback(v.id)">复制此版并启用</button>
+       <button type="button" class="version-action rollback" v-else-if="v.approved&&v.id!==state.active_version_id" :disabled="busy" @click="rollback(v.id)">启用此版本</button>
       </div>
       <div class="version-detail" v-if="detail===v.id">
        <div class="version-detail-heading"><strong>保存的任务信息</strong><small>随 v{{v.sequence}} 一起保存</small></div>
@@ -146,6 +147,26 @@ onBeforeUnmount(()=>{alive=false;clearInterval(timer)})
 .version-upload{display:grid;gap:14px;margin-bottom:16px;padding:16px;border:1px solid #dce8e0;border-radius:12px;background:#f8fbf9}.version-upload-heading{display:flex;align-items:baseline;gap:9px}.version-upload-heading strong{font-size:14px;color:#244831}.version-upload-heading small{color:#7a8b80}.version-upload-grid{display:grid;grid-template-columns:1fr 1fr;gap:13px}.version-upload label{display:grid;gap:7px;color:#466653;font-weight:600}.version-upload .upload-requirements{grid-column:1/-1}.version-upload textarea,.version-upload input:not([type="file"]){box-sizing:border-box;width:100%;padding:9px 10px;border:1px solid #d6e1da;border-radius:8px;background:#fff;color:#263c2f;font:inherit;font-weight:400;outline:none}.version-upload textarea:focus,.version-upload input:not([type="file"]):focus{border-color:#70b68c;box-shadow:0 0 0 3px rgba(72,158,106,.1)}.version-file-picker{position:relative;display:grid!important;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;gap:10px!important;min-height:64px;box-sizing:border-box;padding:10px 11px;border:1px dashed #c9d9ce;border-radius:10px;background:#fff;cursor:pointer}.version-file-picker:hover,.version-file-picker:focus-within{border-color:#70b68c;box-shadow:0 0 0 3px rgba(72,158,106,.08)}.version-file-picker.selected{border-style:solid;border-color:#9dcfae;background:#f8fdf9}.version-file-picker>input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}.version-file-mark{display:grid;width:38px;height:38px;place-items:center;border-radius:8px;background:#e7f6ec;color:#08783d;font-size:11px;font-weight:800}.version-file-picker>span:nth-of-type(2){display:grid;min-width:0;gap:3px}.version-file-picker>span strong,.version-file-picker>span small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.version-file-picker>span strong{color:#294c36;font-size:12px}.version-file-picker>span small{color:#7e8e84;font-size:11px;font-weight:400}.version-file-picker>b{color:#08783d;font-size:11px;white-space:nowrap}.version-upload-actions{display:flex;justify-content:flex-end;gap:8px}
 .version-list{position:relative;display:grid;gap:9px}.version-card{position:relative;display:grid;grid-template-columns:minmax(210px,1fr) auto;align-items:center;gap:12px;padding:13px 14px 13px 29px;border:1px solid #e0e8e2;border-radius:11px;background:#fff}.version-card::before{content:"";position:absolute;left:13px;top:-10px;bottom:-10px;width:1px;background:#dce6df}.version-card:first-child::before{top:50%}.version-card:last-child::before{bottom:50%}.version-marker{position:absolute;left:9px;top:50%;z-index:1;width:9px;height:9px;border:2px solid #fff;border-radius:50%;background:#a7b3ab;box-shadow:0 0 0 1px #cad7ce;transform:translateY(-50%)}.version-card.is-current{border-color:#b9ddc6;background:#fbfefc;box-shadow:inset 3px 0 0 #20a35a}.version-card.is-current .version-marker{background:#18a556;box-shadow:0 0 0 1px #76c893}.version-card.is-pending{border-color:#efd7ab;background:#fffaf1}.version-card.is-pending .version-marker{background:#d6922f;box-shadow:0 0 0 1px #e1bc7f}.version-card-main{min-width:0}.version-identity{display:flex;align-items:center;gap:8px}.version-identity strong{font-size:15px;color:#203b2b}.version-badge{display:inline-flex;align-items:center;padding:3px 7px;border-radius:999px;background:#eff2f0;color:#6e7b73;font-size:11px;font-weight:700}.version-badge.is-current{background:#e5f7eb;color:#07823e}.version-badge.is-approved{background:#edf5ef;color:#447458}.version-badge.is-pending{background:#fff0d4;color:#9a5b07}.version-meta{display:flex;flex-wrap:wrap;gap:7px 16px;margin-top:6px;color:#839087;font-size:11px}.version-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px}.version-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:30px;box-sizing:border-box;padding:5px 9px;border:1px solid transparent;border-radius:7px;background:transparent;color:#406450;font:inherit;text-decoration:none;cursor:pointer;white-space:nowrap;transition:background .16s ease,border-color .16s ease,color .16s ease}.version-action:hover{border-color:#d8e4dc;background:#f3f8f4;color:#087a3d}.version-action.activate{border-color:#98cfab;background:#edf9f1;color:#08783d;font-weight:700}.version-action.rollback{color:#8d5b35}.version-action.rollback:hover{border-color:#ead9ca;background:#fff8f1;color:#7c431b}.version-action:disabled{cursor:not-allowed;opacity:.5}.version-detail{grid-column:1/-1;margin:1px 0 0;padding-top:13px;border-top:1px solid #e5ece7}.version-detail-heading{display:flex;align-items:baseline;gap:9px;margin-bottom:9px}.version-detail-heading strong{font-size:12px;color:#315741}.version-detail-heading small{color:#8b9890}.version-requirements{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}.version-requirements article{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;padding:10px 12px;border:1px solid #e1e9e3;border-radius:9px;background:#fff}.version-requirements article>span{padding:3px 7px;border-radius:6px;background:#edf6f0;color:#37704d;font-size:11px;font-weight:700}.version-requirements article>strong{min-width:0;color:#263d2f;font-size:13px;font-weight:600;overflow-wrap:anywhere}.version-requirements article>small{color:#8a978f;font-size:10px;white-space:nowrap}.version-empty-requirements{padding:15px;border:1px dashed #dce5df;border-radius:8px;color:#7d8b82;text-align:center}
 .task-versions>details:not(.version-section) pre{max-height:260px;overflow:auto;white-space:pre-wrap;background:#f0f4f1;padding:12px}.task-versions>details:not(.version-section) article{border-top:1px solid #e0e9e3;padding:8px 0}
+/* The editor has a narrow column even on a wide screen. */
+.version-action { border-color: #d6e1da; background: #fff; }
+.version-action:hover { border-color: #9fc5ad; background: #f3f8f4; }
+.version-action.rollback { border-color: #a6cbb3; background: #f4faf6; color: #08783d; }
+.version-action.rollback:hover { border-color: #70b68c; background: #eaf7ee; color: #066b31; }
+.version-action:focus-visible { outline: 2px solid #00913966; outline-offset: 2px; }
+.task-versions { min-width: 0; max-width: 100%; container-type: inline-size; }
+.version-section, .version-section-body, .version-list, .version-upload, .version-detail { min-width: 0; }
+.version-card { min-width: 0; grid-template-columns: minmax(0, 1fr) auto; }
+.version-identity, .version-actions, .version-toolbar, .version-upload-heading, .summary-copy { flex-wrap: wrap; }
+.version-upload-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.version-upload label { min-width: 0; }
+.version-requirements { grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }
+@container (max-width: 620px) {
+  .version-card { grid-template-columns: minmax(0, 1fr); }
+  .version-actions { justify-content: flex-start; }
+  .version-upload-grid { grid-template-columns: minmax(0, 1fr); }
+  .version-upload .upload-requirements { grid-column: auto; }
+  .version-requirements article > small { white-space: normal; }
+}
 @media (max-width:720px){.version-section-body{padding:14px}.summary-copy{align-items:flex-start;flex-direction:column;gap:2px}.version-toolbar{align-items:flex-start}.version-card{grid-template-columns:1fr;padding-left:27px}.version-actions{justify-content:flex-start}.version-upload-grid{grid-template-columns:1fr}.version-upload .upload-requirements{grid-column:auto}}
 @media (prefers-reduced-motion:reduce){.version-section-summary,.summary-chevron,.version-action{transition:none}}
 </style>

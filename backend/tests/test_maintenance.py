@@ -113,14 +113,15 @@ class MaintenanceTests(unittest.TestCase):
         original_source=db.fetch_one('SELECT source FROM task_code_versions WHERE id=?',(original['id'],))['source']
         m.rollback(self.task_id,original['id'],req,self.user)
         first_rollback=m.policy_view(self.task_id)
-        self.assertEqual(first_rollback['versions'][0]['kind'],'rollback')
-        self.assertEqual(db.fetch_one('SELECT source FROM task_code_versions WHERE id=?',(first_rollback['versions'][0]['id'],))['source'],original_source)
-        self.assertGreater(first_rollback['versions'][0]['sequence'],candidate['sequence'])
+        self.assertEqual(first_rollback['policy']['active_version_id'],original['id'])
+        self.assertEqual(len(first_rollback['versions']),len(view['versions']))
+        self.assertEqual(db.fetch_one('SELECT source FROM task_code_versions WHERE id=?',(original['id'],))['source'],original_source)
         self.complete_rerun()
         m.rollback(self.task_id,original['id'],req,self.user)
         final=m.policy_view(self.task_id)
         self.assertEqual(final['policy']['runtime'],'native')
-        self.assertGreater(final['versions'][0]['sequence'],first_rollback['versions'][0]['sequence'])
+        self.assertEqual(final['policy']['active_version_id'],original['id'])
+        self.assertEqual(final['versions'],first_rollback['versions'])
         self.assertEqual(Path(db.fetch_one('SELECT script_path FROM rpa_apps')['script_path']).read_text('utf-8'),original_source)
 
     def test_model_cannot_relax_frozen_acceptance_to_pass_empty_output(self):

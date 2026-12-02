@@ -7,6 +7,7 @@ from tests import test_maintenance as fixtures
 GOOD,CONTRACT=fixtures.GOOD,fixtures.CONTRACT
 from app import task_versions as v, database as db, maintenance as m, ai_settings
 from starlette.requests import Request
+from fastapi import HTTPException
 
 class VersionTests(unittest.TestCase):
     def setUp(self):
@@ -50,6 +51,84 @@ class VersionTests(unittest.TestCase):
         active = v.context(self.task_id)
         self.assertEqual(active['version'], 2)
         self.assertEqual(db.fetch_one('SELECT approved FROM task_code_versions WHERE id=?',(row['id'],))['approved'],1)
+
+    def test_switch_existing_versions_keeps_code_rows_files_and_settings(self):
+        update=self.submit_version(origin='manual_candidate');self.activate(update)
+        second=v.context(self.task_id)['version_id']
+        db.execute("UPDATE tasks SET description='keep settings',trigger_type='daily',trigger_config=?,enabled=0 WHERE id=?",
+                   (json.dumps({'time':'09:30'}),self.task_id))
+        versions=db.fetch_all('SELECT * FROM task_code_versions ORDER BY id')
+        files={str(p):p.read_bytes() for p in self.root.rglob('*.py')}
+        req=Request({'type':'http','headers':[]})
+        for version_id in (self.base,second,self.base,second,self.base):
+            result=m.rollback(self.task_id,version_id,req,self.user)
+            self.assertEqual(result['policy']['active_version_id'],version_id)
+            self.assertEqual(db.fetch_all('SELECT * FROM task_code_versions ORDER BY id'),versions)
+            self.assertEqual({str(p):p.read_bytes() for p in self.root.rglob('*.py')},files)
+        saved=db.fetch_one('SELECT description,trigger_type,trigger_config,enabled FROM tasks WHERE id=?',(self.task_id,))
+        self.assertEqual(saved,{'description':'keep settings','trigger_type':'daily','trigger_config':json.dumps({'time':'09:30'}),'enabled':0})
+        self.assertEqual(v.context(self.task_id)['version'],1)
+
+    def test_enabling_current_version_is_a_noop_and_keeps_pending_candidate(self):
+        update=self.submit_version(origin='manual_candidate');self.activate(update)
+        active=v.context(self.task_id)['version_id']
+        candidate=self.submit_version(source=self.path.read_text('utf-8')+'\n# pending',origin='manual_candidate')
+        task=db.fetch_one('SELECT * FROM tasks WHERE id=?',(self.task_id,))
+        policy=db.fetch_one('SELECT * FROM maintenance_policies WHERE task_id=?',(self.task_id,))
+        audits=db.fetch_all('SELECT * FROM audit_logs')
+        m.rollback(self.task_id,active,Request({'type':'http','headers':[]}),self.user)
+        self.assertEqual(db.fetch_one('SELECT * FROM tasks WHERE id=?',(self.task_id,)),task)
+        self.assertEqual(db.fetch_one('SELECT * FROM maintenance_policies WHERE task_id=?',(self.task_id,)),policy)
+        self.assertEqual(db.fetch_all('SELECT * FROM audit_logs'),audits)
+        self.assertEqual(db.fetch_one('SELECT status FROM task_version_updates WHERE id=?',(candidate['id'],))['status'],'candidate')
+
+    def test_upload_after_switch_uses_highest_saved_sequence(self):
+        update=self.submit_version(origin='manual_candidate');self.activate(update)
+        m.rollback(self.task_id,self.base,Request({'type':'http','headers':[]}),self.user)
+        next_update=self.submit_version(source=self.path.read_text('utf-8')+'\n# new content',origin='manual_candidate')
+        self.assertEqual(next_update['version'],3)
+        self.assertEqual(db.fetch_one('SELECT COUNT(*) AS n FROM task_code_versions')['n'],3)
+
+    def test_switch_and_its_audit_are_atomic(self):
+        update=self.submit_version(origin='manual_candidate');self.activate(update)
+        task=db.fetch_one('SELECT * FROM tasks WHERE id=?',(self.task_id,))
+        policy=db.fetch_one('SELECT * FROM maintenance_policies WHERE task_id=?',(self.task_id,))
+        with patch.object(m,'write_audit',side_effect=RuntimeError('synthetic audit failure')):
+            with self.assertRaisesRegex(RuntimeError,'synthetic audit failure'):
+                m.rollback(self.task_id,self.base,Request({'type':'http','headers':[]}),self.user)
+        self.assertEqual(db.fetch_one('SELECT * FROM tasks WHERE id=?',(self.task_id,)),task)
+        self.assertEqual(db.fetch_one('SELECT * FROM maintenance_policies WHERE task_id=?',(self.task_id,)),policy)
+        self.assertEqual(db.fetch_one('SELECT COUNT(*) AS n FROM task_code_versions')['n'],2)
+
+    def test_switch_preserves_running_and_completed_execution_snapshots(self):
+        update=self.submit_version(origin='manual_candidate');self.activate(update)
+        with db.transaction() as conn:snapshot=m.capture_snapshot(conn,self.task_id)
+        for status in ('running','success','pending'):
+            db.execute('INSERT INTO executions(task_id,status,maintenance_snapshot,created_at,trigger_source) VALUES(?,?,?,?,?)',
+                       (self.task_id,status,snapshot,db.utc_now(),'schedule'))
+        m.rollback(self.task_id,self.base,Request({'type':'http','headers':[]}),self.user)
+        rows=db.fetch_all('SELECT status,maintenance_snapshot FROM executions ORDER BY id')
+        self.assertEqual(rows[0]['maintenance_snapshot'],snapshot)
+        self.assertEqual(rows[1]['maintenance_snapshot'],snapshot)
+        self.assertEqual(json.loads(rows[2]['maintenance_snapshot'])['code_version_id'],self.base)
+
+    def test_switch_rejects_missing_historical_environment(self):
+        update=self.submit_version(origin='manual_candidate');self.activate(update)
+        active=v.context(self.task_id)['version_id']
+        db.execute("UPDATE task_version_details SET env_path=? WHERE version_id=?",(str(self.root/'missing-env'),self.base))
+        with self.assertRaisesRegex(HTTPException,'原版本运行环境不存在'):
+            m.rollback(self.task_id,self.base,Request({'type':'http','headers':[]}),self.user)
+        self.assertEqual(v.context(self.task_id)['version_id'],active)
+        self.assertEqual(db.fetch_one('SELECT COUNT(*) AS n FROM task_code_versions')['n'],2)
+
+    def test_operator_cannot_enable_an_existing_version(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app import security
+        app=FastAPI();app.include_router(m.router)
+        app.dependency_overrides[security.ready_user]=lambda:self.users[1]
+        with TestClient(app) as client:
+            self.assertEqual(client.post(f'/api/maintenance/tasks/{self.task_id}/rollback/{self.base}').status_code,403)
 
     def test_pending_switches_full_snapshot_running_and_history_do_not(self):
         ids=[]
