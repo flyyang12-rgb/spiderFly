@@ -95,9 +95,13 @@ def _current(task, config):
     unavailable = {s["id"] for s in data.get("sources", []) if s["status"] == "unavailable"}
     if task["source_id"] in unavailable:
         return False
-    return any(_key(latest) == _key(task) and not latest.get("sync_error")
-               and latest.get("latest_run") and review._fingerprint(latest, config) == review._fingerprint(task, config)
-               for latest in data["tasks"])
+    for latest in data["tasks"]:
+        if (_key(latest) == _key(task) and not latest.get("sync_error") and latest.get("latest_run")
+                and review._fingerprint(latest, config) == review._fingerprint(task, config)):
+            # A manual retry may replace a judgment for this same run. Recheck
+            # the cached result too, so a pending/new verdict supersedes it.
+            return review.evaluate_task(latest, config) == task.get("evaluation")
+    return False
 
 
 def _observe(task, data):

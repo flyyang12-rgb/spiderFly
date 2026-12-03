@@ -3,6 +3,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch, MagicMock
@@ -181,6 +182,93 @@ class JudgeTests(unittest.TestCase):
         review._perform(*queued[1:])
         self.assertEqual(review.evaluate_task(value, CONFIG)['kind'], 'success')
         self.assertEqual(review.evaluate_task(value, CONFIG)['hint'], '检查完了，没有需要清理的旧分支。')
+
+    def test_manual_rejudge_reloads_latest_run_and_only_replaces_its_cached_result(self):
+        value = task()
+        self.network.return_value = response(True, False, True, '未列出检查明细。')
+        review._perform(review._fingerprint(value, CONFIG), value, CONFIG)
+        other = task(); other['id'] = 'another-task'
+        review._perform(review._fingerprint(other, CONFIG), other, CONFIG)
+        with patch.object(review.sources, 'overview', return_value={'tasks': [value]}) as fresh:
+            result = review.request_rejudge('qoder-cn', 'task-A')
+        fresh.assert_called_once_with(force_refresh=True)
+        self.assertEqual(result['run_id'], 'run-A')
+        self.assertTrue(result['evaluation']['judging'])
+        self.assertEqual(review.evaluate_task(other, CONFIG)['kind'], 'failed')
+        self.assertTrue(review.evaluate_task(value, CONFIG)['judging'])
+        self.pool.submit.assert_called_once()
+        self.network.return_value = response(reason='检查完了，没有需要清理的旧分支。')
+        queued = self.pool.submit.call_args.args
+        review._perform(*queued[1:])
+        self.assertEqual(review.evaluate_task(value, CONFIG)['kind'], 'success')
+        self.assertNotIn('judging', review.evaluate_task(value, CONFIG))
+        value['latest_run']['id'] = 'newest-run'
+        with patch.object(review.sources, 'overview', return_value={'tasks': [value]}):
+            self.assertEqual(review.request_rejudge('qoder-cn', 'task-A')['run_id'], 'newest-run')
+
+    def test_parallel_manual_clicks_and_background_read_share_one_frozen_job(self):
+        value = task()
+        with patch.object(review.sources, 'overview', return_value={'tasks': [value]}):
+            with ThreadPoolExecutor(max_workers=4) as callers:
+                results = list(callers.map(lambda _: review.request_rejudge('qoder-cn', 'task-A'), range(8)))
+        self.assertTrue(all(row['evaluation']['judging'] for row in results))
+        self.assertTrue(review.evaluate_task(value, CONFIG)['judging'])
+        self.pool.submit.assert_called_once()
+        queued = self.pool.submit.call_args.args
+        value['latest_run']['summary'] = '后来的结果'
+        self.assertEqual(queued[2]['latest_run']['summary'], '今日晴')
+
+    def test_manual_retry_bypasses_provider_cooldown_and_retains_source_failure(self):
+        value = task()
+        self.network.side_effect = ValueError('private provider error')
+        fingerprint = review._fingerprint(value, CONFIG)
+        review._perform(fingerprint, value, CONFIG)
+        self.assertIn(fingerprint, review._failures)
+        with patch.object(review.sources, 'overview', return_value={'tasks': [value]}):
+            review.request_rejudge('qoder-cn', 'task-A')
+        self.assertNotIn(fingerprint, review._failures)
+        self.pool.submit.assert_called_once()
+        self.network.side_effect = None
+        value['latest_run']['state']['kind'] = 'failed'
+        with patch.object(review.sources, 'overview', return_value={'tasks': [value]}):
+            result = review.request_rejudge('qoder-cn', 'task-A')
+        self.assertEqual(result['evaluation']['kind'], 'failed')
+        review._perform(*self.pool.submit.call_args.args[1:])
+        self.assertEqual(review.evaluate_task(value, CONFIG)['kind'], 'failed')
+
+    def test_manual_rejudge_rejects_unavailable_deleted_running_or_unconfigured_tasks(self):
+        value = task()
+        for changed in ({'latest_run': None}, {'sync_error': True}, {'record_kind': 'delivery'},
+                        {'latest_run': {**value['latest_run'], 'state': {'kind': 'running'}}},
+                        {'latest_run': {**value['latest_run'], 'evidence_hint': '本次记录还没读完整'}}):
+            with self.subTest(changed=changed), patch.object(review.sources, 'overview', return_value={'tasks': [{**value, **changed}]}):
+                with self.assertRaises(review.sources.SourceError):
+                    review.request_rejudge('qoder-cn', 'task-A')
+        with patch.object(review.sources, 'overview', return_value={'tasks': []}):
+            with self.assertRaisesRegex(review.sources.SourceError, '不存在'):
+                review.request_rejudge('qoder-cn', 'task-A')
+        with patch.object(review.sources, 'overview', return_value={'tasks': [], 'sources': [{'id': 'qoder-cn', 'status': 'unavailable'}]}):
+            with self.assertRaisesRegex(review.sources.SourceError, '暂时读不到'):
+                review.request_rejudge('qoder-cn', 'task-A')
+        with patch.object(review.sources, 'overview', return_value={'tasks': [value]}), patch.object(review.judge, 'settings', return_value={**CONFIG, 'configured': False}):
+            with self.assertRaisesRegex(review.sources.SourceError, '设置 DeepSeek'):
+                review.request_rejudge('qoder-cn', 'task-A')
+        self.pool.submit.assert_not_called()
+        self.network.assert_not_called()
+
+    def test_full_queue_and_failed_submission_preserve_previous_verdict(self):
+        value = task()
+        review._perform(review._fingerprint(value, CONFIG), value, CONFIG)
+        with patch.object(review.sources, 'overview', return_value={'tasks': [value]}):
+            for attribute, setting in (('_pending', set(map(str, range(8)))), ('_stopping', True)):
+                with patch.object(review, attribute, setting), self.assertRaises(review.sources.SourceError):
+                    review.request_rejudge('qoder-cn', 'task-A')
+            self.assertEqual(review.evaluate_task(value, CONFIG)['kind'], 'success')
+            self.pool.submit.side_effect = RuntimeError('private worker details')
+            with self.assertRaisesRegex(review.sources.SourceError, '^暂时无法重新判断，请稍后再试$'):
+                review.request_rejudge('qoder-cn', 'task-A')
+        self.assertFalse(review._pending)
+        self.assertEqual(review.evaluate_task(value, CONFIG)['kind'], 'success')
 
     def test_failed_model_is_cooled_down_and_does_not_override_source(self):
         value = task()

@@ -291,6 +291,23 @@ class LocalAutomationApiTests(unittest.TestCase):
             self.assertEqual(self.request(**kwargs).status_code, 403)
         self.overview.assert_not_called()
 
+    def test_rejudge_requires_same_origin_superadmin_and_only_returns_small_receipt(self):
+        result = {'source_id': 'qoder-cn', 'task_id': 'same', 'run_id': 'newest-run',
+                  'evaluation': {'kind': 'unknown', 'label': '待确认', 'hint': '正在判断', 'judging': True}}
+        with patch.object(local_api.review, 'request_rejudge', return_value=result) as operation:
+            path = '/qoder-cn/tasks/same/rejudge'
+            for role in ('admin', 'operator', None):
+                self.assertIn(self.request('POST', role=role, path=path, headers={'Origin': 'http://localhost'}, body={}).status_code, (401, 403))
+            for headers in ({}, {'Origin': 'http://evil.example'}, {'Origin': 'https://localhost'}):
+                self.assertEqual(self.request('POST', path=path, headers=headers, body={}).status_code, 403)
+            operation.assert_not_called()
+            reply = self.request('POST', path=path, peer='192.168.1.7', host='192.168.1.4:8000', headers={'Origin': 'http://192.168.1.4:8000'}, body={})
+            self.assertEqual(reply.status_code, 202, reply.text)
+            self.assertEqual(reply.headers['cache-control'], 'no-store')
+            self.assertEqual(reply.json(), result)
+            operation.assert_called_once_with('qoder-cn', 'same')
+        self.assertEqual(len(database.fetch_all("SELECT id FROM audit_logs WHERE action='local_automation_rejudge'")), 1)
+
     def test_same_computer_lan_address_keeps_local_desktop_links(self):
         from starlette.requests import Request
         request = Request({"type": "http", "headers": [], "client": ("192.168.1.4", 999), "server": ("192.168.1.4", 8000)})

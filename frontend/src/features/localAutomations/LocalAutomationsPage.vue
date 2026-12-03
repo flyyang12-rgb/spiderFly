@@ -2,10 +2,10 @@
 import { computed, ref, watch } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
 import HarnessIcon from './HarnessIcon.vue'
-import { actualRunTime, conversationLink, runResult, taskKey, todayPlan, useLocalAutomations } from './useLocalAutomations'
+import { actualRunTime, conversationLink, rejudgeState, runResult, taskKey, todayPlan, useLocalAutomations } from './useLocalAutomations'
 
 const { handleSessionExpired } = useWorkspaceContext()
-const { snapshot, error, refreshing, refresh, notificationBusy, notificationError, saveNotifications } = useLocalAutomations(handleSessionExpired)
+const { snapshot, error, refreshing, refresh, notificationBusy, notificationError, saveNotifications, rejudgeBusy, rejudgeError, rejudge } = useLocalAutomations(handleSessionExpired)
 const software = ref('all')
 const selectedKey = ref(null), statusDialog = ref(null)
 const sources = computed(() => snapshot.value?.sources || [])
@@ -17,6 +17,7 @@ const cards = computed(() => (snapshot.value?.tasks || [])
   .map(task => ({ task, state: todayPlan(task), link: conversationLink(task, snapshot.value.viewer), runTime: actualRunTime(task) })))
 const selected = computed(() => cards.value.find(card => taskKey(card.task) === selectedKey.value))
 const result = computed(() => selected.value && runResult(selected.value.task))
+const rejudgeButton = computed(() => selected.value && rejudgeState(selected.value.task, rejudgeBusy.value))
 watch(selected, card => {
   if (card && !statusDialog.value?.open) statusDialog.value?.showModal()
   if (!card) statusDialog.value?.close()
@@ -85,7 +86,8 @@ const emptyText = computed(() => {
           </div>
           <div class="run-time status-run-time" :class="{ 'no-run-time': !selected.runTime.datetime }"><span>{{ selected.runTime.label }}</span><time v-if="selected.runTime.datetime" :datetime="selected.runTime.datetime">{{ selected.runTime.value }}</time><strong v-else>{{ selected.runTime.value }}</strong></div>
           <div class="status-result"><div class="status-verdict"><span class="state-pill" :class="result.kind">{{ result.label }}</span><span class="verdict-source">{{ result.provider ? result.provider + ' 判定' : '原软件记录' }}</span></div><p id="local-status-hint">{{ error ? '最新状态暂未刷新，请稍后重试' : result.hint }}</p></div>
-          <footer class="status-footer"><a v-if="selected.link.url" class="local-button" :href="selected.link.url" :target="selected.link.external ? '_blank' : undefined" rel="noopener noreferrer">打开原对话 ↗</a><span v-else class="status-link-hint">{{ selected.link.hint }}</span></footer>
+          <p v-if="rejudgeError?.key === selectedKey" class="local-error" role="alert">{{ rejudgeError.message }}</p>
+          <footer class="status-footer"><button class="local-button" :disabled="rejudgeButton.disabled" :title="rejudgeButton.hint" :aria-busy="Boolean(rejudgeBusy === selectedKey || selected.task.evaluation?.judging)" @click="rejudge(selected.task)">{{ rejudgeButton.label }}</button><a v-if="selected.link.url" class="local-button" :href="selected.link.url" :target="selected.link.external ? '_blank' : undefined" rel="noopener noreferrer">打开原对话 ↗</a><span v-else class="status-link-hint">{{ selected.link.hint }}</span></footer>
         </template>
       </dialog>
     </Teleport>
@@ -141,7 +143,7 @@ const emptyText = computed(() => {
 .status-run-time time{font-size:18px}
 .status-verdict{display:flex;align-items:center;gap:10px}
 .verdict-source{color:var(--muted);font-size:12px}
-.status-footer{display:flex;justify-content:flex-end;padding-top:16px;border-top:1px solid var(--border-soft)}
+.status-footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding-top:16px;border-top:1px solid var(--border-soft)}
 .status-link-hint{color:var(--muted);font-size:12px;line-height:1.6}
 .local-status-dialog a:focus-visible,.local-status-dialog button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 .local-error{color:#a33b2b;background:#fff5f1;border:1px solid #edd1c9;border-radius:8px;padding:12px;font-size:13px;line-height:1.6}

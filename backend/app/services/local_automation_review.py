@@ -81,7 +81,7 @@ def _perform(fingerprint, task, config):
             output = json.dumps({'result': output, 'execution_error': task['latest_run'].get('error', '')}, ensure_ascii=False)
         result = judge.evaluate(_redact(requirement), _redact(output), config, source_failed=source_failed)
         result['hint'] = _redact(result['hint'])
-        with closing(_db()) as conn, conn:
+        with _lock, closing(_db()) as conn, conn:
             conn.execute("INSERT OR REPLACE INTO verdicts VALUES(?,?,?)", (fingerprint, json.dumps(result, ensure_ascii=False), time.time()))
             conn.execute("DELETE FROM verdicts WHERE created_at < ?", (time.time() - 90 * 86400,))
     except (ValueError, OSError, sqlite3.Error) as exc:
@@ -94,7 +94,46 @@ def _perform(fingerprint, task, config):
             _pending.discard(fingerprint)
 
 
-def evaluate_task(task, config):
+def _rejudge_blocker(task, config):
+    if task.get("sync_error"):
+        return "暂时读不到最新结果，请稍后刷新"
+    run = task.get("latest_run")
+    if not run:
+        return "尚无运行记录"
+    kind = run["state"]["kind"]
+    if kind in ("pending", "running"):
+        return "等本次任务结束后再判断"
+    if kind == "stopped":
+        return "本次任务已停止，没有可判断的完成结果"
+    if run.get("evidence_hint"):
+        return run["evidence_hint"]
+    if task.get("record_kind") == "delivery":
+        return "只有投递记录，还没有执行结果"
+    if not config.get("configured"):
+        return "请先在管理配置中设置 DeepSeek"
+    if kind not in ("success", "finished", "review", "failed"):
+        return "还没有可判断的执行结果"
+    return ""
+
+
+def request_rejudge(source_id, task_id):
+    sources.source_by_id(source_id)
+    # Reload plans and the latest run, including the current Codex account.
+    # A deleted plan or changed account cannot be restored from our cache.
+    data = sources.overview(force_refresh=True)
+    task = next((item for item in data["tasks"] if item["source_id"] == source_id and item["id"] == task_id), None)
+    if task is None:
+        unavailable = any(item["id"] == source_id and item["status"] == "unavailable" for item in data.get("sources", []))
+        raise sources.SourceError("暂时读不到这个软件的任务，请稍后刷新" if unavailable else "这个任务已不存在，请刷新列表")
+    config = judge.settings()
+    blocker = _rejudge_blocker(task, config)
+    if blocker:
+        raise sources.SourceError(blocker)
+    evaluation = evaluate_task(task, config, force=True)
+    return {"source_id": source_id, "task_id": task_id, "run_id": task["latest_run"]["id"], "evaluation": evaluation}
+
+
+def evaluate_task(task, config, *, force=False):
     global _pool
     run = task.get("latest_run")
     if not run or task.get("sync_error"):
@@ -112,26 +151,44 @@ def evaluate_task(task, config):
     if kind not in ("success", "finished", "review", "failed"):
         return unknown()
     fingerprint = _fingerprint(task, config)
-    try:
-        with closing(_db()) as conn, conn:
-            row = conn.execute("SELECT result FROM verdicts WHERE fingerprint=?", (fingerprint,)).fetchone()
-        if row:
-            return json.loads(row[0])
-    except (OSError, ValueError, sqlite3.Error):
-        return source_failure or unknown("判断记录暂不可用")
     with _lock:
         now = time.monotonic()
         for key in list(_failures):
             if _failures[key][0] <= now:
                 del _failures[key]
-        if fingerprint in _failures:
-            return source_failure or unknown(_failures[fingerprint][1])
-        if not _stopping and fingerprint not in _pending and len(_pending) < 8:
-            if _pool is None:
-                _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="local-task-review")
-            _pending.add(fingerprint)
-            _pool.submit(_perform, fingerprint, deepcopy(task), dict(config))
-    return {**source_failure, 'hint': '原软件记录运行失败，正在整理原因'} if source_failure else unknown("正在判断")
+        if fingerprint not in _pending:
+            try:
+                with closing(_db()) as conn, conn:
+                    if not force:
+                        row = conn.execute("SELECT result FROM verdicts WHERE fingerprint=?", (fingerprint,)).fetchone()
+                        if row:
+                            return json.loads(row[0])
+                        if fingerprint in _failures:
+                            return source_failure or unknown(_failures[fingerprint][1])
+                    if _stopping or len(_pending) >= 8:
+                        if force:
+                            raise sources.SourceError("判断队列正忙，请稍后再试")
+                        return {**source_failure, "hint": "原软件记录运行失败，正在整理原因"} if source_failure else unknown("等待判断")
+                    if force:
+                        conn.execute("DELETE FROM verdicts WHERE fingerprint=?", (fingerprint,))
+                    if _pool is None:
+                        _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="local-task-review")
+                    _pending.add(fingerprint)
+                    try:
+                        _pool.submit(_perform, fingerprint, deepcopy(task), dict(config))
+                    except RuntimeError:
+                        _pending.discard(fingerprint)
+                        raise OSError("判断队列暂不可用") from None
+                    if force:
+                        _failures.pop(fingerprint, None)
+            except sources.SourceError:
+                raise
+            except (OSError, ValueError, sqlite3.Error):
+                if force:
+                    raise sources.SourceError("暂时无法重新判断，请稍后再试") from None
+                return source_failure or unknown("判断记录暂不可用")
+    result = {**source_failure, 'hint': '原软件记录运行失败，正在整理原因'} if source_failure else unknown("正在判断")
+    return {**result, "judging": True}
 
 
 def assess(force_refresh=False):
@@ -152,6 +209,8 @@ def overview(force_refresh=False):
     for task in data["tasks"]:
         item = {key: value for key, value in task.items() if key not in ("prompt", "schedule") and not key.startswith("_")}
         item["frequency"] = frequency_label(task.get("schedule"))
+        item["rejudge_hint"] = _rejudge_blocker(task, data["judge"])
+        item["can_rejudge"] = not item["rejudge_hint"]
         if item.get("latest_run"):
             item["latest_run"] = {key: value for key, value in item["latest_run"].items()
                                   if key not in ("summary", "error", "instruction", "instruction_incomplete", "title") and not key.startswith("_")}

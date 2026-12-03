@@ -5,8 +5,18 @@ import { fileURLToPath } from 'node:url'
 
 const server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'error', server: { middlewareMode: true, hmr: false } })
 try {
-  const { actualRunTime, todayPlan, runResult, taskKey, conversationLink } = await server.ssrLoadModule('/src/features/localAutomations/useLocalAutomations.js')
+  const { actualRunTime, todayPlan, runResult, taskKey, conversationLink, rejudgeState } = await server.ssrLoadModule('/src/features/localAutomations/useLocalAutomations.js')
   const now = new Date(2026, 11, 3, 0, 0), later = new Date(2026, 11, 3, 9, 30).toISOString()
+  await test('manual rejudge stays disabled until eligible and while either request or judgment is pending', () => {
+    const task = { id: '1', source_id: 'qoder-cn', can_rejudge: true }
+    assert.equal(rejudgeState(task).disabled, false)
+    assert.equal(rejudgeState({ ...task, can_rejudge: false, rejudge_hint: '尚无运行记录' }).hint, '尚无运行记录')
+    assert.equal(rejudgeState({ ...task, can_rejudge: false }).disabled, true)
+    assert.equal(rejudgeState(task, taskKey(task)).label, '判断中…')
+    assert.equal(rejudgeState(task, taskKey({ ...task, id: 'other' })).disabled, true)
+    assert.equal(rejudgeState({ ...task, evaluation: { judging: true } }).disabled, true)
+    assert.equal(rejudgeState({ ...task, evaluation: { judging: true } }).label, '判断中…')
+  })
   await test('actual run time never substitutes the next scheduled occurrence', () => {
     assert.equal(actualRunTime({ next_run_at: later }).value, '尚未运行')
     const started = '2026-12-03T03:13:00Z', finished = '2026-12-03T03:15:00Z'

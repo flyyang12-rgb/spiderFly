@@ -24,6 +24,7 @@ class MonitorTests(unittest.TestCase):
         self.item = task(); self.item['source_label'] = 'Qoder CN'; self.item['projects'] = [{'name': '项目A'}]
         self.data = {'tasks': [self.item], 'sources': [{'id': 'qoder-cn', 'status': 'ready'}], 'judge': CONFIG, 'machine': '测试电脑'}
         self.stack.enter_context(patch.object(review, 'assess', side_effect=lambda: copy.deepcopy(self.data)))
+        self.stack.enter_context(patch.object(review, 'evaluate_task', side_effect=lambda task, config: task.get('evaluation')))
         self.stack.enter_context(patch.object(monitor.sources, 'overview', side_effect=lambda **kw: copy.deepcopy(self.data)))
         monitor.save_settings(True)
 
@@ -74,6 +75,26 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.item['evaluation']['kind'], 'failed')
         self.assertNotIn('private', str(monitor.status()))
         self.assertIn('未确认送达', monitor.status()['notification_hint'])
+
+    def test_rejudging_the_same_run_suppresses_a_notification_from_its_old_verdict(self):
+        self.result('same-run', 'failed')
+        for current in ({'kind': 'unknown', 'hint': '正在判断', 'judging': True},
+                        {'kind': 'success', 'hint': '检查完了，没有旧分支。'}):
+            with patch.object(review, 'evaluate_task', return_value=current):
+                monitor.check_once()
+        self.sender.assert_not_called()
+
+    def test_same_run_manual_correction_sends_recovery_once_and_does_not_repeat_old_alert(self):
+        self.result('same-run', 'failed'); monitor.check_once()
+        self.item['evaluation'].update(kind='unknown', hint='正在判断', judging=True)
+        monitor.check_once()
+        self.assertEqual(self.sender.return_value.send_local_automation_result.call_count, 1)
+        self.result('same-run', 'success', '检查完了，没有旧分支。')
+        monitor.check_once(); monitor.check_once()
+        self.assertEqual(self.sender.return_value.send_local_automation_result.call_count, 2)
+        self.assertTrue(self.sender.return_value.send_local_automation_result.call_args.kwargs['recovered'])
+        self.result('same-run', 'failed'); monitor.check_once()
+        self.assertEqual(self.sender.return_value.send_local_automation_result.call_count, 2)
 
     def test_disabled_or_unavailable_source_never_sends_and_deleted_task_loses_incident(self):
         monitor.save_settings(False); self.result('bad', 'failed'); monitor.check_once()

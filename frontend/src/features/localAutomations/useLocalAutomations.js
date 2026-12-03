@@ -3,6 +3,12 @@ import { request } from '../../lib/api'
 
 export const taskKey = task => JSON.stringify([task.source_id, task.id])
 
+export function rejudgeState(task, busyKey = null) {
+  const judging = task.evaluation?.judging || busyKey === taskKey(task)
+  return { disabled: Boolean(busyKey) || judging || !task.can_rejudge,
+    label: judging ? '判断中…' : '重新判断', hint: task.rejudge_hint || '重新读取最新结果并判断' }
+}
+
 export function actualRunTime(task) {
   const run = task.latest_run
   const entries = run
@@ -68,7 +74,12 @@ export function conversationLink(task, viewer) {
 export function useLocalAutomations(onSessionExpired) {
   const snapshot = ref(null), error = ref(''), refreshing = ref(false)
   const notificationBusy = ref(false), notificationError = ref('')
-  let disposed = false, timer, generation = 0, controller
+  const rejudgeBusy = ref(null), rejudgeError = ref(null)
+  let disposed = false, timer, generation = 0, controller, rejudgeController
+  function scheduleRefresh() {
+    clearTimeout(timer)
+    timer = setTimeout(() => refresh(), snapshot.value?.tasks.some(task => task.evaluation?.judging) ? 2000 : 15000)
+  }
   async function refresh(force = false) {
     clearTimeout(timer)
     const current = ++generation
@@ -85,7 +96,33 @@ export function useLocalAutomations(onSessionExpired) {
       if (failure.status === 401) onSessionExpired?.()
       error.value = failure.message
     } finally {
-      if (!disposed && current === generation) { refreshing.value = false; timer = setTimeout(() => refresh(), 15000) }
+      if (!disposed && current === generation) { refreshing.value = false; scheduleRefresh() }
+    }
+  }
+  async function rejudge(task) {
+    if (rejudgeState(task, rejudgeBusy.value).disabled) return
+    const key = taskKey(task)
+    rejudgeBusy.value = key
+    rejudgeError.value = null
+    clearTimeout(timer)
+    generation++
+    controller?.abort()
+    refreshing.value = false
+    rejudgeController = new AbortController()
+    try {
+      const value = await request(`/local-automations/${encodeURIComponent(task.source_id)}/tasks/${encodeURIComponent(task.id)}/rejudge`,
+        { method: 'POST', body: '{}', signal: rejudgeController.signal })
+      if (disposed) return
+      if (snapshot.value) snapshot.value = { ...snapshot.value, tasks: snapshot.value.tasks.map(item =>
+        taskKey(item) === key && item.latest_run?.id === value.run_id ? { ...item, evaluation: value.evaluation } : item) }
+      await refresh(true)
+    } catch (failure) {
+      if (disposed || failure.name === 'AbortError') return
+      if (failure.status === 401) onSessionExpired?.()
+      rejudgeError.value = { key, message: failure.message }
+      if (failure.status === 409) await refresh(true)
+    } finally {
+      if (!disposed) { rejudgeBusy.value = null; scheduleRefresh() }
     }
   }
   async function saveNotifications(enabled) {
@@ -104,6 +141,6 @@ export function useLocalAutomations(onSessionExpired) {
     } finally { if (!disposed) notificationBusy.value = false }
   }
   onMounted(() => refresh(true))
-  onUnmounted(() => { disposed = true; generation++; clearTimeout(timer); controller?.abort() })
-  return { snapshot, error, refreshing, refresh, notificationBusy, notificationError, saveNotifications }
+  onUnmounted(() => { disposed = true; generation++; clearTimeout(timer); controller?.abort(); rejudgeController?.abort() })
+  return { snapshot, error, refreshing, refresh, notificationBusy, notificationError, saveNotifications, rejudgeBusy, rejudgeError, rejudge }
 }

@@ -398,5 +398,84 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
 
+    def prepare_rejudge(self):
+        self.set_qoder_state('completed')
+        self.settings.return_value = {'model': 'test-model', 'key_configured': True}
+        original_run = sources._run
+        self.stack.enter_context(patch.object(sources, '_run', side_effect=lambda row, source: original_run(
+            {**row, 'task_snapshot_json': '{"instruction":{"text":"合成任务说明"}}'}, source)))
+        self.model.side_effect = None
+        self.model.return_value = judge_response(True, False, True, reason='文件没找到，这次没检查成。')
+        self.refresh()
+        self.page.wait_for_timeout(250)
+        self.refresh()
+        card = self.page.get_by_role('article', name='日更', exact=True)
+        expect(card).to_contain_text('今日异常')
+        card.get_by_role('button', name='日更', exact=True).click()
+        return card, self.page.get_by_role('dialog', name='日更', exact=True)
+
+    def test_manual_rejudge_updates_cached_failure_without_running_the_task(self):
+        card, dialog = self.prepare_rejudge()
+        button = dialog.get_by_role('button', name='重新判断', exact=True)
+        expect(button).to_be_enabled()
+        entered, release = threading.Event(), threading.Event()
+        def delayed(*args, **kwargs):
+            entered.set()
+            assert release.wait(10), 'Synthetic model was not released'
+            return judge_response(reason='检查完了，没有需要清理的旧分支。')
+        self.model.side_effect = delayed
+        requests = []
+        self.page.on('request', lambda req: requests.append(req.url) if req.method == 'POST' and req.url.endswith('/rejudge') else None)
+        try:
+            # Two immediate clicks still submit only one request.
+            button.evaluate('(button) => { button.click(); button.click() }')
+            self.assertTrue(entered.wait(3))
+            expect(dialog.get_by_role('button', name='判断中…', exact=True)).to_be_disabled()
+            self.page.clock.fast_forward(2000)
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(self.model.call_count, 2)
+            release.set()
+            self.page.wait_for_timeout(250)
+            self.page.clock.fast_forward(2000)
+            expect(dialog).to_contain_text('检查完了，没有需要清理的旧分支。')
+            expect(card).to_contain_text('今日正常')
+            expect(button).to_be_enabled()
+            self.assertEqual(self.model.call_count, 2)
+            self.queue.assert_not_called()
+            self.notifier.assert_not_called()
+            self.page.screenshot(path=str(STAGE / 'manual-rejudge-success.png'), full_page=True)
+            self.page.set_viewport_size({'width': 320, 'height': 844})
+            self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), 321)
+            for control in (button, dialog.get_by_role('link')):
+                bounds = control.bounding_box()
+                self.assertGreaterEqual(bounds['x'], 0)
+                self.assertLessEqual(bounds['x'] + bounds['width'], 320)
+            self.page.screenshot(path=str(STAGE / 'manual-rejudge-mobile.png'), full_page=True)
+        finally:
+            release.set()
+
+    def test_manual_rejudge_request_error_is_visible_only_in_its_own_dialog(self):
+        card, dialog = self.prepare_rejudge()
+        self.page.route('**/api/local-automations/qoder-cn/tasks/same/rejudge',
+                        lambda route: route.fulfill(status=503, json={'detail': '暂时连不上，请稍后再试'}))
+        dialog.get_by_role('button', name='重新判断', exact=True).click()
+        expect(dialog.get_by_role('alert')).to_contain_text('暂时连不上，请稍后再试')
+        expect(dialog.get_by_role('button', name='重新判断', exact=True)).to_be_enabled()
+        expect(card).to_contain_text('今日异常')
+        self.assertEqual(self.model.call_count, 1)
+        dialog.get_by_role('button', name='关闭状态').click()
+        self.page.get_by_role('article', name='项目 A', exact=True).get_by_role('button', name='项目 A', exact=True).click()
+        expect(self.page.get_by_role('dialog', name='项目 A', exact=True)).not_to_contain_text('暂时连不上')
+
+    def test_manual_rejudge_disabled_before_run_or_without_model_configuration(self):
+        self.page.get_by_role('article', name='每日晨报 · 尚未开始', exact=True).get_by_role('button', name='每日晨报 · 尚未开始', exact=True).click()
+        dialog = self.page.get_by_role('dialog', name='每日晨报 · 尚未开始', exact=True)
+        expect(dialog.get_by_role('button', name='重新判断', exact=True)).to_be_disabled()
+        dialog.get_by_role('button', name='关闭状态').click()
+        self.page.get_by_role('article', name='日更', exact=True).get_by_role('button', name='日更', exact=True).click()
+        expect(self.page.get_by_role('dialog', name='日更', exact=True).get_by_role('button', name='重新判断', exact=True)).to_be_disabled()
+        self.model.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

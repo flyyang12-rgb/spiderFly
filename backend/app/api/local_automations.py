@@ -87,6 +87,14 @@ def history(source_id: str, task_id: str, page: int = Query(1, ge=1, le=100000),
     return read(sources.history, source_id, task_id, page, page_size)
 
 
+@router.post("/{source_id}/tasks/{task_id}/rejudge", status_code=202)
+def rejudge(source_id: str, task_id: str, request: Request, user=Depends(local_user)):
+    result = read(review.request_rejudge, source_id, task_id)
+    write_audit(request, user, "local_automation_rejudge", target_type="local_automation",
+                summary=f"{source_id} 重新判断最新运行结果")
+    return result
+
+
 @router.get("/{source_id}/tasks/{task_id}/runs/{run_id}")
 def detail(source_id: str, task_id: str, run_id: str, request: Request):
     result = read(actions.detail, source_id, task_id, run_id)
