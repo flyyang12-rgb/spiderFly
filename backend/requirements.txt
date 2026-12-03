@@ -7,3 +7,4 @@ pillow>=10,<13
 python-multipart>=0.0.9,<1
 cryptography>=44,<47
 packaging>=24,<27
+zstandard>=0.23,<1

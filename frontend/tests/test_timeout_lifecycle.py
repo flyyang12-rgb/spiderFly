@@ -8,7 +8,7 @@ for key in list(os.environ):
  if key.startswith(('SPIDERFLY_', 'FEISHU_', 'DEEPSEEK_')) or key in ('PYTHONPATH', 'PYTHONHOME'):
   os.environ.pop(key, None)
 from pathlib import Path
-import asyncio, ctypes, io, json, secrets, socket, sys, tempfile, threading, time, zipfile
+import asyncio, ctypes, io, json, re, secrets, socket, sys, tempfile, threading, time, zipfile
 from ctypes import wintypes
 root=Path(__file__).resolve().parents[2]
 stage=Path(tempfile.mkdtemp(prefix='spiderfly-timeout-web-'))
@@ -112,7 +112,14 @@ try:
    print(json.dumps({'phase':'running','kind':kind,'execution_id':execution,'owned_processes':len(pids),'next_status':pending['status']},ensure_ascii=False),flush=True)
    page.keyboard.press('Escape');page.get_by_role('button',name='工作台',exact=True).click()
    toast=page.locator('.toast')
-   expect(toast.locator('strong')).to_have_text('运行超时',timeout=80000)
+   # Concurrent result requests may return in either order. Both sticky notices
+   # must remain available, each tied to its own execution receipt.
+   expect(toast.locator('strong')).to_have_text(re.compile(r'^运行(?:超时|成功)$'),timeout=80000)
+   follow_notified=toast.locator('strong').inner_text()=='运行成功'
+   if follow_notified:
+    expect(toast).to_contain_text('#'+str(follow))
+    toast.get_by_role('button',name='关闭通知',exact=True).click()
+   expect(toast.locator('strong')).to_have_text('运行超时')
    expect(toast).to_contain_text('#'+str(execution))
    detail=page.request.get(f'{url}/api/executions/{execution}').json()
    assert detail['status']=='timeout' and detail['ended_at']
@@ -127,11 +134,12 @@ try:
    toast.get_by_role('button',name='查看日志',exact=True).click()
    drawer=page.get_by_role('dialog',name='执行日志',exact=True)
    expect(drawer).to_contain_text('超时');expect(drawer).to_contain_text('已终止')
-   expect(toast.locator('strong')).to_have_text('运行成功')
-   expect(toast).to_contain_text('#'+str(follow))
+   if not follow_notified:
+    expect(toast.locator('strong')).to_have_text('运行成功')
+    expect(toast).to_contain_text('#'+str(follow))
    after=page.request.get(f'{url}/api/executions/{follow}').json()
    assert after['status']=='success' and 'FOLLOWUP_OK' in after['stdout'],after
-   toast.get_by_role('button',name='关闭通知',exact=True).click()
+   if not follow_notified:toast.get_by_role('button',name='关闭通知',exact=True).click()
    print(json.dumps({'phase':'complete','kind':kind,'status':detail['status'],'elapsed_seconds':round(time.monotonic()-began,2),'all_three_processes_exited':True,'workspace_empty':True,'next_task_status':after['status'],'web_notice':'运行超时','logs_opened':True},ensure_ascii=False),flush=True)
   assert not errors,errors
   browser.close()

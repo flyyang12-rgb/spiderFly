@@ -258,6 +258,16 @@ class FeishuNotifier:
         content = {"zh_cn": {"title": "SpiderFly 任务通知", "content": content_rows}}
         self._send_message(open_id, "post", content)
 
+    def send_local_automation_result(self, *, task_name: str, source: str, project: str,
+                                     machine: str, recovered: bool, run_time: str, note: str) -> None:
+        if self._configuration_error:
+            raise FeishuError(self._configuration_error)
+        if not self.configured:
+            raise FeishuError("未配置飞书通知")
+        open_id = "" if self.settings.webhook_url else self._resolve_open_id()
+        state = "恢复正常" if recovered else "异常"
+        self._send_text(open_id, f"SpiderFly · 本机任务{state}\n{source} · {project} · {task_name}\n{machine} · {run_time}（北京时间）\n{note}")
+
     def send_maintenance_result(self, task_name: str, note: str) -> None:
         if self._configuration_error:
             raise FeishuError(self._configuration_error)

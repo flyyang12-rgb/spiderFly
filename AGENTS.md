@@ -29,6 +29,8 @@
 | Agent 业务环境事实 | 独立 `agent/spiderfly_agent/environment.py`/`worker.py` 核验；`agent_environment.py`/`services/host_dispatch.py` 验证并保存；复用原 journal/签名/补传 |
 | 结果与通知 | `execution_results.py`、`execution_artifacts.py`、`collection_progress.py`、`feishu.py`、`feishu_settings.py` |
 | AI 对话与网页探索 | `ai_agent.py`、`ai_settings.py`、`ai_tools.py`、`ai_knowledge.py`、`ai_browser.py`、`ai_scraping.py` |
+| 本机 Harness 任务与会话 | `api/local_automations.py`、`services/local_automation_sources.py`、`services/local_codex_account.py`；程序安装检测位于 `services/local_harness_installation.py`；频率标签位于 `services/local_automation_schedule.py`；语义判断位于 `services/local_automation_judge.py` 与 `services/local_automation_review.py`，复用现有 DeepSeek 配置；旧操作位于 `services/local_automations.py`；只读原计划，按当次要求和结果判断，不进入业务调度队列；见 [本机定时任务](docs/功能地图/本机定时任务.md) |
+| 本机 Harness 后台监测与结果 | `services/local_automation_monitor.py` 独立检查及飞书异常/恢复去重；`services/local_deepseek_results.py` 按消息与轮次只读 Harness v4 日志；不触发原任务 |
 | 版本、修复与受限验证 | `task_versions.py`、`maintenance.py`、`maintenance_runtime.py`、`collection.py`；原生 DP：`dp_runtime.py`、`dp_probe.py` |
 
 受限环境实现位于 `backend/sandbox/`，知识位于 `backend/ai_knowledge/`。启动入口为 `start.bat`、`launcher/` 和 `scripts/`。

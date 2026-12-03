@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import ai_agent, maintenance, task_versions
-from .api import auth, users, audit, apps, overview, settings, tasks, executions, hosts, schedules, workflows
+from .api import auth, users, audit, apps, overview, settings, tasks, executions, hosts, schedules, workflows, local_automations
 from .services import runtime
 
 
@@ -30,7 +30,7 @@ app.on_event("shutdown")(runtime.shutdown)
 for router in (
     ai_agent.router, maintenance.router, task_versions.router,
     settings.router, auth.router, users.router, audit.router, apps.router,
-    overview.router, tasks.router, executions.router, hosts.router, schedules.router, workflows.router,
+    overview.router, tasks.router, executions.router, hosts.router, schedules.router, workflows.router, local_automations.router,
 ):
     app.include_router(router)
 
@@ -47,5 +47,5 @@ if FRONTEND_DIST.exists():
             raise HTTPException(status_code=404, detail="接口不存在")
         requested = (FRONTEND_DIST / path).resolve()
         if requested.is_file() and FRONTEND_DIST.resolve() in requested.parents:
-            return FileResponse(requested)
-        return FileResponse(FRONTEND_DIST / "index.html")
+            return FileResponse(requested, headers={"Cache-Control": "no-store"} if requested.suffix == ".html" else None)
+        return FileResponse(FRONTEND_DIST / "index.html", headers={"Cache-Control": "no-store"})

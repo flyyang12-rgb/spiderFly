@@ -87,7 +87,11 @@ export function useWorkspaceData({
     return !disposed && Boolean(owner) && me.value === owner && session === sessionGeneration && generation === loadGeneration
   }
 
-  const navItems = computed(() => (isAdmin.value ? [...baseNavItems, ...adminNavItems] : baseNavItems))
+  const navItems = computed(() => [
+    ...baseNavItems,
+    ...(isAdmin.value ? adminNavItems : []),
+    ...(me.value?.role === 'super_admin' ? [{ id: 'local-automations', label: '本机定时任务', mark: 'L' }] : []),
+  ])
 
   const pageTitle = computed(
     () => navItems.value.find((item) => item.id === view.value)?.label || 'SpiderFly',
@@ -242,6 +246,7 @@ export function useWorkspaceData({
   }
 
   function navigateTo(target, tab = null) {
+    if (target === 'local-automations' && me.value?.role !== 'super_admin') return
     if (target === 'management' && ['ai', 'settings', 'users'].includes(tab)) tab = 'services'
     if (target === 'workflows') { taskCenterKind.value = 'workflow'; target = 'tasks' }
     if (target === 'management' && tab === 'apps') { openCreate({ preserveDraft: true }); return }

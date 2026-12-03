@@ -11,6 +11,7 @@ import RunHistoryPage from './features/executions/RunHistoryPage.vue'
 import ServiceSettingsPage from './features/settings/ServiceSettingsPage.vue'
 import AuditPage from './features/members/AuditPage.vue'
 import HostsPage from './features/hosts/HostsPage.vue'
+import LocalAutomationsPage from './features/localAutomations/LocalAutomationsPage.vue'
 import TaskEditor from './features/tasks/TaskEditor.vue'
 import ExecutionDetail from './features/executions/ExecutionDetail.vue'
 import StopExecutionDialog from './features/executions/StopExecutionDialog.vue'
@@ -66,6 +67,7 @@ const {
 
 const initialRemoteRun = Number(new URLSearchParams(window.location.search).get('remote_run'))
 const navIcons = {
+  'local-automations': 'M4 5h16v14H4z M8 3v4 M16 3v4 M4 10h16 M9 14l2 2 4-4',
   overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   tasks: 'M8 5h13 M8 12h13 M8 19h13 M3 5h.01 M3 12h.01 M3 19h.01',
   runtime: 'M9 5l10 7-10 7z M4 5v14',
@@ -220,6 +222,7 @@ function closeAccountMenu(event) {
         <OverviewPage v-if="view === 'overview'" />
 
         <TaskCenterPage v-else-if="view === 'tasks'" />
+        <LocalAutomationsPage v-else-if="view === 'local-automations' && isSuperAdmin" :key="me.id" />
 
         <SchedulePage v-else-if="view === 'runtime' && runtimeTab === 'queue'" />
 
