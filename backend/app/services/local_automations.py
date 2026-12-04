@@ -11,11 +11,11 @@ import subprocess
 import threading
 from functools import lru_cache
 from pathlib import Path
-from uuid import UUID
 
 from .. import ai_settings
 from ..config import DATA_DIR
 from . import local_automation_sources as sources
+from .local_automation_evidence import _codex_session, _messages
 
 
 _explain_lock = threading.Lock()
@@ -62,48 +62,6 @@ def _supports_queue(path: str, modified: int):
         return result.returncode == 0 and "--resume" in result.stdout and "--message" in result.stdout
     except (OSError, subprocess.TimeoutExpired):
         return False
-
-
-def _codex_session(source, session_id):
-    try:
-        if str(UUID(session_id)) != session_id.lower():
-            return None
-    except (ValueError, TypeError):
-        return None
-    # Only a run-linked local session may be resumed; never fall back to session names.
-    with sources.readonly(source["root"] / "state_5.sqlite") as conn:
-        found = sources.rows(conn, "threads", {"id", "rollout_path"}, "WHERE id=?", (session_id,), 1)
-    return found[0] if found else None
-
-
-def _messages(source, session):
-    path = Path(session.get("rollout_path") or "").resolve()
-    roots = [(source["root"] / name).resolve() for name in ("sessions", "archived_sessions")]
-    if path.suffix != ".jsonl" or not any(path.is_relative_to(root) for root in roots):
-        return [], "会话记录不在本机已识别的会话目录，请打开原对话查看"
-    messages = []
-    with path.open("rb") as stream:
-        size = stream.seek(0, 2)
-        start = max(0, size - 8 * 1024 * 1024)
-        stream.seek(start)
-        if start:
-            stream.readline()
-        for line in stream:
-            event = sources.parse_json(line.decode("utf-8", errors="replace"), {})
-            payload = event.get("payload") if isinstance(event, dict) else None
-            if not isinstance(payload, dict) or event.get("type") != "response_item" or payload.get("type") != "message":
-                continue
-            role = payload.get("role")
-            if role not in ("user", "assistant"):
-                continue
-            content = payload.get("content") or []
-            if not isinstance(content, list):
-                continue
-            text = "\n".join(str(part.get("text", "")) for part in content if isinstance(part, dict) and part.get("type") in ("input_text", "output_text", "text"))
-            if text:
-                messages.append({"role": role, "text": text})
-    more = start > 0 or len(messages) > 20
-    return messages[-20:], "仅显示最近的完整消息，较早内容请打开原对话" if more else ""
 
 
 def detail(source_id, task_id, run_id):

@@ -29,7 +29,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app import database, main, maintenance, remote_maintenance, security
 from app.api import host_presence, hosts as hosts_api, tasks as tasks_api
-from app.services import host_dispatch
+from app.services import host_dispatch, agent_updates
 
 
 class HostApiTests(unittest.TestCase):
@@ -372,12 +372,14 @@ class HostApiTests(unittest.TestCase):
 
     def make_agent_sources(self, missing=None):
         root = self.root / ("agent-source-" + uuid.uuid4().hex)
-        modules = ("__init__", "__main__", "api", "client", "desktop", "identity", "journal", "windows", "worker", "environment", "updater", "enrollment", "project_archive")
+        modules = agent_updates.MODULES
         sources = {"README.md": "Synthetic Agent instructions\n", "requirements.txt": "cryptography\n",
                    "start.ps1": "# synthetic launcher\n", "manage.ps1": "# synthetic operations\n",
                    "setup.ps1": "# synthetic setup wizard\n", "install-python.ps1": "# synthetic Python installer\n",
                    "安装并接入Agent.bat": "@echo off\n"}
         sources.update({f"spiderfly_agent/{name}.py": f"# synthetic {name}\n" for name in modules})
+        sources.update({f"spiderfly_agent/{name}.py": (Path(agent_updates.__file__).parent / (name + '.py')).read_bytes().decode('utf-8')
+                        for name in agent_updates.LOCAL_READERS})
         sources['spiderfly_agent/__init__.py']='__version__ = "'+host_dispatch.CURRENT_AGENT_VERSION+'"\n'
         sources.update({name:'# synthetic updater\n' for name in ('upgrade.ps1','upgrade-core.ps1','upgrade-ui.ps1','upgrade-transport.py','升级Agent.bat','remote-upgrade.ps1')})
         for relative, content in sources.items():

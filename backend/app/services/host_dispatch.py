@@ -24,7 +24,7 @@ from ..collection_progress import feed_progress, progress_view
 from ..config import DATA_DIR, SERVER_URL
 
 PROTOCOL_VERSION = 1
-CURRENT_AGENT_VERSION = "0.5.3"
+CURRENT_AGENT_VERSION = "0.5.4"
 PROJECT_AGENT_VERSION = (0, 5, 3)
 MINIMUM_AGENT_VERSION = "0.3.0"
 ENVIRONMENT_AGENT_VERSION = "0.4.0"

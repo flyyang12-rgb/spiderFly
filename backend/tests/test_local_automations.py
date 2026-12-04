@@ -16,6 +16,7 @@ import httpx
 from app import main, database, security, ai_settings
 from app.api import local_automations as local_api
 from app.services import local_automation_sources as sources, local_automations as actions
+from app.services import local_codex_account
 from app.services import local_automation_monitor as monitor
 
 
@@ -125,11 +126,21 @@ class LocalAutomationTests(unittest.TestCase):
 
     def test_missing_programs_do_not_reuse_leftover_source_data(self):
         self.installations.return_value = {item['id']: 'not_installed' for item in self.catalog}
-        with patch.object(sources.local_codex_account, 'snapshot') as account:
+        with patch.object(local_codex_account, 'snapshot') as account:
             result = sources.overview(True)
         self.assertEqual(result['tasks'], [])
         self.assertTrue(all(item['installation'] == 'not_installed' and item['count'] == 0 for item in result['sources']))
         account.assert_not_called()
+
+    def test_combines_local_tasks_with_the_account_saved_on_this_computer(self):
+        from tests.test_local_codex_account import plan
+        shared = {'status': 'ready', 'message': '', 'tasks': [local_codex_account._task(plan())]}
+        with patch.object(local_codex_account, 'snapshot', return_value=shared) as account:
+            result = sources.overview(True)
+        codex = [task for task in result['tasks'] if task['source_id'] == 'codex']
+        self.assertEqual([task['name'] for task in codex], ['项目 A', '每周阅读'])
+        self.assertEqual(codex[1]['projects'][0]['name'], '账号任务')
+        account.assert_called_once_with(self.src('codex')['root'], force_refresh=True)
 
     def test_installed_without_task_file_is_distinct_from_not_installed(self):
         self.src('deepseek-harness')['db'].unlink()
@@ -161,7 +172,7 @@ class LocalAutomationTests(unittest.TestCase):
         for raw in ("PENDING_REVIEW", "ACCEPTED", "ARCHIVED", "completed"):
             self.assertNotEqual(sources.state(raw, "codex")["kind"], "success")
 
-    def test_empty_codex_database_does_not_claim_all_scheduled_tasks_are_read(self):
+    def test_empty_local_database_retains_account_coverage_status(self):
         with writable(self.src("codex")["db"]) as conn:
             conn.execute("DELETE FROM automation_runs")
             conn.execute("DELETE FROM automations")
@@ -253,6 +264,7 @@ class LocalAutomationApiTests(unittest.TestCase):
         for role in ("super_admin", "admin", "operator"):
             uid = database.execute("INSERT INTO users(username,display_name,password_hash,role,active,must_change_password,created_at,updated_at) VALUES(?,?,'unused',?,1,0,?,?)", (role, role, role, now, now))
             self.tokens[role] = security.create_session(uid)[0]
+        self.stack.enter_context(patch.object(local_api.host_dispatch, "list_hosts", return_value=[]))
         self.overview = self.stack.enter_context(patch.object(sources, "overview", return_value={"tasks": [], "sources": []}))
 
     def request(self, method="GET", *, peer="127.0.0.1", role="super_admin", host="localhost", headers=None, path="", body=None):
@@ -263,12 +275,15 @@ class LocalAutomationApiTests(unittest.TestCase):
                 return await client.request(method, "/api/local-automations" + path, headers=actual, json=body)
         return asyncio.run(run())
 
-    def test_local_superadmin_only_and_no_store(self):
-        result = self.request()
-        self.assertEqual(result.status_code, 200, result.text)
-        self.assertEqual(result.headers["cache-control"], "no-store")
-        for role in ("admin", "operator", None):
-            self.assertIn(self.request(role=role).status_code, (401, 403))
+    def test_all_signed_in_roles_can_read_and_anonymous_users_are_rejected(self):
+        for role in ('super_admin', 'admin', 'operator'):
+            with self.subTest(role=role):
+                result = self.request(role=role)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.headers['cache-control'], 'no-store')
+        self.overview.reset_mock()
+        self.assertEqual(self.request(role=None).status_code, 401)
+        self.overview.assert_not_called()
 
     def test_manual_refresh_reaches_the_source_adapter(self):
         self.assertEqual(self.request(path='?refresh=true').status_code, 200)
@@ -276,37 +291,54 @@ class LocalAutomationApiTests(unittest.TestCase):
         self.assertEqual(self.request().status_code, 200)
         self.overview.assert_called_with(False)
 
-    def test_lan_reads_controller_data_and_marks_browser_as_remote(self):
+    def test_remote_computer_without_reader_never_reads_controller_tasks(self):
         result = self.request(peer="192.168.1.7", host="192.168.1.4:8000")
-        self.assertEqual(result.status_code, 200, result.text)
-        self.assertEqual(result.json()["viewer"], {"can_open_local_apps": False, "data_scope": "controller"})
-        self.assertTrue(self.request().json()["viewer"]["can_open_local_apps"])
-        # A forwarded connection is still readable but cannot claim local desktop access.
+        self.assertEqual(result.status_code, 409, result.text)
+        self.overview.assert_not_called()
+        self.assertTrue(self.request().json()['viewer']['can_open_local_apps'])
+        self.overview.reset_mock()
         proxy = self.request(headers={"X-Forwarded-For": "192.168.1.7"})
-        self.assertEqual(proxy.status_code, 200)
-        self.assertFalse(proxy.json()["viewer"]["can_open_local_apps"])
+        self.assertEqual(proxy.status_code, 409)
+        self.overview.assert_not_called()
+
+    def test_remote_computer_reads_its_own_snapshot(self):
+        device = {'machine': 'test-device-a', 'sources': [], 'tasks': []}
+        with patch.object(local_api.host_presence, 'viewer', return_value={'kind': 'agent', 'host_id': 4}), \
+                patch.object(local_api.clients, 'snapshot', return_value=device) as snapshot, \
+                patch.object(local_api.review, 'overview', return_value=device) as overview:
+            for role in ('super_admin', 'admin', 'operator'):
+                result = self.request(role=role, peer='192.168.1.7', host='192.168.1.4:8000')
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()['machine'], 'test-device-a')
+                self.assertEqual(result.json()['viewer']['host_id'], 4)
+                self.assertTrue(result.json()['viewer']['can_open_local_apps'])
+        self.assertEqual(snapshot.call_count, 3)
+        snapshot.assert_called_with(4)
+        self.assertEqual(overview.call_count, 3)
+        overview.assert_called_with(data=device)
+        self.overview.assert_not_called()
 
     def test_cross_origin_is_still_rejected_before_source_read(self):
         for kwargs in ({"headers": {"Origin": "http://evil.example"}}, {"headers": {"Origin": "https://localhost"}}):
             self.assertEqual(self.request(**kwargs).status_code, 403)
         self.overview.assert_not_called()
 
-    def test_rejudge_requires_same_origin_superadmin_and_only_returns_small_receipt(self):
+    def test_rejudge_allows_signed_in_roles_with_same_origin(self):
         result = {'source_id': 'qoder-cn', 'task_id': 'same', 'run_id': 'newest-run',
                   'evaluation': {'kind': 'unknown', 'label': '待确认', 'hint': '正在判断', 'judging': True}}
         with patch.object(local_api.review, 'request_rejudge', return_value=result) as operation:
             path = '/qoder-cn/tasks/same/rejudge'
-            for role in ('admin', 'operator', None):
-                self.assertIn(self.request('POST', role=role, path=path, headers={'Origin': 'http://localhost'}, body={}).status_code, (401, 403))
+            self.assertEqual(self.request('POST', role=None, path=path, headers={'Origin': 'http://localhost'}, body={}).status_code, 401)
             for headers in ({}, {'Origin': 'http://evil.example'}, {'Origin': 'https://localhost'}):
                 self.assertEqual(self.request('POST', path=path, headers=headers, body={}).status_code, 403)
             operation.assert_not_called()
-            reply = self.request('POST', path=path, peer='192.168.1.7', host='192.168.1.4:8000', headers={'Origin': 'http://192.168.1.4:8000'}, body={})
-            self.assertEqual(reply.status_code, 202, reply.text)
-            self.assertEqual(reply.headers['cache-control'], 'no-store')
-            self.assertEqual(reply.json(), result)
-            operation.assert_called_once_with('qoder-cn', 'same')
-        self.assertEqual(len(database.fetch_all("SELECT id FROM audit_logs WHERE action='local_automation_rejudge'")), 1)
+            for role in ('super_admin', 'admin', 'operator'):
+                reply = self.request('POST', role=role, path=path, headers={'Origin': 'http://localhost'}, body={})
+                self.assertEqual(reply.status_code, 202, reply.text)
+                self.assertEqual(reply.headers['cache-control'], 'no-store')
+                self.assertEqual(reply.json(), result)
+            self.assertEqual(operation.call_count, 3)
+        self.assertEqual(len(database.fetch_all("SELECT id FROM audit_logs WHERE action='local_automation_rejudge'")), 3)
 
     def test_same_computer_lan_address_keeps_local_desktop_links(self):
         from starlette.requests import Request
@@ -318,17 +350,15 @@ class LocalAutomationApiTests(unittest.TestCase):
             return {"open_url": "qoder-cn://chat/open?sessionId=target", "draft_url": "qoder-cn://chat/insert?sessionId=target", "reply_mode": "draft"}
         with patch.object(actions, "detail", side_effect=value):
             remote = self.request(peer="192.168.1.7", host="192.168.1.4", path="/qoder-cn/tasks/a/runs/b")
-            self.assertEqual(remote.status_code, 200)
-            self.assertIsNone(remote.json()["open_url"])
-            self.assertIsNone(remote.json()["draft_url"])
+            self.assertEqual(remote.status_code, 409)
             self.assertIsNotNone(self.request(path="/qoder-cn/tasks/a/runs/b").json()["open_url"])
 
-    def test_lan_reply_is_bound_to_controller_harness_and_same_origin(self):
+    def test_lan_reply_cannot_use_the_controller_harness(self):
         with patch.object(actions, "queue_reply", return_value={"status": "queued"}) as queue:
             response = self.request("POST", peer="192.168.1.7", host="192.168.1.4:8000", headers={"Origin": "http://192.168.1.4:8000"},
                 path="/codex/tasks/a/runs/b/reply", body={"message": "check", "request_id": str(uuid4())})
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(queue.call_args.args[:3], ("codex", "a", "b"))
+        self.assertEqual(response.status_code, 409, response.text)
+        queue.assert_not_called()
 
     def test_post_requires_same_origin_and_valid_payload(self):
         path = "/codex/tasks/a/runs/b/reply"
@@ -339,16 +369,16 @@ class LocalAutomationApiTests(unittest.TestCase):
             self.assertEqual(self.request("POST", path=path, body=body, headers={"Origin": "http://localhost"}).status_code, 200)
             self.assertEqual(queue.call_count, 1)
 
-    def test_notification_settings_require_superadmin_origin_and_strict_boolean(self):
+    def test_notification_settings_allow_signed_in_roles_and_validate_origin_and_boolean(self):
         args = dict(path='/monitor', headers={'Origin': 'http://localhost'}, body={'notifications_enabled': True})
-        for role in ('operator', 'admin', None):
-            self.assertIn(self.request('POST', role=role, **args).status_code, (401, 403))
+        self.assertEqual(self.request('POST', role=None, **args).status_code, 401)
         self.assertEqual(self.request('POST', **{**args, 'headers': {}}).status_code, 403)
         self.assertEqual(self.request('POST', **{**args, 'body': {'notifications_enabled': 'true'}}).status_code, 422)
-        response = self.request('POST', **args)
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertTrue(response.json()['notifications_enabled'])
-        self.assertTrue(self.request().json()['monitor']['notifications_enabled'])
+        for role in ('super_admin', 'admin', 'operator'):
+            response = self.request('POST', role=role, **args)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(response.json()['notifications_enabled'])
+            self.assertTrue(self.request(role=role).json()['monitor']['notifications_enabled'])
 
 
 if __name__ == "__main__":

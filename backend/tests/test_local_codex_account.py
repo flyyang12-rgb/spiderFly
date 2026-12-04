@@ -151,12 +151,30 @@ class AccountScheduleTests(unittest.TestCase):
                 with self.assertRaisesRegex(sources.SourceError, "原对话"):
                     method(*args)
 
-    def test_account_only_source_works_without_local_sqlite(self):
+    def test_account_tasks_load_without_local_sqlite(self):
         source = {"id": "codex", "label": "Codex", "family": "codex", "root": self.root, "db": self.root / "missing.db"}
         with patch.object(sources, "source_catalog", return_value=[source]), patch.object(account, "_get", side_effect=self.transport):
             result = sources.overview()
         self.assertEqual(result["sources"][0]["coverage"], "local_and_chat")
         self.assertEqual(result["sources"][0]["count"], 1)
+        self.assertEqual(result['tasks'][0]['projects'][0]['name'], '账号任务')
+
+    def test_switching_this_computers_account_removes_the_previous_accounts_tasks(self):
+        source = {"id": "codex", "label": "Codex", "family": "codex", "root": self.root, "db": self.root / "missing.db"}
+        def read(path, headers, deadline):
+            if path.startswith('/automations?'):
+                identity = headers['ChatGPT-Account-Id']
+                return {'items': [{**plan('Automation_' + identity), 'title': identity + '的任务'}], 'cursor': None}
+            return {'last_run': None}
+        with patch.object(sources, 'source_catalog', return_value=[source]), patch.object(account, '_get', side_effect=read):
+            first = sources.overview()
+            self.write_auth('second-account')
+            second = sources.overview()
+            (self.root / 'auth.json').unlink()
+            signed_out = sources.overview()
+        self.assertEqual([task['name'] for task in first['tasks']], ['test-account的任务'])
+        self.assertEqual([task['name'] for task in second['tasks']], ['second-account的任务'])
+        self.assertEqual(signed_out['tasks'], [])
 
     def test_changed_account_cannot_read_old_run_evidence(self):
         with patch.object(account, "_get", side_effect=self.transport):

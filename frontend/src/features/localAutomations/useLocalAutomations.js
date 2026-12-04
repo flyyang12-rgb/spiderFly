@@ -94,6 +94,7 @@ export function useLocalAutomations(onSessionExpired) {
     } catch (failure) {
       if (disposed || current !== generation || failure.name === 'AbortError') return
       if (failure.status === 401) onSessionExpired?.()
+      if ([401, 403, 409].includes(failure.status)) snapshot.value = null
       error.value = failure.message
     } finally {
       if (!disposed && current === generation) { refreshing.value = false; scheduleRefresh() }

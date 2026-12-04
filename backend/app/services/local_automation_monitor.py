@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone, timedelta
 
 from ..config import DATA_DIR
@@ -20,12 +21,27 @@ _thread = None
 _scan_lock = threading.Lock()
 _last_checked = None
 _error = ""
+_client_scope = ContextVar("local_automation_client", default=None)
+_client_status = {}
+
+
+@contextmanager
+def for_host(host_id):
+    token = _client_scope.set(host_id)
+    try:
+        yield
+    finally:
+        _client_scope.reset(token)
 
 
 @contextmanager
 def _db():
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DATA_DIR / "local-automation-monitor.sqlite", timeout=5)
+    directory = DATA_DIR
+    host_id = _client_scope.get()
+    if host_id is not None:
+        directory = directory / 'local-automation-hosts' / str(host_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(directory / "local-automation-monitor.sqlite", timeout=5)
     conn.row_factory = sqlite3.Row
     try:
         with conn:
@@ -57,7 +73,8 @@ def status():
         last = conn.execute("SELECT status FROM deliveries ORDER BY attempted_at DESC LIMIT 1").fetchone()
     return {"notifications_enabled": bool(settings["enabled"]), "feishu_configured": configured(),
             "running": bool(_thread and _thread.is_alive()), "interval_seconds": INTERVAL,
-            "checked_at": _last_checked, "error": _error,
+            "checked_at": _client_status.get(_client_scope.get(), {}).get("checked_at", _last_checked),
+            "error": _client_status.get(_client_scope.get(), {}).get("error", _error if _client_scope.get() is None else ""),
             "notification_hint": "上次飞书通知未确认送达，请检查配置" if last and last[0] != "sent" else ""}
 
 
@@ -91,7 +108,14 @@ def _epoch(value):
 def _current(task, config):
     # Re-read before sending; a slow verdict for an older run cannot produce an
     # alert after a later run or deletion has become visible in the source.
-    data = sources.overview(force_refresh=True)
+    if task.get('_remote_host_id') is not None:
+        from . import local_automation_clients
+        try:
+            data = local_automation_clients.snapshot(task['_remote_host_id'])
+        except Exception:
+            return False
+    else:
+        data = sources.overview(force_refresh=True)
     unavailable = {s["id"] for s in data.get("sources", []) if s["status"] == "unavailable"}
     if task["source_id"] in unavailable:
         return False
@@ -159,25 +183,38 @@ def _observe(task, data):
         conn.execute("UPDATE deliveries SET status=? WHERE event_key=?", (outcome, event_key))
 
 
+def _check_snapshot(data):
+    unavailable = {s["id"] for s in data.get("sources", []) if s["status"] == "unavailable"}
+    for task in data["tasks"]:
+        if _stop.is_set():
+            break
+        if task["source_id"] not in unavailable:
+            _observe(task, data)
+    with _db() as conn, conn:
+        if not unavailable:
+            present = {_key(task) for task in data["tasks"]}
+            absent = [row[0] for row in conn.execute("SELECT task_key FROM observations") if row[0] not in present]
+            conn.executemany("DELETE FROM observations WHERE task_key=?", [(key,) for key in absent])
+        conn.execute("DELETE FROM observations WHERE seen_at < ?", (time.time() - 90 * 86400,))
+        conn.execute("DELETE FROM deliveries WHERE attempted_at < ?", (time.time() - 90 * 86400,))
+
+
+    return {'checked_at': datetime.now(timezone.utc).isoformat(),
+            'error': '部分来源暂时无法读取' if unavailable else ''}
+
+
 def check_once():
     global _last_checked, _error
     with _scan_lock:
-        data = review.assess()
-        unavailable = {s["id"] for s in data.get("sources", []) if s["status"] == "unavailable"}
-        for task in data["tasks"]:
-            if _stop.is_set():
-                break
-            if task["source_id"] not in unavailable:
-                _observe(task, data)
-        _last_checked = datetime.now(timezone.utc).isoformat()
-        _error = "部分来源暂时无法读取" if unavailable else ""
-        with _db() as conn, conn:
-            if not unavailable:
-                present = {_key(task) for task in data["tasks"]}
-                absent = [row[0] for row in conn.execute("SELECT task_key FROM observations") if row[0] not in present]
-                conn.executemany("DELETE FROM observations WHERE task_key=?", [(key,) for key in absent])
-            conn.execute("DELETE FROM observations WHERE seen_at < ?", (time.time() - 90 * 86400,))
-            conn.execute("DELETE FROM deliveries WHERE attempted_at < ?", (time.time() - 90 * 86400,))
+        result = _check_snapshot(review.assess())
+        _last_checked, _error = result['checked_at'], result['error']
+
+
+def check_client_once(host_id):
+    from . import local_automation_clients
+    with _scan_lock, for_host(host_id):
+        data = review.assess(data=local_automation_clients.snapshot(host_id))
+        _client_status[host_id] = _check_snapshot(data)
 
 
 def _loop():

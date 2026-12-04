@@ -144,7 +144,7 @@ def _task(value):
             "prompt": value.get("prompt") if isinstance(value.get("prompt"), str) else "",
             "_last_edited_at": _instant(value.get("last_edited_at")),
             "schedule": schedule,
-            "projects": [{"id": "(account-chat)", "name": "聊天任务", "path": ""}],
+            "projects": [{"id": "(account-chat)", "name": "账号任务", "path": ""}],
             "enabled": value["is_enabled"], "raw_status": "active" if value["is_enabled"] else "paused",
             "next_run_at": _instant(next_times[0]) if next_times else None,
             "last_run_at": _instant(value.get("last_run_time")), "latest_run": None,

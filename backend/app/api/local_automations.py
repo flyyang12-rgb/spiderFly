@@ -1,4 +1,4 @@
-"""Controller-local Harness data, accessible to super-admins through the shared site."""
+"""Device-local Harness data for signed-in workspace users."""
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -6,13 +6,15 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
-from ..security import super_admin_user, write_audit
+from ..security import ready_user, write_audit
 from ..services import local_automations as actions, local_automation_sources as sources
 from ..services import local_automation_review as review
 from ..services import local_automation_monitor as monitor
+from ..services import local_automation_clients as clients, host_dispatch
+from . import host_presence
 
 
-def local_user(request: Request, response: Response, user=Depends(super_admin_user)):
+def local_user(request: Request, response: Response, user=Depends(ready_user)):
     response.headers["Cache-Control"] = "no-store"
     response.headers["Vary"] = "Cookie"
     try:
@@ -27,6 +29,16 @@ def local_user(request: Request, response: Response, user=Depends(super_admin_us
         allowed = False
     if not allowed:
         raise HTTPException(403, "请从当前 SpiderFly 页面发起操作，不接受其他网站的跨站请求")
+    host_id = None
+    if not viewer(request)['can_open_local_apps']:
+        device = host_presence.viewer(request, host_dispatch.list_hosts())
+        if device['kind'] != 'agent':
+            raise HTTPException(409, '尚未识别当前电脑的本机任务读取器，请在这台电脑连接 Agent 后刷新')
+        host_id = device['host_id']
+        path = request.url.path.removeprefix('/api/local-automations')
+        if path not in ('', '/monitor') and not path.endswith('/rejudge'):
+            raise HTTPException(409, '完整运行与回复请在这台电脑的原软件中查看')
+    request.state.local_automation_host = host_id
     return user
 
 
@@ -52,9 +64,9 @@ def viewer(request: Request):
 router = APIRouter(prefix="/api/local-automations", dependencies=[Depends(local_user)])
 
 
-def read(operation, *args):
+def read(operation, *args, **kwargs):
     try:
-        return operation(*args)
+        return operation(*args, **kwargs)
     except sources.SourceError as exc:
         raise HTTPException(409, str(exc)) from None
     except (OSError, ValueError):
@@ -63,7 +75,14 @@ def read(operation, *args):
 
 @router.get("")
 def overview(request: Request, refresh: bool = False):
-    return {**read(review.overview, refresh), "viewer": viewer(request), "monitor": read(monitor.status)}
+    host_id = request.state.local_automation_host
+    if host_id is None:
+        data = read(review.overview, refresh)
+    else:
+        data = read(review.overview, data=clients.snapshot(host_id))
+    with monitor.for_host(host_id):
+        return {**data, 'viewer': {'can_open_local_apps': True, 'data_scope': 'viewer-device', 'host_id': host_id},
+                'monitor': read(monitor.status)}
 
 
 class MonitorSettings(BaseModel):
@@ -74,7 +93,8 @@ class MonitorSettings(BaseModel):
 @router.post("/monitor")
 def save_monitor(body: MonitorSettings, request: Request, user=Depends(local_user)):
     try:
-        result = monitor.save_settings(body.notifications_enabled)
+        with monitor.for_host(request.state.local_automation_host):
+            result = monitor.save_settings(body.notifications_enabled)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
     write_audit(request, user, "local_automation_notifications", target_type="local_automation",
@@ -89,7 +109,11 @@ def history(source_id: str, task_id: str, page: int = Query(1, ge=1, le=100000),
 
 @router.post("/{source_id}/tasks/{task_id}/rejudge", status_code=202)
 def rejudge(source_id: str, task_id: str, request: Request, user=Depends(local_user)):
-    result = read(review.request_rejudge, source_id, task_id)
+    host_id = request.state.local_automation_host
+    if host_id is None:
+        result = read(review.request_rejudge, source_id, task_id)
+    else:
+        result = read(review.request_rejudge, source_id, task_id, data=clients.snapshot(host_id))
     write_audit(request, user, "local_automation_rejudge", target_type="local_automation",
                 summary=f"{source_id} 重新判断最新运行结果")
     return result

@@ -42,34 +42,22 @@ def _redact(text):
 
 
 def _evidence(task):
-    run = task["latest_run"]
-    if run.get("instruction_incomplete"):
-        raise judge.JudgeError("本次要求包含尚未读取的附件")
-    if task.get("origin") == "account":
-        return local_codex_account.run_evidence(sources.source_by_id("codex")["root"], task)
-    if task["family"] == "codex":
-        source = sources.source_by_id(task["source_id"])
-        session = actions._codex_session(source, run.get("session_id"))
-        if not session:
-            raise judge.JudgeError("暂未读到本次运行的结果")
-        messages, hint = actions._messages(source, session)
-        if hint:
-            raise judge.JudgeError("本次记录不完整，请打开原对话核对")
-        # A resumed chat can contain later, unrelated work. Never grade that as
-        # the automation's result. Only a single user turn is unambiguous here.
-        if sum(message["role"] == "user" for message in messages) > 1:
-            raise judge.JudgeError("会话包含多轮任务，暂不能确定本次结果")
-        requirement = next((message["text"] for message in messages if message["role"] == "user"), "")
-        output = "\n".join(message["text"] for message in messages if message["role"] == "assistant")
-        return requirement, output
-    # A later edit must not change the criteria applied to an older Qoder run.
-    return run.get("instruction") or "", run.get("summary", "")
+    if task.get('_remote_host_id') is not None:
+        evidence = task.get('_remote_evidence')
+        if not evidence:
+            raise judge.JudgeError(task.get('_remote_evidence_error') or '这台电脑尚未读到本次完整结果')
+        return evidence['requirement'], evidence['output']
+    from .local_automation_evidence import read_evidence
+    try:
+        return read_evidence(task, session_reader=actions._codex_session, message_reader=actions._messages)
+    except sources.SourceError as error:
+        raise judge.JudgeError(str(error)) from None
 
 
 def _fingerprint(task, config):
     # A new run, changed evidence, account or rule never inherits an old verdict.
     payload = [judge.RULE_VERSION, judge.PROVIDER, config["model"], task["source_id"], task["id"], task.get("_account_scope"), task.get("_source_scope"),
-               task.get("prompt"), task["latest_run"]]
+               task.get("prompt"), task["latest_run"], task.get("_remote_evidence"), task.get("_remote_evidence_error")]
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -97,6 +85,8 @@ def _perform(fingerprint, task, config):
 def _rejudge_blocker(task, config):
     if task.get("sync_error"):
         return "暂时读不到最新结果，请稍后刷新"
+    if task.get("_remote_evidence_error"):
+        return task["_remote_evidence_error"]
     run = task.get("latest_run")
     if not run:
         return "尚无运行记录"
@@ -116,11 +106,11 @@ def _rejudge_blocker(task, config):
     return ""
 
 
-def request_rejudge(source_id, task_id):
+def request_rejudge(source_id, task_id, data=None):
     sources.source_by_id(source_id)
     # Reload plans and the latest run, including the current Codex account.
     # A deleted plan or changed account cannot be restored from our cache.
-    data = sources.overview(force_refresh=True)
+    data = sources.overview(force_refresh=True) if data is None else data
     task = next((item for item in data["tasks"] if item["source_id"] == source_id and item["id"] == task_id), None)
     if task is None:
         unavailable = any(item["id"] == source_id and item["status"] == "unavailable" for item in data.get("sources", []))
@@ -191,8 +181,8 @@ def evaluate_task(task, config, *, force=False):
     return {**result, "judging": True}
 
 
-def assess(force_refresh=False):
-    data = sources.overview(force_refresh)
+def assess(force_refresh=False, data=None):
+    data = sources.overview(force_refresh) if data is None else deepcopy(data)
     config = judge.settings()
     for task in data["tasks"]:
         task.pop("evaluation", None)
@@ -202,8 +192,8 @@ def assess(force_refresh=False):
     return {**data, "judge": config}
 
 
-def overview(force_refresh=False):
-    data = assess(force_refresh)
+def overview(force_refresh=False, data=None):
+    data = assess(force_refresh, data)
     # The page needs neither prompts, reports nor full logs. Keep those server-side.
     public = []
     for task in data["tasks"]:

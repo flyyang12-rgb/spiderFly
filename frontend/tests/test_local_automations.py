@@ -32,7 +32,7 @@ from app.services import local_automation_monitor as monitor
 from tests import test_local_automations as fixtures
 from tests.test_local_automations import writable
 from tests.test_local_deepseek import add_deepseek
-from tests.test_local_codex_account import plan, CHAT
+from tests.test_local_codex_account import plan
 from tests.test_local_automation_judge import response as judge_response
 import uvicorn
 from playwright.sync_api import sync_playwright, expect
@@ -49,7 +49,7 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         maintenance.init_tables()
         cls.password = secrets.token_urlsafe(24)
         now = database.utc_now()
-        for role in ('super_admin', 'operator'):
+        for role in ('super_admin', 'admin', 'operator'):
             database.execute("INSERT INTO users(username,display_name,password_hash,role,active,must_change_password,created_at,updated_at) VALUES(?,?,?, ?,1,0,?,?)", (role, role, security._hash_password(cls.password), role, now, now))
         cls.sock = socket.socket()
         cls.sock.bind(('0.0.0.0', 0))
@@ -220,9 +220,8 @@ class LocalAutomationBrowserTests(unittest.TestCase):
     def test_remote_browser_does_not_open_the_wrong_computers_harness(self):
         with patch.object(local_api, 'viewer', return_value={'can_open_local_apps': False, 'data_scope': 'controller'}):
             self.refresh()
-            expect(self.page.locator('.open-conversation').first).to_have_text('仅限来源电脑')
-            expect(self.page.locator('.local-task-card a')).to_have_count(0)
-            expect(self.page.locator('.local-task-card button:disabled')).to_have_count(3)
+            expect(self.page.locator('.local-error')).to_contain_text('当前电脑的本机任务读取器')
+            expect(self.page.locator('.local-task-card')).to_have_count(0)
 
     def test_source_failure_and_missing_plans_are_not_success(self):
         with writable(self.fixture.src('qoder-cn')['db']) as conn:
@@ -255,12 +254,18 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         expect(self.page.locator('.local-task-card a')).to_have_count(0)
         expect(self.page.get_by_role('button', name='暂不可跳转', exact=True)).to_be_disabled()
 
-    def test_regular_member_cannot_see_or_read_personal_sources(self):
-        self.page.request.post(self.url + '/api/auth/logout')
-        self.page.request.post(self.url + '/api/auth/login', data={'username': 'operator', 'password': self.password})
-        self.page.reload()
-        expect(self.page.get_by_role('button', name='本机定时任务', exact=True)).to_have_count(0)
-        self.assertEqual(self.page.request.get(self.url + '/api/local-automations').status, 403)
+    def test_every_role_can_open_and_read_local_automations(self):
+        for role in ('operator', 'admin', 'super_admin'):
+            with self.subTest(role=role):
+                self.page.request.post(self.url + '/api/auth/logout')
+                response = self.page.request.post(self.url + '/api/auth/login', data={'username': role, 'password': self.password})
+                self.assertTrue(response.ok)
+                self.page.reload()
+                button = self.page.get_by_role('button', name='本机定时任务', exact=True)
+                expect(button).to_have_count(1)
+                button.click()
+                expect(self.page.locator('.local-task-card')).to_have_count(3)
+                self.assertEqual(self.page.request.get(self.url + '/api/local-automations').status, 200)
 
     def test_notification_switch_persists_without_sending_and_fits_mobile(self):
         button = self.page.get_by_role('button', name='飞书通知 · 关', exact=True)
@@ -287,18 +292,35 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         expect(self.page.get_by_role('article', name='日更', exact=True).get_by_role('link')).to_have_attribute('href', 'qoder-cn://chat/open?sessionId=actual-session')
         self.assertEqual(self.errors, [])
 
-    def test_account_weekly_plan_has_status_and_web_chat_without_partial_marker(self):
+    def test_device_snapshot_and_disconnection_clear_previous_computers_cards(self):
+        task = account._task(plan())
+        task.update(name='测试账号计划', frequency='每天')
+        value = {'machine': 'test-device-a', 'tasks': [task], 'sources': [
+            {'id': 'codex', 'label': 'Codex', 'family': 'codex', 'status': 'ready', 'installation': 'installed'}],
+            'viewer': {'can_open_local_apps': True, 'data_scope': 'viewer-device', 'host_id': 4}}
+        self.page.route('**/api/local-automations**', lambda route: route.fulfill(status=200, json=value))
+        self.refresh()
+        expect(self.page.locator('.source-machine')).to_have_text('test-device-a')
+        expect(self.page.get_by_role('article', name='测试账号计划', exact=True)).to_be_visible()
+        expect(self.page.get_by_role('article', name='项目 A', exact=True)).to_have_count(0)
+        self.page.unroute('**/api/local-automations**')
+        self.page.route('**/api/local-automations**', lambda route: route.fulfill(status=409, json={'detail': '当前电脑读取器未连接'}))
+        self.refresh()
+        expect(self.page.locator('.local-error')).to_contain_text('当前电脑读取器未连接')
+        expect(self.page.locator('.local-task-card')).to_have_count(0)
+
+    def test_current_account_tasks_are_labelled_and_visible_with_local_tasks(self):
         value = account._task(plan())
-        with patch.object(account, 'snapshot', return_value={'status': 'ready', 'tasks': [value], 'message': ''}):
+        value['name'] = '账号计划'
+        with patch.object(account, 'snapshot', return_value={'status': 'ready', 'tasks': [value], 'message': ''}) as read:
             self.refresh()
             self.page.get_by_role('button', name='Codex', exact=True).click()
-            card = self.page.get_by_role('article', name='每周阅读', exact=True)
-            expect(card).to_contain_text('未开始')
-            expect(card.locator('.frequency-badge')).to_have_text('每周')
-            expect(card.get_by_role('link')).to_have_attribute('href', 'https://chatgpt.com/c/' + CHAT)
-            expect(card.get_by_role('link')).to_have_attribute('target', '_blank')
-            expect(self.page.locator('.partial-label')).to_have_count(0)
-            self.page.screenshot(path=str(STAGE / 'codex-chat-card.png'), full_page=True)
+            card = self.page.get_by_role('article', name='账号计划', exact=True)
+            expect(card).to_be_visible()
+            expect(card.locator('.project-tag')).to_have_text('账号任务')
+            expect(self.page.locator('.local-task-card')).to_have_count(3)
+            expect(self.page.get_by_role('article', name='项目 A', exact=True)).to_be_visible()
+            self.assertGreaterEqual(read.call_count, 1)
 
     def test_deepseek_results_show_only_health_and_network_errors_remain_unconfirmed(self):
         self.set_qoder_state('completed')

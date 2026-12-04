@@ -47,6 +47,7 @@ class Client:
         self.dispatch, self.session_check = dispatch, session_check
         self.worker = None
         self.updater = updater
+        self.local_tasks = None
         self.shutdown = threading.Event()
         self.last_status = None
         self.on_status = on_status
@@ -190,6 +191,14 @@ class Client:
             'remote_upgrade_ready': bool(self.updater and self.updater.ready),
         })
         host = response["host"]
+        if response.get('local_automation_reader') is True and host.get('approval_status') == 'approved':
+            if self.local_tasks is None:
+                from .local_automations import Reporter
+                self.local_tasks = Reporter(self.api)
+                self.local_tasks.start()
+        elif self.local_tasks is not None:
+            self.local_tasks.stop()
+            self.local_tasks = None
         if self.updater:
             self.updater.observe(host)
         state = host.get("state", host.get("approval_status", "unknown"))
@@ -255,6 +264,8 @@ class Client:
                     self.publish(connection="error", error=f"{type(error).__name__}: {error}")
                 self.shutdown.wait(min(10, 2 ** min(failures, 4)) if failures else 2)
         finally:
+            if self.local_tasks is not None:
+                self.local_tasks.stop()
             if self.worker:
                 self.worker.stop_event.set()
                 self.worker.join()

@@ -28,7 +28,9 @@ TOP_FILES = ('README.md', 'requirements.txt', 'start.ps1', 'manage.ps1', 'setup.
              'install-python.ps1', '安装并接入Agent.bat', 'upgrade.ps1', 'upgrade-core.ps1',
              'upgrade-ui.ps1', 'upgrade-transport.py', '升级Agent.bat', 'remote-upgrade.ps1')
 MODULES = ('__init__', '__main__', 'api', 'client', 'desktop', 'identity', 'journal',
-           'windows', 'worker', 'environment', 'updater', 'enrollment', 'project_archive')
+           'windows', 'worker', 'environment', 'updater', 'enrollment', 'project_archive', 'local_automations')
+LOCAL_READERS = ('local_automation_sources', 'local_codex_account', 'local_harness_installation',
+                 'local_deepseek_results', 'local_automation_schedule', 'local_automation_evidence')
 
 
 def canonical(value: dict) -> bytes:
@@ -67,6 +69,9 @@ def build_package(source: Path, version: str, key=None) -> bytes:
         if len(content) > 2 * 1024 * 1024:
             raise HTTPException(503, 'Agent 程序文件超过限制')
         entries[name] = content
+    readers = Path(__file__).resolve().parent
+    for name in LOCAL_READERS:
+        entries['spiderfly_agent/' + name + '.py'] = (readers / (name + '.py')).read_bytes()
     match = re.search(rb'(?m)^__version__\s*=\s*[\'"](\d+\.\d+\.\d+)[\'"]', entries['spiderfly_agent/__init__.py'])
     if not match or match.group(1).decode('ascii') != version or sum(map(len, entries.values())) > 8 * 1024 * 1024:
         raise HTTPException(503, 'Agent 源码版本与主控不一致，请完成更新后重试')

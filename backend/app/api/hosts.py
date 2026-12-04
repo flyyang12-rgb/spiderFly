@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..security import admin_user, super_admin_user
 from . import host_presence
 from ..services import agent_updates
+from ..services import local_automation_clients, local_automation_monitor, local_automation_review
 from ..services import host_dispatch as service
 
 router = APIRouter()
@@ -154,6 +155,12 @@ async def registration_status(request: Request):
     return service.registration_status(host_id)
 
 
+@router.get('/api/hosts/{host_id}/local-automations')
+def host_local_automations(host_id: int, response: Response, user: dict = Depends(super_admin_user)):
+    response.headers['Cache-Control'] = 'no-store'
+    return local_automation_review.overview(data=local_automation_clients.snapshot(host_id))
+
+
 @router.get("/api/hosts/agent-download")
 def agent_download(user: dict = Depends(admin_user)):
     # Explicit source allowlist: never include local identity, environments or journals.
@@ -263,6 +270,23 @@ async def heartbeat(request: Request):
     host_id, body = await signed(request, 4096)
     result = service.heartbeat(host_id, parse(Heartbeat, body))
     host_presence.heartbeat(request, host_id)
+    result['local_automation_reader'] = result['host'].get('approval_status') == 'approved'
+    return result
+
+
+@router.post('/api/agent/local-automations')
+async def local_automation_snapshot(request: Request):
+    import asyncio
+    import json
+    host_id, body = await signed(request)
+    try:
+        payload = json.loads(body)
+        if not isinstance(payload, dict):
+            raise ValueError()
+    except (ValueError, UnicodeError):
+        raise HTTPException(422, '本机任务快照格式无效') from None
+    result = await asyncio.to_thread(local_automation_clients.accept, host_id, payload)
+    await asyncio.to_thread(local_automation_monitor.check_client_once, host_id)
     return result
 
 

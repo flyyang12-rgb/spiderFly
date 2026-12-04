@@ -222,7 +222,7 @@ function closeAccountMenu(event) {
         <OverviewPage v-if="view === 'overview'" />
 
         <TaskCenterPage v-else-if="view === 'tasks'" />
-        <LocalAutomationsPage v-else-if="view === 'local-automations' && isSuperAdmin" :key="me.id" />
+        <LocalAutomationsPage v-else-if="view === 'local-automations'" :key="me.id" />
 
         <SchedulePage v-else-if="view === 'runtime' && runtimeTab === 'queue'" />
 

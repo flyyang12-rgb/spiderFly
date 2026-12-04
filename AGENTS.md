@@ -18,6 +18,8 @@
 - 当前发布代码仍由单台 Windows 宿主机串行执行任务。工作区已开始局域网 Agent 增量：`api/hosts.py`、`services/host_dispatch.py`、独立 `agent/` 与前端 `features/hosts/`；见 [实际能力](docs/功能地图/宿主机与远程运行.md)、[协议](docs/Agent协议_v1.md)、[需求](docs/多宿主机调度需求.md) 与 [任务拆分](docs/多宿主机调度任务拆分.md)。相邻 `kk-rpa-*` 项目仅作参考。不得把工作区验证描述为正式部署或两机验收。
 - 远程运行单独持有机器租约和冻结快照，不送入旧本机队列或旧自动修复。远程失败由独立维护队列生成未运行参考候选，管理员确认后才启用并向原宿主机新建运行。迁移完成前，Agent CLI 与旧主控使用相同机器锁，只在另一台电脑生产运行 Agent；测试专用锁和同机多身份合成验证不能成为生产绕过入口。
 
+本机定时任务的入口与接口面向所有已登录用户，包括超级管理员、管理员和普通成员。列表包含对应电脑用户目录中的本地计划，以及该电脑 Codex 当前登录账号的账号任务。账号任务按账号共享，本地计划按电脑区分。账号切换或退出后以本机最新登录状态为准。
+
 ## 平台模块入口
 
 | 职责 | 主要文件（相对 `backend/app/`） |
@@ -29,7 +31,7 @@
 | Agent 业务环境事实 | 独立 `agent/spiderfly_agent/environment.py`/`worker.py` 核验；`agent_environment.py`/`services/host_dispatch.py` 验证并保存；复用原 journal/签名/补传 |
 | 结果与通知 | `execution_results.py`、`execution_artifacts.py`、`collection_progress.py`、`feishu.py`、`feishu_settings.py` |
 | AI 对话与网页探索 | `ai_agent.py`、`ai_settings.py`、`ai_tools.py`、`ai_knowledge.py`、`ai_browser.py`、`ai_scraping.py` |
-| 本机 Harness 任务与会话 | `api/local_automations.py`、`services/local_automation_sources.py`、`services/local_codex_account.py`；程序安装检测位于 `services/local_harness_installation.py`；频率标签位于 `services/local_automation_schedule.py`；语义判断位于 `services/local_automation_judge.py` 与 `services/local_automation_review.py`，复用现有 DeepSeek 配置；旧操作位于 `services/local_automations.py`；只读原计划，按当次要求和结果判断，不进入业务调度队列；见 [本机定时任务](docs/功能地图/本机定时任务.md) |
+| 本机 Harness 任务与会话 | `api/local_automations.py` 按当前访问电脑选择来源；`services/local_automation_clients.py` 接收 Agent 签名快照；`services/local_automation_sources.py`、`services/local_codex_account.py` 和 `services/local_automation_evidence.py` 在对应电脑读取；Agent 独立线程位于 `agent/spiderfly_agent/local_automations.py`；程序安装检测位于 `services/local_harness_installation.py`；频率标签位于 `services/local_automation_schedule.py`；语义判断位于 `services/local_automation_judge.py` 与 `services/local_automation_review.py`，复用现有 DeepSeek 配置；旧操作位于 `services/local_automations.py`；只读原计划，按当次要求和结果判断，不进入业务调度队列；见 [本机定时任务](docs/功能地图/本机定时任务.md) |
 | 本机 Harness 后台监测与结果 | `services/local_automation_monitor.py` 独立检查及飞书异常/恢复去重；`services/local_deepseek_results.py` 按消息与轮次只读 Harness v4 日志；不触发原任务 |
 | 版本、修复与受限验证 | `task_versions.py`、`maintenance.py`、`maintenance_runtime.py`、`collection.py`；原生 DP：`dp_runtime.py`、`dp_probe.py` |
 
