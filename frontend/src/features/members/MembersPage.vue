@@ -1,4 +1,6 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
+import UiSelect from '../../components/UiSelect.vue'
 import { ref } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
 
@@ -29,11 +31,11 @@ function hideCreate() {
       <header class="panel-heading">
         <div class="members-title"><h2>团队成员</h2><span>{{ users.length }}</span></div>
         <div class="members-heading-actions">
-          <button type="button" class="button secondary compact" @click="refreshMembers().catch((error) => showToast('error', '刷新失败', error.message))">刷新</button>
-          <button v-if="isSuperAdmin" ref="createTrigger" type="button" class="button compact" :class="showCreate ? 'secondary' : 'primary'" :disabled="creatingUser" :aria-expanded="showCreate" aria-controls="member-create-form" @click="showCreate = !showCreate">{{ showCreate ? '收起新建' : '新建成员' }}</button>
+          <button type="button" class="button secondary compact" @click="refreshMembers().catch((error) => showToast('error', '刷新失败', error.message))" :disabled="offline">刷新</button>
+          <button v-if="isSuperAdmin" ref="createTrigger" type="button" class="button compact" :class="showCreate ? 'secondary' : 'primary'" :disabled="offline || creatingUser" :aria-expanded="showCreate" aria-controls="member-create-form" @click="showCreate = !showCreate">{{ showCreate ? '收起新建' : '新建成员' }}</button>
         </div>
       </header>
-      <form v-if="isSuperAdmin" v-show="showCreate" id="member-create-form" class="member-create-form" aria-label="新建成员" @submit.prevent="createUser" @keydown.esc="!creatingUser && hideCreate()">
+      <form v-if="isSuperAdmin" v-show="showCreate" id="member-create-form" class="member-create-form" aria-label="新建成员" @submit.prevent="!offline && createUser()" @keydown.esc="!creatingUser && hideCreate()">
         <label class="field"
           ><span>登录账号</span
           ><input
@@ -48,10 +50,7 @@ function hideCreate() {
         /></label>
         <label class="field"
           ><span>角色</span
-          ><select v-model="userForm.role">
-            <option value="operator">普通成员</option>
-            <option value="admin">管理员</option>
-          </select></label
+          ><UiSelect v-model="userForm.role" label="角色" :options="[{value:'operator',label:'普通成员'},{value:'admin',label:'管理员'}]" /></label
         >
         <label class="field"
           ><span>初始密码</span
@@ -62,7 +61,7 @@ function hideCreate() {
             autocomplete="new-password"
             placeholder="至少 6 个字符"
         /></label>
-        <div class="member-create-actions"><button class="button ghost" type="button" :disabled="creatingUser" @click="hideCreate">取消</button><button class="button primary" type="submit" :disabled="creatingUser">{{ creatingUser ? '正在创建…' : '创建成员' }}</button></div>
+        <div class="member-create-actions"><button class="button ghost" type="button" :disabled="creatingUser" @click="hideCreate">取消</button><button class="button primary" type="submit" :disabled="offline || creatingUser">{{ creatingUser ? '正在创建…' : '创建成员' }}</button></div>
       </form>
       <div v-if="users.length" class="members-list">
         <article v-for="user in users" :key="user.id" class="member-row">
@@ -81,7 +80,7 @@ function hideCreate() {
               type="button"
               class="button secondary compact"
               @click="openUserEditor(user)"
-            >
+             :disabled="offline">
               编辑
             </button>
             <button
@@ -89,7 +88,7 @@ function hideCreate() {
               type="button"
               class="button danger compact"
               @click="deletingUser = { ...user }"
-            >
+             :disabled="offline">
               删除
             </button>
           </div>

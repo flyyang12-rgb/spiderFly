@@ -1,3 +1,4 @@
+import { controllerFetch } from './connection.js'
 export const API = '/api'
 
 export async function request(path, options = {}) {
@@ -5,7 +6,7 @@ export async function request(path, options = {}) {
   if (options.body && !(options.body instanceof FormData) && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json'
   }
-  const response = await fetch(API + path, { credentials: 'include', ...options, headers })
+  const response = await controllerFetch(API + path, { credentials: 'include', ...options, headers })
   if (!response.ok) {
     let message = '请求失败（' + response.status + '）'
     try {

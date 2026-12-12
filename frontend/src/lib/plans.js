@@ -4,10 +4,10 @@ export function emptyPlan() {
   return { trigger_type: 'manual', interval_value: 30, interval_unit: 'minutes', daily_time: '09:00', weekly_time: '09:00', weekly_days: [1], monthly_day: 1, monthly_time: '09:00', cron_expression: '0 9 * * *', saved_trigger_type: 'daily' }
 }
 
-export function readPlan(item, workflow = false) {
+export function readPlan(item) {
   const config = item?.trigger_config || {}
   const type = item?.trigger_type || 'manual'
-  return { ...emptyPlan(), trigger_type: workflow && !item?.schedule_enabled ? 'manual' : type,
+  return { ...emptyPlan(), trigger_type: type,
     saved_trigger_type: type === 'manual' ? 'daily' : type,
     interval_value: config.value ?? 30, interval_unit: config.unit || 'minutes',
     daily_time: config.time || '09:00', weekly_time: config.time || '09:00',
@@ -15,9 +15,8 @@ export function readPlan(item, workflow = false) {
     weekly_days: [...(config.weekdays || [1])], cron_expression: config.expression || '0 9 * * *' }
 }
 
-export function planBody(form, workflow = false) {
-  return { trigger_type: form.trigger_type, trigger_config: triggerConfig(form),
-    ...(workflow ? { schedule_enabled: form.trigger_type !== 'manual' } : {}) }
+export function planBody(form) {
+  return { trigger_type: form.trigger_type, trigger_config: triggerConfig(form) }
 }
 
 export function validatePlan(form, remote = false) {

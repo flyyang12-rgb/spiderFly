@@ -15,6 +15,7 @@ from ..execution_artifacts import (
     open_artifact,
 )
 from ..collection_progress import progress_view
+from ..services.run_history import HISTORY_STATUS_GROUPS, execution_history_page, remote_history_revision
 from ..runner import execution_stop_requested, request_execution_stop
 from ..security import admin_user, ready_user, write_audit
 
@@ -23,7 +24,8 @@ router = APIRouter()
 
 
 EXECUTION_FILTER_STATUSES = {
-    "pending", "running", "success", "failed", "timeout", "cancelled",
+    *HISTORY_STATUS_GROUPS,
+    "pending", "preparing", "running", "stopping", "uncertain", "success", "failed", "timeout", "cancelled",
 }
 
 
@@ -41,11 +43,6 @@ async def force_stop_execution(
         raise HTTPException(status_code=404, detail="执行记录不存在")
     if item["status"] != "running":
         raise HTTPException(status_code=409, detail="只能强制停止正在运行的任务")
-    from ..services import workflows
-    with transaction() as conn:
-        step = workflows.execution_step(conn, execution_id)
-        if step:
-            workflows.request_stop(step["run_id"], user["id"], conn=conn)
     try:
         accepted = request_execution_stop(execution_id, user["username"])
     except ValueError as exc:
@@ -88,10 +85,6 @@ def cancel_execution(
         )
         from ..native_process import confirm_unstarted
         confirm_unstarted(conn, execution_id)
-        from ..services import workflows
-        step = workflows.execution_step(conn, execution_id)
-        if step:
-            workflows.request_stop(step["run_id"], user["id"], conn=conn)
         conn.execute(
             f"UPDATE tasks SET last_status = {TASK_EXECUTION_STATUS_SQL}, updated_at = ? WHERE id = ?",
             ("cancelled", now, item["task_id"]),
@@ -112,11 +105,11 @@ def list_executions(
     task_id: int | None = None,
     limit: int = Query(default=100, ge=1, le=500),
     user: dict = Depends(ready_user),
-) -> list[dict]:
-    del user
+    history_snapshot: bool = False,
+) -> list[dict] | dict:
     where = "WHERE e.task_id = ?" if task_id is not None else ""
     params = (task_id, limit) if task_id is not None else (limit,)
-    return fetch_all(
+    rows = fetch_all(
         f"""
         SELECT
             e.id, e.task_id, e.status, e.trigger_source, e.requested_by,
@@ -137,17 +130,16 @@ def list_executions(
         """,
         params,
     )
+    if history_snapshot:
+        revision = remote_history_revision(admin=user.get("role") in {"admin", "super_admin"})
+        return {"items": rows, "remote_revision": revision}
+    return rows
 
 
 def _execution_date_boundary(value: date, *, next_day: bool = False) -> str:
     target = value + timedelta(days=1) if next_day else value
     local_midnight = datetime.combine(target, time.min, SHANGHAI_TIMEZONE)
     return local_midnight.astimezone(timezone.utc).isoformat(timespec="seconds")
-
-
-def _contains_pattern(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
 
 
 @router.get("/api/executions/history")
@@ -160,81 +152,22 @@ def list_execution_history(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=10, ge=1, le=100),
     user: dict = Depends(ready_user),
+    # Older clients open every ID as a local execution. Only source-aware clients opt in.
+    host: str = "local",
 ) -> dict:
-    del user
     normalized_status = status.strip().lower()
     if normalized_status and normalized_status not in EXECUTION_FILTER_STATUSES:
         raise HTTPException(status_code=400, detail="运行状态筛选值无效")
     if date_from and date_to and date_from > date_to:
         raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")
 
-    clauses: list[str] = []
-    params: list[object] = []
-    normalized_task_name = task_name.strip()
-    normalized_requester = requester.strip()
-    if normalized_task_name:
-        clauses.append("t.name LIKE ? ESCAPE '\\'")
-        params.append(_contains_pattern(normalized_task_name))
-    if normalized_status:
-        clauses.append("e.status = ?")
-        params.append(normalized_status)
-    if normalized_requester:
-        clauses.append(
-            "COALESCE(u.display_name, u.username, '系统调度') LIKE ? ESCAPE '\\'"
-        )
-        params.append(_contains_pattern(normalized_requester))
-    if date_from:
-        clauses.append("e.created_at >= ?")
-        params.append(_execution_date_boundary(date_from))
-    if date_to:
-        clauses.append("e.created_at < ?")
-        params.append(_execution_date_boundary(date_to, next_day=True))
-
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    total_row = fetch_one(
-        f"""
-        SELECT COUNT(*) AS total
-        FROM executions e
-        JOIN tasks t ON t.id = e.task_id
-        LEFT JOIN users u ON u.id = e.requested_by
-        {where}
-        """,
-        tuple(params),
-    ) or {"total": 0}
-    total = int(total_row["total"] or 0)
-    offset = (page - 1) * page_size
-    items = fetch_all(
-        f"""
-        SELECT
-            e.id, e.task_id, e.status, e.trigger_source, e.requested_by,
-            e.started_at, e.ended_at, e.duration_ms, e.exit_code,
-            e.error_message, e.notification_status, e.notification_error,
-            e.created_at, t.name AS task_name, t.app_name,
-            COALESCE(u.display_name, u.username, '系统调度') AS requested_by_name,
-            CASE WHEN e.status = 'pending' THEN (
-                SELECT COUNT(*) FROM executions q
-                WHERE q.status = 'pending' AND q.id <= e.id
-            ) ELSE NULL END AS queue_position
-        FROM executions e
-        JOIN tasks t ON t.id = e.task_id
-        LEFT JOIN users u ON u.id = e.requested_by
-        {where}
-        ORDER BY
-            CASE e.status WHEN 'running' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
-            CASE WHEN e.status = 'pending' THEN e.id END ASC,
-            e.id DESC
-        LIMIT ? OFFSET ?
-        """,
-        (*params, page_size, offset),
+    return execution_history_page(
+        admin=user.get("role") in {"admin", "super_admin"}, host=host.strip() or "all",
+        task_name=task_name.strip(), status=normalized_status, requester=requester.strip(),
+        start=_execution_date_boundary(date_from) if date_from else None,
+        end=_execution_date_boundary(date_to, next_day=True) if date_to else None,
+        page=page, page_size=page_size,
     )
-    total_pages = max(1, (total + page_size - 1) // page_size)
-    return {
-        "items": items,
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "total_pages": total_pages,
-    }
 
 
 @router.get("/api/executions/{execution_id}")

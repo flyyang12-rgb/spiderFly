@@ -1,4 +1,5 @@
 import { onMounted, onUnmounted, ref } from 'vue'
+import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
 import { request } from '../../lib/api'
 
 export const taskKey = task => JSON.stringify([task.source_id, task.id])
@@ -75,13 +76,13 @@ export function useLocalAutomations(onSessionExpired) {
   const snapshot = ref(null), error = ref(''), refreshing = ref(false)
   const notificationBusy = ref(false), notificationError = ref('')
   const rejudgeBusy = ref(null), rejudgeError = ref(null)
-  let disposed = false, timer, generation = 0, controller, rejudgeController
+  let disposed = false, generation = 0, controller, rejudgeController
+  const poll = useVisibleTimer(() => refresh())
   function scheduleRefresh() {
-    clearTimeout(timer)
-    timer = setTimeout(() => refresh(), snapshot.value?.tasks.some(task => task.evaluation?.judging) ? 2000 : 15000)
+    poll.schedule(snapshot.value?.tasks.some(task => task.evaluation?.judging) ? 2000 : 15000)
   }
   async function refresh(force = false) {
-    clearTimeout(timer)
+    poll.stop()
     const current = ++generation
     controller?.abort()
     controller = new AbortController()
@@ -105,7 +106,7 @@ export function useLocalAutomations(onSessionExpired) {
     const key = taskKey(task)
     rejudgeBusy.value = key
     rejudgeError.value = null
-    clearTimeout(timer)
+    poll.stop()
     generation++
     controller?.abort()
     refreshing.value = false
@@ -142,6 +143,6 @@ export function useLocalAutomations(onSessionExpired) {
     } finally { if (!disposed) notificationBusy.value = false }
   }
   onMounted(() => refresh(true))
-  onUnmounted(() => { disposed = true; generation++; clearTimeout(timer); controller?.abort(); rejudgeController?.abort() })
+  onUnmounted(() => { disposed = true; generation++; controller?.abort(); rejudgeController?.abort() })
   return { snapshot, error, refreshing, refresh, notificationBusy, notificationError, saveNotifications, rejudgeBusy, rejudgeError, rejudge }
 }

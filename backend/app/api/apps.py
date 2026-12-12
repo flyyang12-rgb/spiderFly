@@ -6,6 +6,7 @@ import asyncio
 import json
 import sqlite3
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse
 from typing import Annotated
 from .. import project_packages, security
 from ..database import fetch_all, transaction
@@ -18,9 +19,36 @@ from ..environments import (
 )
 from ..security import admin_user, ready_user
 from ..services.task_queries import _create_task_schedule_values, _public_app, _task_or_404
+from ..services import task_descriptions as descriptions
 
 
 router = APIRouter()
+
+
+@router.post('/api/tasks/{task_id}/description-preview')
+def preview_saved_description(task_id: int, version: int, user: dict = Depends(admin_user)):
+    """Manual retry. Load only this task's active managed file. Saving remains an explicit PATCH."""
+    from .. import database, environments, maintenance
+    try:
+        with database.connection() as conn:
+            task = maintenance.task_record(conn, task_id)
+            if task['version'] != version:
+                raise HTTPException(409, '版本已变化，请重新打开任务')
+            project = project_packages.for_task(conn, task_id)
+            app = conn.execute('SELECT script_filename FROM rpa_apps WHERE id=?',(task['app_id'],)).fetchone()
+        if project:
+            content = project_packages._verified_content(environments.RPA_APPS_DIR, project)
+            entry = project['entry']
+        else:
+            content = maintenance.read_source(task).encode('utf-8')
+            entry = app['script_filename']
+        data = descriptions.analyze(content, entry, bool(project), task['name'])
+        current = fetch_all('SELECT version FROM tasks WHERE id=? AND archived=0', (task_id,))
+        if not current or current[0]['version'] != version:
+            raise HTTPException(409, '版本已变化，请重新打开任务')
+        return dict(description=descriptions.for_task(data, task), notice=data['notice'])
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, '无法读取当前程序，请检查任务版本') from exc
 
 
 @router.post('/api/apps/analyze-dependencies')
@@ -71,27 +99,20 @@ async def analyze_project_dependencies(
         raise HTTPException(400, str(exc)) from exc
 
 
-@router.get('/api/creation-requests/{kind}/{request_id}')
-def creation_result(kind: str, request_id: str, user: dict = Depends(admin_user)):
-    from ..services import creation_requests, workflows
-    if kind not in {'task', 'workflow'}:
-        raise HTTPException(400, '创建对象类型无效')
+@router.get('/api/creation-requests/task/{request_id}')
+def creation_result(request_id: str, user: dict = Depends(admin_user)):
+    from ..services import creation_requests
     with transaction() as conn:
-        receipt = creation_requests.find(conn, user['id'], kind, request_id)
+        receipt = creation_requests.find(conn, user['id'], 'task', request_id)
         if not receipt:
             raise HTTPException(404, '尚未查到创建结果，可使用原请求重试')
-        if kind == 'workflow':
-            item = workflows.get_definition(conn, receipt['object_id'])
-            if item['archived']:
-                raise HTTPException(409, '该请求对应的流程已归档，不能重复创建')
-        else:
-            try:
-                item = _task_or_404(receipt['object_id'], public=True)
-            except HTTPException as exc:
-                if exc.status_code == 404:
-                    raise HTTPException(409, '该请求对应的任务已删除，不能重复创建') from exc
-                raise
-    return {'kind': kind, 'id': receipt['object_id'], 'object': item}
+        try:
+            item = _task_or_404(receipt['object_id'], public=True)
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                raise HTTPException(409, '该请求对应的任务已删除，不能重复创建') from exc
+            raise
+    return {'kind': 'task', 'id': receipt['object_id'], 'object': item}
 
 
 @router.get("/api/apps")
@@ -173,6 +194,7 @@ async def create_app(
     notify_on_success: Annotated[bool, Form()] = True,
     notify_on_failure: Annotated[bool, Form()] = True,
     failure_screenshot: Annotated[bool, Form()] = False,
+    warn_duplicates: Annotated[bool, Form()] = False,
     request_id: Annotated[str | None, Form(min_length=16, max_length=100, pattern=r'^[a-zA-Z0-9_-]+$')] = None,
     dependency_decisions: Annotated[str, Form(max_length=60000)] = '[]',
     user: dict = Depends(admin_user),
@@ -218,6 +240,27 @@ async def create_app(
             content = await script.read(MAX_SCRIPT_BYTES + 1)
         template_content = await template.read(MAX_TEMPLATE_BYTES + 1) if template is not None else None
         decisions = json.loads(dependency_decisions)
+        if warn_duplicates:
+            from ..services.task_duplicates import find_matches
+            matches = await asyncio.to_thread(
+                find_matches, actor_id=user['id'], request_id=request_id, name=name,
+                host_id=target_host_id, kind=clean_trigger_type, config=encoded_config,
+                filename=filename, content=content, project=project, project_content=project_content,
+            )
+            if matches:
+                return JSONResponse({'duplicate_tasks': matches})
+        summary = None
+        if not clean_description:
+            summary = await asyncio.to_thread(descriptions.analyze,
+                project_content if project else content, project["entry"] if project else filename, bool(project), name)
+
+        def created_callback(conn, task_id):
+            # Keep idempotency based on the user's original form, not a model response.
+            if summary:
+                descriptions.created(conn, task_id, summary)
+            security.write_audit(request, user, 'create_task', target_type='task', target_id=task_id,
+                summary=f'创建任务 {name} 并准备独立 Python 环境', conn=conn)
+
         created = await asyncio.to_thread(
             create_managed_task_bundle,
             name,
@@ -239,9 +282,7 @@ async def create_app(
             request_id=request_id,
             dependency_decisions=decisions,
             project=project, project_content=project_content,
-            on_created=lambda conn, task_id: security.write_audit(
-                request, user, 'create_task', target_type='task', target_id=task_id,
-                summary=f'创建任务 {name} 并准备独立 Python 环境', conn=conn),
+            on_created=created_callback,
         )
     except sqlite3.IntegrityError as exc:
         raise HTTPException(status_code=409, detail="这个任务名称已经存在") from exc
@@ -254,6 +295,8 @@ async def create_app(
     if created.get("version_sequence") is not None:
         result["version_sequence"] = int(created["version_sequence"])
     result["task"] = _task_or_404(task_id, public=True)
+    if summary:
+        result['description_notice'] = summary['notice']
     return result
 
 

@@ -1,4 +1,5 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
 import { useWorkspaceContext } from '../../workspace/context'
 
 const {
@@ -26,7 +27,7 @@ const {
         class="button secondary compact"
         type="button"
         @click="loadAll({ quiet: true, includeAdmin: false })"
-      >
+       :disabled="offline">
         刷新
       </button>
     </header>

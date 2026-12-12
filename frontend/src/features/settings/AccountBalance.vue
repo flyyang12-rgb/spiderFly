@@ -1,4 +1,5 @@
 <script setup>
+import { controllerFetch, offline } from '../../lib/connection.js'
 import { onUnmounted, ref, watch } from 'vue'
 
 const props = defineProps({ configured: Boolean, revision: Number, disabled: Boolean })
@@ -31,7 +32,7 @@ async function refresh() {
   pending.value = true
   error.value = ''
   try {
-    const response = await fetch('/api/ai/settings/balance', {
+    const response = await controllerFetch('/api/ai/settings/balance', {
       credentials: 'include', signal: controller.signal,
     })
     let data
@@ -77,7 +78,7 @@ function checkedTime(value) {
         <span v-if="balance">查询时间 · {{ checkedTime(balance.checked_at) }}</span>
         <span v-else-if="!configured">请先配置密钥</span>
         <span v-else-if="!error && !pending">尚未查询</span>
-        <button class="button secondary" type="button" :disabled="!configured || disabled || pending" @click="refresh">{{ pending ? '正在查询…' : '刷新余额' }}</button>
+        <button class="button secondary" type="button" :disabled="offline || (!configured || disabled || pending)" @click="refresh">{{ pending ? '正在查询…' : '刷新余额' }}</button>
       </div>
     </header>
     <template v-if="balance">

@@ -292,14 +292,16 @@ def save_settings(payload: dict) -> dict:
             return _public_settings(current)
 
 
-def model_request(messages: list, tools: list, config: dict, *, remaining: int) -> dict:
+def model_request(messages: list, tools: list, config: dict, *, remaining: int, json_only=False) -> dict:
     # A new session with environment proxy discovery disabled prevents forwarding credentials
     # to an inherited debugging proxy. The official endpoint is not user/model configurable.
     with requests.Session() as client:
         client.trust_env = False
         response = client.post(BASE_URL + "/chat/completions", headers={"Authorization": "Bearer " + api_key()},
-            json={"model": config["model"], "messages": messages, "tools": tools,
-                  "thinking": {"type": "disabled"}, "max_tokens": min(8192, remaining)}, timeout=(10, 90), allow_redirects=False)
+            json={"model": config["model"], "messages": messages,
+                  **({"response_format":{"type":"json_object"}} if json_only else {"tools": tools}),
+                  "thinking": {"type": "disabled"}, "max_tokens": min(8192, remaining)},
+            timeout=(3, 15) if json_only else (10, 90), allow_redirects=False)
         if 300 <= response.status_code < 400 or not response.ok:
             raise ValueError(f"DeepSeek 请求失败（HTTP {response.status_code}）")
         data = response.json()

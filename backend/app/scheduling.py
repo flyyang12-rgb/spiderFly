@@ -8,7 +8,7 @@ from datetime import datetime, time, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from .database import execute, execute_result, fetch_all, fetch_one, utc_now
-from .cron_schedule import cron_times, normalize_cron
+from .cron_schedule import cron_times, normalize_cron, previous_cron_time
 
 
 CHINA_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
@@ -157,6 +157,56 @@ def compute_next_run(
     raise ValueError("无法计算下一次执行时间")
 
 
+def _plan_time(value=None):
+    point = datetime.fromisoformat(value) if isinstance(value, str) else value
+    point = point or datetime.now(timezone.utc)
+    if point.tzinfo is None:
+        raise ValueError('计划时间必须带时区')
+    return point.astimezone(timezone.utc)
+
+
+def _iso(value=None):
+    return _plan_time(value).isoformat(timespec='seconds')
+
+
+def preview_plan_times(trigger_type, config, after=None):
+    if trigger_type not in (TRIGGER_TYPES - {'once'}):
+        raise ValueError('请选择手动、间隔、每日、每周或每月定时')
+    normalized = normalize_trigger(trigger_type, config)
+    base = _plan_time(after)
+    if trigger_type == 'interval':
+        return {'trigger_type': trigger_type, 'trigger_config': normalized, 'timezone': 'Asia/Shanghai',
+                'after': _iso(base), 'times': [], 'timing': 'after_completion'}
+    point = base
+    times = []
+    for _ in range(5):
+        value = compute_next_run(trigger_type, normalized, point)
+        if value is None:
+            break
+        times.append(value)
+        point = _plan_time(value)
+    return {'trigger_type': trigger_type, 'trigger_config': normalized, 'timezone': 'Asia/Shanghai',
+            'after': _iso(base), 'times': times}
+
+
+def latest_slot(trigger_type, config, now):
+    point = _plan_time(now)
+    if trigger_type == 'cron':
+        return previous_cron_time(config['expression'], point).isoformat(timespec='seconds')
+    local = point.astimezone(CHINA_TZ)
+    clock = datetime.strptime(config['time'], '%H:%M').time()
+    if trigger_type == 'monthly':
+        return monthly_occurrence(config, point, previous=True).isoformat(timespec='seconds')
+    for offset in range(8):
+        day = local.date() - timedelta(days=offset)
+        if trigger_type == 'weekly' and day.isoweekday() not in config['weekdays']:
+            continue
+        candidate = datetime.combine(day, clock, CHINA_TZ)
+        if candidate <= local:
+            return _iso(candidate)
+    raise ValueError('无法计算最近一次计划时间')
+
+
 def decode_trigger_config(value: str | dict[str, Any] | None) -> dict[str, Any]:
     if isinstance(value, dict):
         return value
@@ -198,12 +248,11 @@ def _queue_remote_project_slot(task, now):
 async def scheduler_loop(enqueue: Callable[[int, str], Awaitable[int]]) -> None:
     while True:
         now = utc_now()
-        from .services import cron_runs, execution_queue, workflow_schedules, interval_schedules
+        from .services import cron_runs, execution_queue, interval_schedules
         # Restore accepted occurrences before accepting later schedule points.
         try:
             await asyncio.to_thread(cron_runs.reconcile, now=now)
             await asyncio.to_thread(cron_runs.dispatch_pending, execution_queue._enqueue_task_in_transaction)
-            await asyncio.to_thread(workflow_schedules.scan_due, now=now)
             await asyncio.to_thread(interval_schedules.scan_tasks, now=now)
         except asyncio.CancelledError:
             raise

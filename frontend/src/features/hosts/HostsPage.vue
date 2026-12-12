@@ -1,22 +1,24 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
+import UiSelect from '../../components/UiSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { formatFileSize, formatTime } from '../../lib/format'
 import { useWorkspaceContext } from '../../workspace/context'
 import { activeRunStates, hostStateLabels, runStatusLabels, useHosts } from './useHosts'
 import EnvironmentDetails from './EnvironmentDetails.vue'
 import RunLog from './RunLog.vue'
-import WorkflowDialog from '../workflows/WorkflowDialog.vue'
+import UiDialog from '../../components/UiDialog.vue'
 
 const { handleSessionExpired, isSuperAdmin } = useWorkspaceContext()
-const props = defineProps({ openRunId: { type: Number, default: null } })
-const emit = defineEmits(['run-opened'])
+const props = defineProps({ openRunId: { type: Number, default: null }, drawerOnly: Boolean })
+const emit = defineEmits(['run-opened', 'close'])
 const {
-  hosts, viewer, runs, loading, refreshing, loadError, actionError, notice, busy, enrollment,
+  hosts, viewer, loading, refreshing, loadError, actionError, notice, busy, enrollment,
   selectedRunId, runDetail, detailLoading, detailError,
   refresh, createEnrollment, hostAction, deleteHost, upgradeHost, setMode, stopRun,
   activateCandidate, dismissCandidate,
   openRun, closeRun, loadRunDetail,
-} = useHosts({ onSessionExpired: handleSessionExpired })
+} = useHosts({ onSessionExpired: handleSessionExpired, drawerOnly: props.drawerOnly })
 
 const confirmation = ref(null)
 const deletingHost = ref(null)
@@ -47,7 +49,6 @@ function findInstallerFiles(event) {
 }
 const expandedHosts = ref(new Set())
 const hostFilter = ref('current')
-const runFilter = ref('all')
 const statusFilter = ref('all')
 const hostQuery = ref('')
 const statusOptions = [
@@ -69,8 +70,6 @@ const statusCounts = computed(() => Object.fromEntries(statusOptions.map(({ valu
   [value, scopedHosts.value.filter(host => matchesStatus(host, value)).length])))
 const visibleHosts = computed(() => scopedHosts.value.filter(host => matchesStatus(host, statusFilter.value)))
 const currentHost = computed(() => viewer.value?.kind === 'agent' ? hosts.value.find(host => host.id === viewer.value.host_id) : null)
-const visibleRuns = computed(() => runs.value.filter((run) => runFilter.value === 'all'
-  || (runFilter.value === 'active' ? activeRunStates.has(run.status) : ['failed', 'timed_out', 'uncertain'].includes(run.status))))
 
 function tone(state) {
   if (['idle', 'succeeded'].includes(state)) return 'good'
@@ -78,6 +77,17 @@ function tone(state) {
   if (['pending', 'uncertain', 'stopping'].includes(state)) return 'warning'
   if (['running', 'preparing', 'queued'].includes(state)) return 'info'
   return 'neutral'
+}
+
+const egoLabels = {
+  ready: '可调用', missing: '未找到', stopped: '未启动', unreachable: '连接失败',
+  offline: '—', outdated: '需升级 Agent', disabled: '未检测', busy: '待空闲', pending: '待检测'
+}
+function egoState(host) {
+  if (offline.value || !host.online || host.approval_status !== 'approved') return 'offline'
+  if (host.supports_ego_probe === false) return 'outdated'
+  if (!host.interactive_session || !host.dispatch_enabled || !host.agent_dispatch_enabled || host.upgrade_pending) return 'disabled'
+  return host.ego_status || (host.active_run_id ? 'busy' : 'pending')
 }
 
 function hostHint(host) {
@@ -134,11 +144,15 @@ function showRun(id) {
 watch([() => props.openRunId, loading], ([id, isLoading]) => {
   if (!id || isLoading) return
   showRun(id)
-  emit('run-opened')
+  if (!props.drawerOnly) emit('run-opened')
 }, { immediate: true })
 
 function closeDetails() {
   closeRun()
+}
+
+function afterDrawerLeave() {
+  if (props.drawerOnly && selectedRunId.value == null) emit('close')
 }
 
 watch(selectedRunId, async (id, previous, onCleanup) => {
@@ -149,9 +163,9 @@ watch(selectedRunId, async (id, previous, onCleanup) => {
   const previousOverflow = document.body.style.overflow
   if (app) app.inert = true
   document.body.style.overflow = 'hidden'
-  document.addEventListener('keydown', drawerKeyboard)
+  document.addEventListener('keydown', drawerKeyboard, true)
   onCleanup(() => {
-    document.removeEventListener('keydown', drawerKeyboard)
+    document.removeEventListener('keydown', drawerKeyboard, true)
     if (app) app.inert = previousInert
     document.body.style.overflow = previousOverflow
     if (trigger?.isConnected) trigger.focus({ preventScroll: true })
@@ -162,6 +176,7 @@ watch(selectedRunId, async (id, previous, onCleanup) => {
 
 function drawerKeyboard(event) {
   if (event.key === 'Escape') {
+    event.preventDefault()
     event.stopPropagation()
     closeDetails()
   }
@@ -204,12 +219,12 @@ async function copyCode() {
 </script>
 
 <template>
-  <section class="hosts-page" aria-label="宿主机管理">
+  <section v-if="!drawerOnly" class="hosts-page" aria-label="宿主机管理">
     <p v-if="notice" class="host-feedback success" role="status">{{ notice }}</p>
     <p v-if="actionError" class="host-feedback error" role="alert">{{ actionError }}</p>
     <div v-if="loadError" class="host-feedback error" role="alert">
       <span>刷新失败，当前显示上次结果。{{ loadError }}</span>
-      <button class="host-button" type="button" :disabled="refreshing" @click="refresh()">重新载入</button>
+      <button class="host-button" type="button" :disabled="offline || refreshing" @click="refresh()">重新载入</button>
     </div>
     <div v-if="loading" class="host-empty" role="status">正在加载…</div>
 
@@ -224,10 +239,10 @@ async function copyCode() {
         <div class="machine-tools">
           <div class="machine-search">
             <input v-model="hostQuery" type="search" aria-label="搜索电脑名称" placeholder="搜索电脑名称" />
-            <select id="host-filter" v-model="hostFilter" aria-label="接入范围"><option value="current">当前接入</option><option value="pending">待批准</option><option value="approved">已批准</option><option value="all">全部登记</option></select>
+            <UiSelect id="host-filter" v-model="hostFilter" label="接入范围" :options="[{value:'current',label:'当前接入'},{value:'pending',label:'待批准'},{value:'approved',label:'已批准'},{value:'all',label:'全部登记'}]" />
           </div>
           <div class="host-toolbar">
-            <button class="host-button" type="button" :disabled="refreshing" @click="refresh()">{{ refreshing ? '刷新中…' : '刷新' }}</button>
+            <button class="host-button" type="button" :disabled="offline || refreshing" @click="refresh()">{{ refreshing ? '刷新中…' : '刷新' }}</button>
             <button class="host-button" type="button" :aria-expanded="finderOpen" aria-controls="agent-finder" @click="finderOpen = !finderOpen">查找接入程序</button>
             <button class="host-button" :class="{ primary: !connectOpen }" type="button" :aria-expanded="connectOpen" aria-controls="host-enrollment-panel" @click="connectOpen = !connectOpen">{{ connectOpen ? '收起接入' : '接入新电脑' }}</button>
           </div>
@@ -252,7 +267,7 @@ async function copyCode() {
 
         <section v-show="connectOpen" id="host-enrollment-panel" class="host-connect" aria-label="接入新电脑">
           <div class="host-card-actions">
-            <button class="host-button primary" type="button" :disabled="Boolean(busy)" @click="createEnrollment">{{ busy === 'enrollment' ? '正在生成…' : '生成接入码' }}</button>
+            <button class="host-button primary" type="button" :disabled="offline || Boolean(busy)" @click="createEnrollment">{{ busy === 'enrollment' ? '正在生成…' : '生成接入码' }}</button>
             <a class="host-button" href="/api/hosts/agent-download" download>下载 Agent 安装包</a>
           </div>
           <details class="host-guide">
@@ -295,20 +310,21 @@ async function copyCode() {
                 <div><dt>主控调度</dt><dd>{{ host.dispatch_enabled ? '已开启' : '已关闭' }}</dd></div>
                 <div><dt>本机调度</dt><dd>{{ host.agent_dispatch_enabled ? '已开启' : '已关闭' }}</dd></div>
                 <div><dt>桌面会话</dt><dd>{{ host.interactive_session ? '可用' : '不可用' }}</dd></div>
+                <div><dt>Ego 浏览器</dt><dd><span class="ego-state" :class="egoState(host)">{{ egoLabels[egoState(host)] }}</span></dd></div>
               </dl>
               <div class="host-machine-meta">
                 <div><p>电脑 #{{ host.id }} · 机器标识：<code>{{ host.machine_id }}</code></p></div>
                 <div class="host-card-actions">
                   <template v-if="host.approval_status === 'pending'">
-                    <button class="host-button primary" type="button" :disabled="Boolean(busy)" @click="hostAction(host, 'approve')">{{ busy === `host:${host.id}` ? '处理中…' : '批准接入' }}</button>
-                    <button class="host-button" type="button" :disabled="Boolean(busy)" @click="confirmation = { host, action: 'reject' }">拒绝</button>
+                    <button class="host-button primary" type="button" :disabled="offline || Boolean(busy)" @click="hostAction(host, 'approve')">{{ busy === `host:${host.id}` ? '处理中…' : '批准接入' }}</button>
+                    <button class="host-button" type="button" :disabled="offline || Boolean(busy)" @click="confirmation = { host, action: 'reject' }">拒绝</button>
                   </template>
                   <template v-else-if="host.approval_status === 'approved'">
-                    <button v-if="isSuperAdmin && host.agent_update_available" class="host-button" type="button" :title="upgradeReason(host)" :aria-label="`${host.name}：${upgradeReason(host)}`" :disabled="Boolean(busy) || !host.remote_upgrade_supported || !host.online || Boolean(host.active_run_id) || host.upgrade_pending" @click="upgradeHost(host)">{{ busy === `upgrade:${host.id}` ? '提交中…' : '升级' }}</button>
-                    <button class="host-button" type="button" :disabled="Boolean(busy) || Boolean(host.active_run_id)" @click="setMode(host)">{{ busy === `host:${host.id}` ? '处理中…' : host.dispatch_enabled ? '关闭主控调度' : '开启主控调度' }}</button>
-                    <button class="host-button danger" type="button" :disabled="Boolean(busy)" @click="confirmation = { host, action: 'revoke' }">撤销接入</button>
+                    <button v-if="isSuperAdmin && host.agent_update_available" class="host-button" type="button" :title="upgradeReason(host)" :aria-label="`${host.name}：${upgradeReason(host)}`" :disabled="offline || (Boolean(busy) || !host.remote_upgrade_supported || !host.online || Boolean(host.active_run_id) || host.upgrade_pending)" @click="upgradeHost(host)">{{ busy === `upgrade:${host.id}` ? '提交中…' : '升级' }}</button>
+                    <button class="host-button" type="button" :disabled="offline || (Boolean(busy) || Boolean(host.active_run_id))" @click="setMode(host)">{{ busy === `host:${host.id}` ? '处理中…' : host.dispatch_enabled ? '关闭主控调度' : '开启主控调度' }}</button>
+                    <button class="host-button danger" type="button" :disabled="offline || Boolean(busy)" @click="confirmation = { host, action: 'revoke' }">撤销接入</button>
                   </template>
-                  <button v-if="host.approval_status === 'revoked'" class="host-button danger" type="button" :disabled="Boolean(busy)" @click="actionError = ''; deletingHost = host">永久删除</button>
+                  <button v-if="host.approval_status === 'revoked'" class="host-button danger" type="button" :disabled="offline || Boolean(busy)" @click="actionError = ''; deletingHost = host">永久删除</button>
                 </div>
               </div>
               <p v-if="host.environment_reporting_supported === false" class="host-help">Agent 0.4.0 起可回传业务环境和依赖版本。</p>
@@ -320,33 +336,27 @@ async function copyCode() {
               <p v-if="host.active_run_id && host.approval_status === 'approved'" class="host-help">任务结束后可更改调度模式。</p>
               <div v-if="confirmation?.host.id === host.id" class="host-confirm" @keydown.esc="confirmation = null">
                 <p>{{ confirmation.action === 'revoke' ? `撤销「${host.name}」后，它将无法继续连接主控。` : `拒绝「${host.name}」的接入申请？` }}</p>
-                <div class="host-card-actions"><button class="host-button" type="button" :disabled="Boolean(busy)" @click="confirmation = null">取消</button><button class="host-button danger" type="button" :disabled="Boolean(busy)" @click="confirmAction">{{ busy ? '处理中…' : confirmation.action === 'revoke' ? '确认撤销' : '确认拒绝' }}</button></div>
+                <div class="host-card-actions"><button class="host-button" type="button" :disabled="Boolean(busy)" @click="confirmation = null">取消</button><button class="host-button danger" type="button" :disabled="offline || Boolean(busy)" @click="confirmAction">{{ busy ? '处理中…' : confirmation.action === 'revoke' ? '确认撤销' : '确认拒绝' }}</button></div>
               </div>
             </div>
           </article>
         </div>
       </section>
-
-      <section class="host-panel" aria-labelledby="remote-runs-heading">
-        <header class="host-section-heading"><div><h3 id="remote-runs-heading">远程运行记录</h3><p>最近 {{ runs.length }} 条</p></div><div class="host-filter"><select id="run-filter" v-model="runFilter" aria-label="远程运行状态"><option value="all">全部状态</option><option value="active">尚未结束</option><option value="attention">失败或待确认</option></select></div></header>
-        <div v-if="!visibleRuns.length" class="host-empty"><strong>{{ runs.length ? '没有符合条件的运行' : '暂无远程运行' }}</strong></div>
-        <ul v-else class="host-runs">
-          <li v-for="run in visibleRuns" :key="run.id" :class="{ selected: selectedRunId === run.id }">
-            <div class="host-run-summary"><strong>{{ run.task_name }}</strong><span>#{{ run.id }} · v{{ run.version_sequence ?? '?' }} · {{ run.host_name }} · {{ formatTime(run.created_at) }}</span><p v-if="run.waiting_reason">{{ run.waiting_reason }}</p></div>
-            <div class="host-card-actions"><span class="host-badge" :class="tone(run.status)"><i aria-hidden="true"></i>{{ runStatusLabels[run.status] || run.status }}</span><button class="host-button" type="button" :aria-label="`查看运行 #${run.id} ${run.task_name} 的日志与结果`" :aria-expanded="selectedRunId === run.id" aria-controls="remote-run-detail" @click="showRun(run.id)">日志与结果</button></div>
-          </li>
-        </ul>
-      </section>
-
     </template>
-    <Teleport to="body">
-      <Transition name="run-drawer">
+    <UiDialog v-if="deletingHost" title="永久删除电脑" :close-disabled="Boolean(busy)" @close="deletingHost = null">
+      <p>删除「{{ deletingHost.name }}」的登记和接入凭据。运行中心将不再显示这台电脑和它的记录。再次使用需重新接入。</p>
+      <p v-if="actionError" class="danger-text" role="alert">{{ actionError }}</p>
+      <template #footer><button class="button secondary" type="button" :disabled="Boolean(busy)" @click="deletingHost = null">取消</button><button class="button danger" type="button" :disabled="offline || Boolean(busy)" @click="confirmDeleteHost">{{ busy ? '删除中…' : '确认永久删除' }}</button></template>
+    </UiDialog>
+  </section>
+  <Teleport to="body">
+      <Transition name="run-drawer" :appear="drawerOnly" @after-leave="afterDrawerLeave">
         <div v-if="selectedRunId != null" class="hosts-page management-workspace host-drawer-layer" @mousedown.self="closeDetails">
           <section id="remote-run-detail" ref="runDrawer" class="host-drawer" role="dialog" aria-modal="true" aria-labelledby="run-detail-heading" tabindex="-1">
             <header class="run-drawer-heading">
               <div class="run-drawer-title"><h2 id="run-detail-heading">{{ runDetail?.task_name || '日志与结果' }}</h2><span>运行 #{{ selectedRunId }}<template v-if="runDetail?.version_sequence != null"> · v{{ runDetail.version_sequence }}</template></span></div>
               <div class="host-card-actions">
-                <button class="host-button" type="button" :disabled="detailLoading" @click="loadRunDetail(selectedRunId)">{{ detailLoading ? '刷新中…' : '刷新' }}</button>
+                <button class="host-button" type="button" :disabled="offline || detailLoading" @click="loadRunDetail(selectedRunId)">{{ detailLoading ? '刷新中…' : '刷新' }}</button>
                 <button class="run-drawer-close" type="button" aria-label="关闭日志与结果" @click="closeDetails">×</button>
               </div>
             </header>
@@ -354,10 +364,10 @@ async function copyCode() {
               <p v-if="actionError" class="host-feedback error" role="alert">{{ actionError }}</p>
               <p v-if="notice" class="host-feedback success" role="status">{{ notice }}</p>
               <p v-if="detailLoading" class="host-help" role="status">正在加载…</p>
-              <div v-if="detailError" class="host-feedback error" role="alert"><span>日志读取失败。{{ detailError }}</span><button class="host-button" type="button" @click="loadRunDetail(selectedRunId)">重试</button></div>
+              <div v-if="detailError" class="host-feedback error" role="alert"><span>日志读取失败。{{ detailError }}</span><button class="host-button" type="button" @click="loadRunDetail(selectedRunId)" :disabled="offline">重试</button></div>
               <div v-if="runDetail" class="run-detail-layout">
                 <aside class="run-context" aria-label="执行详情">
-                  <div class="host-detail-summary"><div><h3>执行详情</h3><p>{{ runDetail.host_name }} · <span class="host-badge" :class="tone(runDetail.status)"><i aria-hidden="true"></i>{{ runStatusLabels[runDetail.status] || runDetail.status }}</span></p></div><button v-if="activeRunStates.has(runDetail.status) && !runDetail.stop_requested" class="host-button danger" type="button" :disabled="Boolean(busy)" @click="stopRun(runDetail)">{{ busy === `stop:${runDetail.id}` ? '正在请求…' : runDetail.status === 'queued' ? '取消排队' : '请求停止' }}</button></div>
+                  <div class="host-detail-summary"><div><h3>执行详情</h3><p>{{ runDetail.host_name }} · <span class="host-badge" :class="tone(runDetail.status)"><i aria-hidden="true"></i>{{ runStatusLabels[runDetail.status] || runDetail.status }}</span></p></div><button v-if="activeRunStates.has(runDetail.status) && !runDetail.stop_requested" class="host-button danger" type="button" :disabled="offline || Boolean(busy)" @click="stopRun(runDetail)">{{ busy === `stop:${runDetail.id}` ? '正在请求…' : runDetail.status === 'queued' ? '取消排队' : '请求停止' }}</button></div>
                   <p v-if="runDetail.stop_requested && activeRunStates.has(runDetail.status)" class="host-inline-warning">正在停止，等待电脑确认。</p>
                   <p v-if="runDetail.status === 'uncertain'" class="host-inline-warning">运行状态待确认，暂不接收新任务。</p>
                   <p v-if="runDetail.waiting_reason" class="host-help">{{ runDetail.waiting_reason }}</p>
@@ -369,7 +379,7 @@ async function copyCode() {
                   </div>
                   <div v-if="runDetail.maintenance" class="host-maintenance" :class="{ ready: runDetail.maintenance.status === 'candidate' }">
                     <div><strong>AI 维护建议</strong><p v-if="['pending','generating'].includes(runDetail.maintenance.status)">正在生成修复建议，完成后由管理员确认。</p><p v-else-if="runDetail.maintenance.status === 'candidate'">v{{ runDetail.maintenance.sequence }} 尚未试运行。确认后启用，并在原电脑重新运行。</p><p v-else-if="runDetail.maintenance.status === 'activated'">已启用，重跑记录 #{{ runDetail.maintenance.rerun_remote_run_id }}。</p><p v-else>{{ runDetail.maintenance.note || '暂无修复建议。' }}</p></div>
-                    <div v-if="runDetail.maintenance.status === 'candidate'" class="host-maintenance-actions"><a class="host-button" :href="`/api/task-versions/versions/${runDetail.maintenance.candidate_version_id}/download`" download>下载候选源码</a><button class="host-button" type="button" :disabled="Boolean(busy)" @click="dismissCandidate(runDetail.maintenance)">暂不使用</button><button class="host-button primary" type="button" :disabled="Boolean(busy)" @click="activateCandidate(runDetail.maintenance)">{{ busy === `candidate:${runDetail.maintenance.update_id}` ? '正在确认…' : '确认并重新运行' }}</button></div>
+                    <div v-if="runDetail.maintenance.status === 'candidate'" class="host-maintenance-actions"><a class="host-button" :href="`/api/task-versions/versions/${runDetail.maintenance.candidate_version_id}/download`" download>下载候选源码</a><button class="host-button" type="button" :disabled="offline || Boolean(busy)" @click="dismissCandidate(runDetail.maintenance)">暂不使用</button><button class="host-button primary" type="button" :disabled="offline || Boolean(busy)" @click="activateCandidate(runDetail.maintenance)">{{ busy === `candidate:${runDetail.maintenance.update_id}` ? '正在确认…' : '确认并重新运行' }}</button></div>
                   </div>
                   <dl class="host-run-facts"><div><dt>提交时间</dt><dd>{{ formatTime(runDetail.created_at) }}</dd></div><div><dt>开始时间</dt><dd>{{ formatTime(runDetail.started_at) }}</dd></div><div><dt>结束时间</dt><dd>{{ formatTime(runDetail.finished_at) }}</dd></div><div><dt>退出码</dt><dd>{{ runDetail.exit_code ?? '—' }}</dd></div></dl>
                   <details class="host-technical"><summary>版本信息</summary><p v-if="runDetail.project_entry">项目入口 {{ runDetail.project_entry }} · 项目版本 {{ runDetail.project_digest.slice(0, 12) }}</p><p v-else>代码版本 v{{ runDetail.version_sequence ?? '—' }}</p><code>{{ runDetail.package_hash }}</code></details>
@@ -392,13 +402,7 @@ async function copyCode() {
           </section>
         </div>
       </Transition>
-    </Teleport>
-    <WorkflowDialog v-if="deletingHost" title="永久删除电脑" :close-disabled="Boolean(busy)" @close="deletingHost = null">
-      <p>删除「{{ deletingHost.name }}」的登记和接入凭据，保留运行记录。再次使用需重新接入。</p>
-      <p v-if="actionError" class="danger-text" role="alert">{{ actionError }}</p>
-      <template #footer><button class="button secondary" type="button" :disabled="Boolean(busy)" @click="deletingHost = null">取消</button><button class="button danger" type="button" :disabled="Boolean(busy)" @click="confirmDeleteHost">{{ busy ? '删除中…' : '确认永久删除' }}</button></template>
-    </WorkflowDialog>
-  </section>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -409,8 +413,7 @@ async function copyCode() {
 .hosts-page h3 { color: var(--host-ink); font-size: var(--ui-heading); line-height: 22px; }
 .hosts-page h4 { color: var(--host-ink); font-size: var(--ui-heading); line-height: 20px; }
 .hosts-page code { font-family: 'SFMono-Regular', Consolas, monospace; overflow-wrap: anywhere; }
-.host-section-heading, .host-detail-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
-.host-section-heading p { margin-top: 4px; color: var(--host-muted); font-size: var(--workspace-caption); }
+.host-detail-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
 .host-button { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 7px; min-height: 42px; padding: 8px 13px; border: 1px solid; border-radius: 8px; font-family: inherit; font-size: var(--workspace-body); font-weight: 500; line-height: 20px; text-decoration: none; white-space: nowrap; cursor: pointer; transition: background-color 140ms, border-color 140ms, transform 140ms; }
 .host-button:active:not(:disabled) { transform: translateY(1px); }
 .host-button.primary { font-weight: 650; }
@@ -422,7 +425,6 @@ async function copyCode() {
 .host-feedback.success { background: #edf8f0; border-color: #bddfc9; color: #176b35; }
 .host-feedback.error { background: #fff4f0; border-color: #efd0c6; color: #a53721; }
 .host-panel { min-width: 0; padding: 20px; border: 1px solid var(--host-border); border-radius: 12px; background: #fff; }
-.host-section-heading { margin-bottom: 16px; align-items: flex-start; }
 .host-toolbar { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .host-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; padding-bottom: 16px; color: var(--host-muted); font-size: var(--workspace-caption); }
 .host-connect { display: grid; gap: 12px; margin-bottom: 16px; padding: 16px; border-radius: 8px; background: var(--host-soft); }
@@ -451,8 +453,6 @@ async function copyCode() {
 .hosts-page input:hover, .hosts-page select:hover { border-color: #b8c2b8; }
 .hosts-page input:focus, .hosts-page select:focus { border-color: var(--host-green); }
 .host-inline-warning { padding: 10px 12px; border: 1px solid #e7dca8; border-radius: 8px; background: #fffbeb; color: #715912; font-size: var(--workspace-caption); overflow-wrap: anywhere; }
-.host-filter { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
-.host-filter select { width: auto; min-width: 110px; }
 .host-status-bar { display: flex; gap: clamp(8px, 2.5vw, 32px); border-bottom: 1px solid var(--host-border); }
 .host-status-bar button { display: flex; gap: 6px; align-items: center; padding: 6px 2px 13px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--host-muted); font: inherit; cursor: pointer; white-space: nowrap; }
 .host-status-bar button[aria-pressed="true"] { color: var(--host-green); border-bottom-color: currentColor; font-weight: 650; }
@@ -461,7 +461,7 @@ async function copyCode() {
 .machine-tools { flex-wrap: wrap; padding: 16px 0; }
 .machine-search { flex-wrap: wrap; gap: 8px; }
 .machine-search input { width: 196px; }
-.machine-search select { width: auto; }
+.machine-search .ui-select { width: auto; }
 .host-summary:empty { display: none; }
 .host-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 265px), 1fr)); align-items: stretch; gap: 14px; }
 .host-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--host-border); border-radius: 10px; padding: 16px 16px 8px; }
@@ -493,6 +493,10 @@ async function copyCode() {
 .host-facts div, .host-run-facts div { min-width: 0; }
 .host-facts dt, .host-run-facts dt { color: var(--host-muted); font-size: var(--workspace-caption); }
 .host-facts dd, .host-run-facts dd { margin: 4px 0 0; font-size: var(--workspace-body); overflow-wrap: anywhere; }
+.ego-state { color: var(--host-muted); }
+.ego-state.ready { color: #167536; }
+.ego-state:is(.unreachable, .stopped) { color: #975509; }
+.ego-state:is(.ready, .unreachable, .stopped)::before { content: ''; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: currentColor; }
 .host-card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .host-machine-info > .host-help { margin-top: 8px; }
 .host-update-status { margin-top: 8px; font-size: var(--workspace-caption); color: var(--host-muted); overflow-wrap: anywhere; }
@@ -503,13 +507,7 @@ async function copyCode() {
 .host-empty { display: grid; gap: 4px; padding: 28px 16px; border-radius: 8px; background: var(--host-soft); text-align: center; }
 .host-empty strong { font-size: var(--ui-heading); font-weight: 600; }
 .host-empty p { color: var(--host-muted); font-size: var(--workspace-caption); }
-.host-runs, .host-artifacts { list-style: none; margin: 0; padding: 0; }
-.host-runs > li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 12px; border: 1px solid transparent; border-bottom-color: #ecefec; border-radius: 8px; }
-.host-runs > li.selected { border-color: #bddfc9; background: #f5fbf6; }
-.host-run-summary { display: grid; min-width: 0; gap: 3px; }
-.host-run-summary strong { font-size: var(--workspace-body); overflow-wrap: anywhere; }
-.host-run-summary span, .host-run-summary p { color: var(--host-muted); font-size: var(--workspace-caption); overflow-wrap: anywhere; }
-.host-run-summary + .host-card-actions { flex-shrink: 0; }
+.host-artifacts { list-style: none; margin: 0; padding: 0; }
 .host-detail-summary { margin-bottom: 16px; align-items: flex-start; }
 .host-detail-summary strong { font-size: var(--ui-heading); overflow-wrap: anywhere; }
 .host-detail-summary p { margin-top: 4px; color: var(--host-muted); }
@@ -528,14 +526,11 @@ async function copyCode() {
 .host-artifacts span { color: var(--host-muted); font-size: var(--workspace-caption); }
 @media (max-width: 720px) {
   .host-panel { padding: 16px; }
-  .host-section-heading { flex-wrap: wrap; }
   .host-toolbar { justify-content: flex-start; }
   .host-button, .hosts-page select { min-height: 44px; }
   .host-facts, .host-run-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .host-runs > li { align-items: flex-start; flex-direction: column; padding: 12px 8px; }
   .host-maintenance { align-items: flex-start; flex-direction: column; }
   .host-maintenance-actions { width: 100%; justify-content: flex-start; }
-  .host-run-summary + .host-card-actions { align-self: stretch; justify-content: space-between; }
 }
 @media (max-width: 540px) {
   .host-toolbar { justify-content: flex-start; gap: 6px; }

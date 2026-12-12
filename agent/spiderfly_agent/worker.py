@@ -102,6 +102,7 @@ class Worker(threading.Thread):
                if not key.startswith(("SPIDERFLY_", "FEISHU_", "DEEPSEEK_", "OPENAI_", "LARK_"))
                and key not in {"PYTHONPATH", "PYTHONHOME"}}
         env.update({"PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1",
+                    "SPIDERFLY_EXECUTION_ID": str(self.run_id),
                     "SPIDERFLY_ARTIFACT_DIR": str(self.artifacts),
                     "SPIDERFLY_RESULT_FILE": str(self.artifacts / "result.json")})
         return env

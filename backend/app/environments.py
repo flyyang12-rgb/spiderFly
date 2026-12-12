@@ -23,7 +23,7 @@ from .config import (
     RPA_ENVS_DIR,
     VENV_TIMEOUT_SECONDS,
 )
-from .database import execute, execute_result, fetch_all, fetch_one, transaction, utc_now
+from .database import table_exists, execute, execute_result, fetch_all, fetch_one, transaction, utc_now
 from .execution_results import remove_execution_workspaces
 
 
@@ -154,9 +154,6 @@ def remove_managed_app_storage(app_id: int, *, conn: sqlite3.Connection | None =
     if conn is None:
         with transaction() as opened:
             return remove_managed_app_storage(app_id, conn=opened)
-    from .services import workflows
-    if workflows.protected_python_paths(conn, app_id=app_id):
-        raise RuntimeError("未结束流程仍引用这个程序的环境，请先停止流程并等待收尾")
     removed: list[str] = []
     failures: list[str] = []
 
@@ -273,9 +270,6 @@ def _legacy_cleanup_plan(conn: sqlite3.Connection) -> dict[str, tuple]:
             "SELECT id FROM tasks WHERE archived = 1 ORDER BY id"
         ).fetchall()
     )
-    from .services import workflows
-    if any(workflows.active_task_reference(conn, task_id) for task_id in archived_task_ids):
-        raise RuntimeError("归档任务仍被未结束流程引用，已停止旧资料清理")
     archived_execution_ids = tuple(
         int(row["id"])
         for row in conn.execute(
@@ -467,14 +461,10 @@ def delete_task_bundle(task_id: int) -> dict:
     """Hard-delete a task, its history, its one-to-one app and all managed files."""
     if int(task_id) < 1:
         raise ValueError("任务编号无效")
-    from .services import workflows
-    workflows.prepare_task_deletion(task_id)
     with _APP_STORAGE_LOCK:
         with transaction() as conn:
             from . import maintenance
             from .services import cron_runs
-            if workflows.active_task_reference(conn, task_id):
-                raise RuntimeError('相关流程正在停止或收尾，请确认流程结束后再删除')
             if cron_runs.active_round(conn, task_id):
                 raise RuntimeError('Cron 轮次或收尾尚未结束，请取消排队或等待维护及收尾后再删除')
             maintenance_ids = ()
@@ -494,7 +484,7 @@ def delete_task_bundle(task_id: int) -> dict:
             ).fetchone()
             if running:
                 raise RuntimeError("任务正在运行，请运行结束后再删除")
-            if workflows._table(conn, 'remote_runs') and conn.execute("""SELECT 1 FROM remote_runs
+            if table_exists(conn, 'remote_runs') and conn.execute("""SELECT 1 FROM remote_runs
                 WHERE task_id=? AND status IN ('queued','preparing','running','stopping','uncertain') LIMIT 1""", (task_id,)).fetchone():
                 raise RuntimeError('任务仍有远程排队、运行或待确认记录，请取消或等待结束后再删除')
             execution_ids = tuple(
@@ -528,13 +518,11 @@ def delete_task_bundle(task_id: int) -> dict:
             conn.execute(
                 "DELETE FROM executions WHERE task_id = ? AND status = 'pending'", (task_id,)
             )
-            snapshot_directories = workflows.delete_task_history(conn, task_id)
         removed_execution_dirs: tuple[str, ...] = ()
         removed_app_dirs: tuple[str, ...] = ()
         try:
             removed_execution_dirs = remove_execution_workspaces(execution_ids)
             maintenance.remove_task_files(maintenance_ids,execution_ids)
-            workflows.remove_snapshot_directories(snapshot_directories)
             if app_id:
                 removed_app_dirs = remove_managed_app_storage(app_id)
         except (OSError, RuntimeError, ValueError) as exc:
@@ -551,7 +539,7 @@ def delete_task_bundle(task_id: int) -> dict:
             if cursor.rowcount != 1:
                 raise RuntimeError("任务状态已经变化，请刷新后重试")
             from .services.interval_schedules import reset
-            reset(conn, 'task', task_id)
+            reset(conn, task_id)
             if app_id:
                 app_cursor = conn.execute(
                     "DELETE FROM rpa_apps WHERE id = ? AND archived = 0 AND environment_status = 'removing'",
@@ -604,15 +592,11 @@ def cleanup_old_environments(
                 if row['env_path']:
                     old=_validated_managed_directory(Path(row['env_path']),root=RPA_ENVS_DIR,app_id=app_id)
                     if old is not None:protected.add(old)
-        from .services import workflows
-        workflow_paths = workflows.protected_python_paths(conn, app_id=app_id)
-        for value in (*protected_python_paths, *workflow_paths):
+        for value in protected_python_paths:
             referenced = _environment_from_python_snapshot(value, app_id)
             if referenced is not None:
                 protected.add(referenced)
 
-        # Keep the same transaction while inspecting references and removing
-        # unused environments; a workflow cannot freeze a just-deleted venv.
         removed: list[str] = []
         failures: list[str] = []
         for candidate in _matching_environment_directories(app_id):

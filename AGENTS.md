@@ -35,7 +35,7 @@
 | 本机 Harness 后台监测与结果 | `services/local_automation_monitor.py` 独立检查及飞书异常/恢复去重；`services/local_deepseek_results.py` 按消息与轮次只读 Harness v4 日志；不触发原任务 |
 | 版本、修复与受限验证 | `task_versions.py`、`maintenance.py`、`maintenance_runtime.py`、`collection.py`；原生 DP：`dp_runtime.py`、`dp_probe.py` |
 
-受限环境实现位于 `backend/sandbox/`，知识位于 `backend/ai_knowledge/`。启动入口为 `start.bat`、`launcher/` 和 `scripts/`。
+受限环境实现位于 `backend/sandbox/`，知识位于 `backend/ai_knowledge/`。启动入口为 `start.bat`、`launcher/` 和 `scripts/`。Windows 登录守护见 [controller_guard.py](scripts/controller_guard.py) 和[运维说明](docs/部署与操作详解.md#日常启动与自动启动)。维护时用 `scripts/spiderfly-controller.ps1 Stop` 同时停守护，完成后用 `Start` 恢复。
 
 ## 知识、Agent 与执行分层
 
@@ -110,6 +110,8 @@ DP 当前平台能力以 [runtime.md](backend/ai_knowledge/drissionpage/runtime.
 - GitHub 提交、正式服务重启和真实业务验证分别报告。当前状态写 CONTEXT，详细证据放带日期记录，不重复堆进使用手册。
 
 ## 文档与表达
+
+页面中的下拉选择统一使用 `frontend/src/components/UiSelect.vue`，新增和维护表单时沿用该组件。原生 `select` 仅保留在组件内部用于表单校验，覆盖检查为 `frontend/tests/test_select_coverage.py`。
 
 [文档索引](docs/README.md) 区分用户指南、开发约定、自动修复和检查记录。使用说明只描述对应发布版的行为，工作区待发布能力单列说明。
 

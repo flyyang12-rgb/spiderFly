@@ -1,4 +1,4 @@
-[CmdletBinding(SupportsShouldProcess = $true)]
+﻿[CmdletBinding(SupportsShouldProcess = $true)]
 param()
 
 $ErrorActionPreference = 'Stop'
@@ -7,6 +7,12 @@ $taskName = 'SpiderFly Host Autostart 04C5438E'
 $ownerMarker = 'SpiderFly.Autostart.Owner.04C5438E-83B3-49D8-8868-630EEDC79E5C'
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $launcherPath = Join-Path $projectRoot 'SpiderFly.exe'
+$guardPython = Join-Path $projectRoot '.venv\Scripts\pythonw.exe'
+$guardScript = Join-Path $PSScriptRoot 'controller_guard.py'
+$guardArguments = '-I -B "' + $guardScript + '"'
+if (-not (Test-Path -LiteralPath $guardPython -PathType Leaf) -or -not (Test-Path -LiteralPath $guardScript -PathType Leaf)) {
+    throw '缺少主控 Python 环境或守护程序，请先完成主控安装。'
+}
 
 if (-not (Test-Path -LiteralPath $launcherPath -PathType Leaf)) {
     throw "没有找到 SpiderFly.exe。请先运行 scripts\build_launcher.ps1：$launcherPath"
@@ -41,8 +47,8 @@ function Resolve-AccountSid {
 }
 
 $action = New-ScheduledTaskAction `
-    -Execute $launcherPath `
-    -Argument '--startup' `
+    -Execute $guardPython `
+    -Argument $guardArguments `
     -WorkingDirectory $projectRoot
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId
 $principal = New-ScheduledTaskPrincipal `
@@ -62,7 +68,7 @@ $definition = New-ScheduledTask `
     -Trigger $trigger `
     -Principal $principal `
     -Settings $settings `
-    -Description "$ownerMarker | SpiderFly 在固定 RPA 用户登录后后台启动。"
+    -Description "$ownerMarker | SpiderFly 在固定 RPA 用户登录后启动并守护主控。"
 
 $existing = Get-ScheduledTask `
     -TaskPath $taskPath `
@@ -70,6 +76,18 @@ $existing = Get-ScheduledTask `
     -ErrorAction SilentlyContinue
 if ($existing -and $existing.Description -notlike "$ownerMarker*") {
     throw "Windows 根任务目录中已经存在同名的非 SpiderFly 任务 [$TaskName]，为避免覆盖已停止安装。"
+}
+
+if ($existing -and ($existing.Actions.Count -ne 1 -or $existing.Actions[0].WorkingDirectory -ne $projectRoot -or
+    (Resolve-AccountSid $existing.Principal.UserId) -ne $expectedUserSid)) {
+    throw '同名任务属于其他目录或账号，未覆盖。'
+}
+if ($existing -and $existing.State -eq 'Running') {
+    if ($existing.Actions[0].Execute -eq $guardPython -and $existing.Actions[0].Arguments -eq $guardArguments) {
+        Write-Host '本项目的主控守护已经运行。'
+        return
+    }
+    throw '请先通过 spiderfly-controller.ps1 Stop 安全停止旧主控，再安装守护。'
 }
 
 $target = 'Windows 登录自启任务 [{0}]（用户：{1}）' -f $TaskName, $userId
@@ -99,8 +117,8 @@ if ($PSCmdlet.ShouldProcess($target, '创建或更新并立即启动')) {
         $registeredPrincipalSid -eq $expectedUserSid -and `
         $registered.Principal.LogonType -in @('Interactive', 'InteractiveToken') -and `
         $registeredAction.Count -eq 1 -and `
-        $registeredAction[0].Execute -eq $launcherPath -and `
-        $registeredAction[0].Arguments -eq '--startup' -and `
+        $registeredAction[0].Execute -eq $guardPython -and `
+        $registeredAction[0].Arguments -eq $guardArguments -and `
         $registeredAction[0].WorkingDirectory -eq $projectRoot -and `
         $registeredTrigger.Count -eq 1 -and `
         $registeredTriggerSid -eq $expectedUserSid

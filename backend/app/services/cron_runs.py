@@ -233,8 +233,7 @@ def register_due(task_id: int, now: str | datetime | None = None,
         config = _config(task)
         first = _time(task["next_run_at"])
         if fixed_project:
-            from .workflow_schedules import latest_slot
-            from ..scheduling import compute_next_run
+            from ..scheduling import compute_next_run, latest_slot
             config["trigger_type"] = trigger_type
             scheduled = max(first, _time(latest_slot(trigger_type, config["trigger_config"], at)))
             next_run = compute_next_run(trigger_type, config["trigger_config"], after=at)

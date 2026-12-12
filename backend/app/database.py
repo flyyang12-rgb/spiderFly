@@ -27,6 +27,10 @@ TASK_EXECUTION_STATUS_SQL = """CASE
 END"""
 
 
+def table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -172,7 +176,7 @@ def _recover_interrupted_work(conn: sqlite3.Connection) -> None:
         """
         SELECT task_id, MIN(id) AS keep_id
         FROM executions
-        WHERE status = 'pending' AND trigger_source NOT IN ('schedule', 'maintenance', 'workflow')
+        WHERE status = 'pending' AND trigger_source NOT IN ('schedule', 'maintenance')
         GROUP BY task_id
         HAVING COUNT(*) > 1
         """
@@ -183,7 +187,7 @@ def _recover_interrupted_work(conn: sqlite3.Connection) -> None:
             UPDATE executions
             SET status = 'cancelled', ended_at = ?,
                 error_message = '重启恢复时合并了重复排队记录'
-            WHERE task_id = ? AND status = 'pending' AND trigger_source NOT IN ('schedule', 'maintenance', 'workflow') AND id != ?
+            WHERE task_id = ? AND status = 'pending' AND trigger_source NOT IN ('schedule', 'maintenance') AND id != ?
             """,
             (now, row["task_id"], row["keep_id"]),
         )
@@ -404,10 +408,8 @@ def init_db() -> None:
 
         from .services.cron_runs import ensure_schema as ensure_cron_schema
         from .native_process import ensure_schema as ensure_settlement_schema
-        from .services.workflows import ensure_schema as ensure_workflow_schema
         ensure_cron_schema(conn)
         ensure_settlement_schema(conn)
-        ensure_workflow_schema(conn)
         from .services.creation_requests import ensure_schema as ensure_creation_schema
         from .services.interval_schedules import ensure_schema as ensure_interval_schema
         ensure_interval_schema(conn)

@@ -24,7 +24,7 @@ from ..collection_progress import feed_progress, progress_view
 from ..config import DATA_DIR, SERVER_URL
 
 PROTOCOL_VERSION = 1
-CURRENT_AGENT_VERSION = "0.5.4"
+CURRENT_AGENT_VERSION = "0.5.5"
 PROJECT_AGENT_VERSION = (0, 5, 3)
 MINIMUM_AGENT_VERSION = "0.3.0"
 ENVIRONMENT_AGENT_VERSION = "0.4.0"
@@ -255,12 +255,58 @@ def _expire_leases(conn) -> None:
                 )
 
 
+def _host_state(host: dict, online: bool, active_status: str | None, *, upgrading: bool) -> str:
+    if host["approval_status"] != "approved":
+        return host["approval_status"]
+    if upgrading:
+        return "upgrading"
+    if active_status == "uncertain":
+        return "uncertain"
+    if not online:
+        return "offline"
+    if active_status:
+        return "stopping" if active_status == "stopping" else "running"
+    if not all(host[key] for key in ("dispatch_enabled", "agent_dispatch_enabled", "interactive_session")):
+        return "non_dispatch"
+    return "idle"
+
+
+def task_host_summaries(*, admin: bool) -> dict:
+    """Read the assigned machines together, without changing leases or returning host records."""
+    if not database.fetch_one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_hosts'"):
+        return {}
+    rows = database.fetch_all("""
+        SELECT h.id, h.name, h.approval_status, h.last_seen_at, h.agent_version,
+               h.dispatch_enabled, h.agent_dispatch_enabled, h.interactive_session,
+               h.remote_upgrade_id, h.upgrade_token != '' AS upgrade_token, h.upgrade_expires_at,
+               r.status AS active_status, r.task_name AS active_name
+        FROM agent_hosts h
+        LEFT JOIN remote_runs r ON r.id=h.active_run_id AND r.host_id=h.id
+        WHERE h.deleted_at IS NULL AND h.id IN (
+            SELECT target_host_id FROM tasks WHERE archived=0 AND target_host_id IS NOT NULL
+        )
+    """)
+    result = {}
+    for host in rows:
+        active = host["active_status"]
+        state = _host_state(host, _online(host), active, upgrading=_upgrading(host))
+        if not host["last_seen_at"] and state == "offline":
+            state = "unknown"
+        status = {"state": state}
+        if admin:
+            status.update(last_seen_at=host["last_seen_at"], agent_version=host["agent_version"],
+                          task_name=host["active_name"] if state in {"running", "stopping", "uncertain"} else None)
+        result[host["id"]] = (host["name"], status)
+    return result
+
+
 def public_host(conn, host: dict) -> dict:
     from . import agent_updates
     item = {key: value for key, value in host.items() if key not in {'public_key', 'upgrade_token', 'upgrade_expires_at', 'remote_upgrade_id'}}
     item['upgrade_pending'] = _upgrading(host)
     item['current_agent_version'] = CURRENT_AGENT_VERSION
     item['supports_project_zip'] = supports_project_zip(host['agent_version'])
+    item['supports_ego_probe'] = (_version_tuple(host['agent_version']) or (0, 0, 0)) >= (0, 5, 5)
     item['remote_upgrade_supported'] = bool(host.get('remote_upgrade_ready')) and (_version_tuple(host['agent_version']) or (0, 0, 0)) >= agent_updates.REMOTE_VERSION
     item['agent_update_available'] = (_version_tuple(host['agent_version']) or (0, 0, 0)) < _version_tuple(CURRENT_AGENT_VERSION)
     item['agent_update'] = agent_updates.latest(conn, host['id'])
@@ -268,23 +314,9 @@ def public_host(conn, host: dict) -> dict:
     for key in ("dispatch_enabled", "agent_dispatch_enabled", "interactive_session"):
         item[key] = bool(item[key])
     item["online"] = _online(host)
-    approval = host["approval_status"]
     active = conn.execute("SELECT status FROM remote_runs WHERE id=?", (host["active_run_id"],)).fetchone()
-    if approval != "approved":
-        state = approval
-    elif _upgrading(host):
-        state = 'upgrading'
-    elif active and active["status"] == "uncertain":
-        state = "uncertain"
-    elif not item["online"]:
-        state = "offline"
-    elif active:
-        state = "stopping" if active["status"] == "stopping" else "running"
-    elif not all(item[key] for key in ("dispatch_enabled", "agent_dispatch_enabled", "interactive_session")):
-        state = "non_dispatch"
-    else:
-        state = "idle"
-    item["state"] = state
+    item["state"] = _host_state(item, item["online"], active["status"] if active else None,
+                                upgrading=item["upgrade_pending"])
     return item
 
 
@@ -530,12 +562,9 @@ def create_run_in_transaction(conn, host_id: int, task_id: int, request_id: str,
         if existing["host_id"] != host_id or existing["task_id"] != task_id or existing["requested_by"] != actor["id"]:
             raise HTTPException(409, "该请求 ID 已用于其他任务或宿主机")
         return public_run(conn, dict(existing))
-    from . import cron_runs, workflows
+    from . import cron_runs
     if cron_runs.active_round(conn, task_id):
         raise HTTPException(409, '同任务的本机 Cron 或维护尚未结束，不能创建远程运行')
-    workflow_reason = workflows.task_busy_reason(conn, task_id, workflow_only=True)
-    if workflow_reason:
-        raise HTTPException(409, workflow_reason)
     host = host_row(conn, host_id)
     if host["approval_status"] != "approved":
         raise HTTPException(409, "目标宿主机尚未批准或已撤销")
@@ -566,7 +595,7 @@ def create_run_in_transaction(conn, host_id: int, task_id: int, request_id: str,
     if task['trigger_type'] == 'interval':
         from .interval_schedules import ensure_schema, refresh
         ensure_schema(conn)
-        refresh(conn, 'task', task, database.utc_now())
+        refresh(conn, task, database.utc_now())
     cursor = conn.execute(
             """INSERT INTO remote_runs(host_id,task_id,task_name,requested_by,request_id,
                trigger_source,scheduled_for,

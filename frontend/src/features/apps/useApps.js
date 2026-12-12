@@ -1,12 +1,20 @@
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { request } from '../../lib/api'
 import { emptyPlan, planBody, validatePlan, creationRequestId } from '../../lib/plans'
 
 function emptyForm() {
-  return { name: '', description: '', requirements_text: '', requirements_filename: '', script: null, project_entry: '', project_entries: [], project_loading: false,
+  return { name: '', name_from_file: false, description: '', requirements_text: '', requirements_filename: '', script: null, project_entry: '', project_entries: [], project_loading: false,
     dependency_decisions: [], dependency_status: '',
     enabled: true, notify_on_success: true, notify_on_failure: true, failure_screenshot: false,
     ...emptyPlan(), target_host_id: '' }
+}
+
+export function hasTaskDraft(form) {
+  const defaults = emptyForm()
+  // Ignore transient analysis state and panels the user only expanded.
+  return Boolean(form.script || form.name.trim() || form.description.trim() || form.requirements_text.trim()
+    || ['target_host_id', 'trigger_type', 'enabled', 'notify_on_success', 'notify_on_failure', 'failure_screenshot']
+      .some(key => form[key] !== defaults[key]))
 }
 
 export function createAppsState() {
@@ -14,8 +22,22 @@ export function createAppsState() {
     uploadUncertain: ref(false), requirementsReading: ref(false), aiOpen: ref(false), aiTaskId: ref(null), aiSourceThread: ref(null) }
 }
 
-export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, isAdmin, loadAll, navigateTo, openCreate,
+export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, tasks, tasksLoaded, isAdmin, loadAll, navigateTo, openCreate,
   showToast, uploadKey, uploading, me, handleSessionExpired, uploadError = ref(''), uploadUncertain = ref(false), requirementsReading = ref(false) }) {
+  // Creation uses one trimmed, case-sensitive name for both the task and its program.
+  // Renaming a task does not release the program name.
+  const rejectedName = ref('')
+  const taskNameConflict = computed(() => {
+    const name = appForm.name.trim()
+    if (!name || uploading.value || uploadUncertain.value) return ''
+    if (tasksLoaded.value) {
+      if (tasks.value.some(task => task.name === name)) return '任务名称已存在，请修改'
+      if (tasks.value.some(task => task.app_id && task.app_name === name)) return '已有程序使用此名称，请修改'
+    }
+    return rejectedName.value === name ? '名称已被占用，请修改' : ''
+  })
+  watch(() => appForm.name.trim(), () => { rejectedName.value = '' }, { flush: 'sync' })
+
   let session = 0
   let requirementsSequence = 0
   let completedTask = null
@@ -32,6 +54,7 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, isAdmin, lo
     session += 1
     requirementsSequence += 1
     controllers.forEach(controller => controller.abort())
+    rejectedName.value = ''
     Object.assign(appForm, emptyForm())
     aiSourceThread.value = null
     uploadKey.value += 1
@@ -58,7 +81,11 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, isAdmin, lo
     appForm.project_loading = false
     appForm.dependency_status = ''
     appForm.dependency_decisions = []
-    if (!appForm.name && file) appForm.name = file.name.replace(/\.(py|zip)$/i, '')
+    // A manual name can be identical to the previous filename.
+    if (file && (appForm.name_from_file || !appForm.name.trim())) {
+      appForm.name = file.name.replace(/\.(py|zip)$/i, '')
+      appForm.name_from_file = true
+    }
     uploadError.value = ''
     if (!file || !/\.zip$/i.test(file.name)) return
     appForm.dependency_status = ''
@@ -127,9 +154,10 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, isAdmin, lo
     showToast('success', 'Python 草稿已带入', draft.trial?.status === 'success' ? '可在本表单选择手动或定时' : '语法已检查，实际结果需运行验证')
   }
 
-  async function uploadApp({ retryUncertain = false } = {}) {
+  async function uploadApp({ retryUncertain = false, warnDuplicates = false } = {}) {
     if (!isAdmin.value || uploading.value || (uploadUncertain.value && !retryUncertain) || requirementsReading.value || (me && !me.value)) return null
     if (completedTask) return completedTask
+    if (!retryUncertain && taskNameConflict.value) return null
     uploadError.value = ''
     if (!appForm.name.trim() || !appForm.script) { uploadError.value = '请选择脚本或项目并填写任务名称'; return null }
     const project = /\.zip$/i.test(appForm.script.name)
@@ -160,12 +188,19 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, isAdmin, lo
     form.append(project ? 'project_archive' : 'script', appForm.script)
     if (project) form.append('project_entry', appForm.project_entry)
     form.append('request_id', creationRequestId())
+    if (warnDuplicates) form.append('warn_duplicates', 'true')
     pendingUpload = { form }
     }
     uploading.value = true
     try {
       const created = await api('/apps', { method: 'POST', body: form })
       if (!live(generation, owner)) return null
+      if (created?.duplicate_tasks?.length) {
+        // Nothing was committed. Returning to edit must discard the previous file and schedule snapshot.
+        pendingUpload = null
+        uploadUncertain.value = false
+        return { kind: 'warning', matches: created.duplicate_tasks }
+      }
       if (!created?.task?.id) throw new Error('保存结果未确认，请刷新列表核对，避免重复创建。')
       completedTask = { kind: 'task', id: Number(created.task.id), object: created.task }
       let aiBindingError = ''
@@ -184,7 +219,8 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, isAdmin, lo
         const environment = created.environment_status || created.task.environment_status
         const status = created.task.target_host_id ? '目标电脑将在领取运行后准备环境'
           : environment === 'ready' ? '运行环境已就绪' : environment === 'failed' ? '依赖安装失败，可在任务中重试' : '运行环境准备中'
-        showToast(environment === 'failed' && !created.task.target_host_id ? 'error' : 'success', '任务已保存', status)
+        showToast(environment === 'failed' && !created.task.target_host_id ? 'error' : 'success', '任务已保存',
+          [status, created.description_notice].filter(Boolean).join('。'))
       }
       uploadUncertain.value = false
       return completedTask
@@ -192,6 +228,11 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, isAdmin, lo
       if (!live(generation, owner) || error.name === 'AbortError') return null
       uploadUncertain.value = !error.status || error.status >= 500
       if (!uploadUncertain.value) pendingUpload = null
+      // Another user may have taken this name since the last task list refresh.
+      if (error.status === 409 && error.message === '这个任务名称已经存在') {
+        rejectedName.value = appForm.name.trim()
+        return null
+      }
       uploadError.value = uploadUncertain.value
         ? '保存结果未确认，请先刷新列表检查，避免重复上传。' + (error.message ? ' ' + error.message : '')
         : error.message || '创建任务失败，请检查输入'
@@ -243,6 +284,6 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, isAdmin, lo
   function toggleCreateWeekday(day) {
     appForm.weekly_days = appForm.weekly_days.includes(day) ? appForm.weekly_days.filter(item => item !== day) : [...appForm.weekly_days, day].sort()
   }
-  return { selectScript, selectRequirementsFile, openAi, prepareAiDraft, uploadApp, rebuildTaskEnvironment,
+  return { taskNameConflict, selectScript, selectRequirementsFile, openAi, prepareAiDraft, uploadApp, rebuildTaskEnvironment,
     toggleCreateWeekday, resetCreateSession, resolveUpload, uploadError, uploadUncertain, requirementsReading }
 }

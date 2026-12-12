@@ -43,10 +43,7 @@ def _enqueue_task_sync(
 
 def _enqueue_task_in_transaction(task_id, source, requested_by, conn, round_id=None) -> int:
     """Create the execution and its accepted Cron association atomically."""
-    from . import cron_runs, workflows
-    workflow_reason = workflows.task_busy_reason(conn, task_id, workflow_only=True)
-    if workflow_reason:
-        raise HTTPException(409, workflow_reason)
+    from . import cron_runs
     task = conn.execute('''SELECT t.*, a.id AS current_app_id,
         a.script_path AS current_script_path, a.env_path, a.environment_status,
         a.archived AS app_archived FROM tasks t
@@ -80,7 +77,7 @@ def _enqueue_task_in_transaction(task_id, source, requested_by, conn, round_id=N
     if task['trigger_type'] == 'interval':
         from .interval_schedules import ensure_schema, refresh
         ensure_schema(conn)
-        refresh(conn, 'task', task, now)
+        refresh(conn, task, now)
     execution_id = int(conn.execute('''INSERT INTO executions(
         task_id,status,trigger_source,requested_by,script_path_snapshot,python_path_snapshot,created_at)
         VALUES(?,'pending',?,?,?,?,?)''', (task_id,source,requested_by,str(script),str(python_path),now)).lastrowid)
@@ -175,7 +172,7 @@ async def _queue_worker_loop() -> None:
     while True:
         # Do not start any code until the prior process/resource check succeeds.
         try:
-            from . import cron_runs, workflows
+            from . import cron_runs
             from ..native_process import recover_settlements
             unconfirmed = await asyncio.to_thread(recover_settlements, clean_workspace=True)
             if unconfirmed:
@@ -185,8 +182,6 @@ async def _queue_worker_loop() -> None:
                 await asyncio.sleep(HOST_CHECK_INTERVAL_SECONDS)
                 continue
             await asyncio.to_thread(cron_runs.reconcile)
-            stop_ids = await asyncio.to_thread(workflows.reconcile)
-            _request_workflow_stops(stop_ids)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -246,9 +241,7 @@ async def _queue_worker_loop() -> None:
             await asyncio.sleep(0.1)
 
         try:
-            from ..native_process import is_workflow_execution
-            if not await asyncio.to_thread(is_workflow_execution, execution_id):
-                await asyncio.to_thread(maintenance.record_failure, execution_id)
+            await asyncio.to_thread(maintenance.record_failure, execution_id)
         except Exception:
             logger.exception('执行记录 %s 的自动维护入队失败', execution_id)
         finally:
@@ -258,23 +251,6 @@ async def _queue_worker_loop() -> None:
                 await asyncio.to_thread(cron_runs.reconcile)
             except Exception:
                 logger.exception('执行记录 %s 的 Cron 维护决定尚未确认，保留轮次占用', execution_id)
-            try:
-                from . import workflows
-                stop_ids = await asyncio.to_thread(workflows.reconcile)
-                _request_workflow_stops(stop_ids)
-            except Exception:
-                logger.exception('执行记录 %s 的流程收尾协调失败，保留本轮等待状态', execution_id)
-
-
-def _request_workflow_stops(execution_ids: list[int]) -> None:
-    from ..runner import request_execution_stop
-    for execution_id in execution_ids:
-        try:
-            request_execution_stop(execution_id, '流程停止')
-        except ValueError:
-            # The durable stop flag still prevents the next step when the
-            # current execution is finishing or the service has restarted.
-            continue
 
 
 def _mark_execution_worker_failure(execution_id: int, message: str) -> None:

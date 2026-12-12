@@ -1,4 +1,5 @@
-import { onBeforeUnmount, onMounted, provide, reactive, watch } from 'vue'
+import { monitorConnection } from '../lib/connection.js'
+import { onBeforeUnmount, onMounted, provide, watch } from 'vue'
 import { workspaceKey } from './context'
 import * as format from '../lib/format'
 import * as constants from '../lib/constants'
@@ -6,7 +7,6 @@ import { createAuthState, useAuth } from '../features/auth/useAuth'
 import { createExecutionsState, useExecutions } from '../features/executions/useExecutions'
 import { useRunFeedback } from '../features/executions/useRunFeedback'
 import { createTasksState, useTasks } from '../features/tasks/useTasks'
-import { createScheduleState, useSchedule } from '../features/schedule/useSchedule'
 import { createMembersState, useMembers } from '../features/members/useMembers'
 import { createAppsState, useApps } from '../features/apps/useApps'
 import { createWorkspaceDataState, useWorkspaceData } from './useWorkspaceData'
@@ -15,11 +15,9 @@ export function useWorkspace() {
   const authState = createAuthState()
   const executionsState = createExecutionsState()
   const tasksState = createTasksState()
-  const scheduleState = createScheduleState()
   const membersState = createMembersState()
   const appsState = createAppsState()
   const workspaceState = createWorkspaceDataState()
-  const workflowPendingStarts = reactive(new Map())
 
   const auth = useAuth({
     authChecking: authState.authChecking,
@@ -82,15 +80,6 @@ export function useWorkspace() {
     targetHostsLoading: tasksState.targetHostsLoading,
   })
 
-  const schedule = useSchedule({
-    executions: executionsState.executions,
-    me: authState.me,
-    runtimeTab: workspaceState.runtimeTab,
-    scheduleScope: scheduleState.scheduleScope,
-    tasks: tasksState.tasks,
-    view: workspaceState.view,
-  })
-
   const members = useMembers({
     auditLogs: membersState.auditLogs,
     creatingUser: membersState.creatingUser,
@@ -113,6 +102,8 @@ export function useWorkspace() {
     aiSourceThread: appsState.aiSourceThread,
     aiTaskId: appsState.aiTaskId,
     appForm: appsState.appForm,
+    tasks: tasksState.tasks,
+    tasksLoaded: workspaceState.tasksLoaded,
     isAdmin: auth.isAdmin,
     loadAll: (...args) => workspace.loadAll(...args),
     me: authState.me,
@@ -132,7 +123,6 @@ export function useWorkspace() {
     aiOpen: appsState.aiOpen,
     aiSourceThread: appsState.aiSourceThread,
     auditLogs: membersState.auditLogs,
-    buildingTasks: tasks.buildingTasks,
     changePasswordOpen: authState.changePasswordOpen,
     completedExecutions: executions.completedExecutions,
     deletingTask: tasksState.deletingTask,
@@ -141,6 +131,8 @@ export function useWorkspace() {
     editingUser: membersState.editingUser,
     executionFilters: executionsState.executionFilters,
     executionHistory: executionsState.executionHistory,
+    executionHistoryError: executionsState.executionHistoryError,
+    executionHistoryLoading: executionsState.executionHistoryLoading,
     executionHistoryPage: executionsState.executionHistoryPage,
     executionHistoryTotal: executionsState.executionHistoryTotal,
     executions: executionsState.executions,
@@ -160,16 +152,12 @@ export function useWorkspace() {
     userEditForm: membersState.userEditForm,
     users: membersState.users,
     view: workspaceState.view,
-    workflowPendingStarts,
-    taskCenterKind: workspaceState.taskCenterKind,
     createObjectOpen: workspaceState.createObjectOpen,
-    runHistoryKind: workspaceState.runHistoryKind,
     tasksLoaded: workspaceState.tasksLoaded,
     tasksLoadError: workspaceState.tasksLoadError,
     resetCreateSession: (...args) => apps.resetCreateSession(...args),
     resetExecutionSession: (...args) => executions.resetExecutionSession(...args),
     resetTaskSession: (...args) => tasks.resetTaskSession(...args),
-    refreshExecutionDetail: (...args) => executions.refreshExecutionDetail(...args),
   })
 
   const runFeedback = useRunFeedback({
@@ -186,17 +174,16 @@ export function useWorkspace() {
   })
 
   watch(() => executionsState.detail.value?.id, executions.resetArtifactDownload, { flush: 'sync' })
-  watch([workspaceState.view, workspaceState.runtimeTab, workspaceState.runHistoryKind], ([view, tab, kind]) => {
-    if (view === 'runtime' && tab === 'executions' && kind === 'task') {
-      executions.loadExecutionHistory({ quiet: executionsState.executionHistory.value.length > 0 })
-    }
-  })
+  const disconnect = monitorConnection(() => authState.me.value
+    ? workspace.refreshAfterReconnect()
+    : auth.checkAuth())
   onMounted(() => {
     document.addEventListener('keydown', workspace.handleKeydown)
     auth.checkAuth()
   })
   onBeforeUnmount(() => {
     document.removeEventListener('keydown', workspace.handleKeydown)
+    disconnect()
     workspace.dispose()
     executions.resetArtifactDownload()
   })
@@ -209,15 +196,12 @@ export function useWorkspace() {
     ...executions,
     ...tasksState,
     ...tasks,
-    ...scheduleState,
-    ...schedule,
     ...membersState,
     ...members,
     ...appsState,
     ...apps,
     ...workspaceState,
     ...workspace,
-    workflowPendingStarts,
   }
   provide(workspaceKey, context)
   return context

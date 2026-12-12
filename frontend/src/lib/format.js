@@ -34,7 +34,11 @@ export function triggerDetail(task) {
 }
 
 export function sourceLabel(source) {
-  return { schedule: '定时调度', maintenance: '修复重跑', workflow: '流程步骤' }[source] || '手动运行'
+  return { schedule: '定时调度', maintenance: '修复重跑' }[source] || '手动运行'
+}
+
+export function programStatusLabel(status) {
+  return { preparing: '准备环境', uncertain: '状态待确认', stopping: '正在停止' }[status] || statusLabel(status)
 }
 
 export function statusLabel(status) {
@@ -183,33 +187,6 @@ export function formatClock(value) {
         timeZone: 'Asia/Shanghai',
       })
     : '—'
-}
-
-export function dateKeyParts(dateKey) {
-  const [year, month, day] = String(dateKey || '')
-    .split('-')
-    .map(Number)
-  return { year, month, day }
-}
-
-export function addDaysToDateKey(dateKey, amount) {
-  const { year, month, day } = dateKeyParts(dateKey)
-  const date = new Date(Date.UTC(year, month - 1, day + amount))
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`
-}
-
-export function isoWeekday(dateKey) {
-  const { year, month, day } = dateKeyParts(dateKey)
-  return new Date(Date.UTC(year, month - 1, day)).getUTCDay() || 7
-}
-
-export function scheduleTimestamp(dateKey, time) {
-  const { year, month, day } = dateKeyParts(dateKey)
-  const [hour, minute] = String(time || '')
-    .split(':')
-    .map(Number)
-  if (![year, month, day, hour, minute].every(Number.isFinite)) return 0
-  return Date.UTC(year, month - 1, day, hour - 8, minute)
 }
 
 export function requesterName(item) {

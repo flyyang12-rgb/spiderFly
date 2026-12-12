@@ -38,6 +38,17 @@ $workRoot = Resolve-ConfiguredPath $settings 'SPIDERFLY_WORK_DIR' '共享工作�
 $logPath = Join-Path $dataRoot 'logs\spiderfly.log'
 $pythonPath = Join-Path $projectRoot '.venv\Scripts\python.exe'
 
+function Get-ControllerTask {
+    $task = Get-ScheduledTask -TaskPath '\' -TaskName 'SpiderFly Host Autostart 04C5438E' -ErrorAction SilentlyContinue
+    if (-not $task -or $task.Description -notlike 'SpiderFly.Autostart.Owner.04C5438E-83B3-49D8-8868-630EEDC79E5C*') { return }
+    if ($task.Actions.Count -ne 1 -or $task.Actions[0].WorkingDirectory -ne $projectRoot) { return }
+    $command = $task.Actions[0]
+    $guardArgs = '-I -B "' + (Join-Path $PSScriptRoot 'controller_guard.py') + '"'
+    $guard = $command.Execute -eq (Join-Path $projectRoot '.venv\Scripts\pythonw.exe') -and $command.Arguments -eq $guardArgs
+    $legacy = $command.Execute -eq (Join-Path $projectRoot 'SpiderFly.exe') -and $command.Arguments -eq '--startup'
+    if ($guard -or $legacy) { return $task }
+}
+
 function Get-ControllerProcesses {
     $launcherPath = [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'SpiderFly.exe'))
     $items = @()
@@ -55,6 +66,7 @@ function Get-ControllerProcesses {
 
 function Assert-Stopped {
     $running = @(Get-ControllerProcesses)
+    if ((Get-ControllerTask).State -in @('Running','Queued')) { throw '请先通过 Stop 停止主控守护' }
     if ($running.Count -gt 0) { throw "主控仍在运行（PID：$($running.ProcessId -join ', ')）；请先执行 Stop" }
 }
 
@@ -64,24 +76,21 @@ function Invoke-DatabaseCheck([switch]$RequireIdle, [string]$Root = $dataRoot) {
     if (-not (Test-Path -LiteralPath $databasePath -PathType Leaf)) { return }
     $probe = @'
 import sqlite3, sys
+sys.path.insert(0, sys.argv[3])
+from controller_guard import busy_tables
 db, require_idle = sys.argv[1], sys.argv[2] == "1"
 con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
 try:
     result = con.execute("PRAGMA quick_check").fetchone()[0]
     if result != "ok": raise SystemExit("数据库 quick_check 失败: " + str(result))
     if require_idle:
-        names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        busy = []
-        if "executions" in names:
-            busy += list(con.execute("SELECT 'execution', id, status FROM executions WHERE status IN ('pending','running','stopping')"))
-        if "remote_runs" in names:
-            busy += list(con.execute("SELECT 'remote', id, status FROM remote_runs WHERE status IN ('preparing','running','stopping','uncertain')"))
-        if busy: raise SystemExit("仍有未收尾运行: " + repr(busy[:20]))
+        busy = busy_tables(con)
+        if busy: raise SystemExit("仍有未收尾运行: " + repr(busy))
 finally:
     con.close()
 '@
     $encodedProbe = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($probe))
-    & $pythonPath -X utf8 -c 'import base64,sys;code=base64.b64decode(sys.argv.pop(1));exec(code)' $encodedProbe $databasePath $(if ($RequireIdle) { '1' } else { '0' })
+    & $pythonPath -I -B -X utf8 -c 'import base64,sys;code=base64.b64decode(sys.argv.pop(1));exec(code)' $encodedProbe $databasePath $(if ($RequireIdle) { '1' } else { '0' }) $PSScriptRoot
     if ($LASTEXITCODE -ne 0) { throw '数据库检查未通过' }
 }
 
@@ -132,13 +141,28 @@ switch ($Action) {
         if (@(Get-ControllerProcesses).Count -gt 0) { throw 'SpiderFly 主控已运行，不会重复启动' }
         $launcher = Join-Path $projectRoot 'SpiderFly.exe'
         if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw "缺少启动器：$launcher" }
-        Start-Process -FilePath $launcher -WorkingDirectory $projectRoot
+        $task = Get-ControllerTask
+        if ($task -and $task.State -ne 'Disabled') {
+            if ($task.State -in @('Running','Queued')) { throw '守护已经运行，请查看 Status 和守护日志' }
+            Start-ScheduledTask -InputObject $task
+        } else {
+            Start-Process -FilePath $launcher -WorkingDirectory $projectRoot -WindowStyle Hidden
+        }
         Write-Host '已发出主控启动请求；请执行 Status 并查看健康检查与日志。' -ForegroundColor Green
     }
     'Stop' {
         $running = @(Get-ControllerProcesses)
-        if ($running.Count -eq 0) { Write-Host '主控已停止。'; exit 0 }
+        $task = Get-ControllerTask
+        if ($running.Count -eq 0 -and $task.State -notin @('Running','Queued')) { Write-Host '主控已停止。'; return }
         Invoke-DatabaseCheck -RequireIdle
+        if ($task -and $task.State -in @('Running','Queued')) {
+            Stop-ScheduledTask -InputObject $task
+            for ($i = 0; $i -lt 20 -and (Get-ControllerTask).State -in @('Running','Queued'); $i++) {
+                Start-Sleep -Milliseconds 250
+            }
+            if ((Get-ControllerTask).State -in @('Running','Queued')) { throw '守护仍在运行，已中止停止操作' }
+            $running = @(Get-ControllerProcesses)
+        }
         foreach ($process in ($running | Sort-Object { if ([System.IO.Path]::GetFileName($_.ExecutablePath) -eq 'SpiderFly.exe') { 0 } else { 1 } })) {
             Stop-Process -Id $process.ProcessId -ErrorAction SilentlyContinue
         }
@@ -147,6 +171,8 @@ switch ($Action) {
         Write-Host '主控已停止；停止前数据库确认无执行中、停止中或状态待确认任务。' -ForegroundColor Green
     }
     'Status' {
+        $task = Get-ControllerTask
+        if ($task) { Write-Host "Windows 自启任务：$($task.State)；守护日志：$(Join-Path $dataRoot 'logs\controller-guard.log')" }
         $running = @(Get-ControllerProcesses)
         if ($running.Count) { Write-Host "主控进程：$($running.ProcessId -join ', ')" -ForegroundColor Green } else { Write-Host '主控未运行。' -ForegroundColor Yellow }
         $port = if ($env:SPIDERFLY_PORT) { $env:SPIDERFLY_PORT } elseif ($settings.ContainsKey('SPIDERFLY_PORT')) { $settings['SPIDERFLY_PORT'] } else { '8000' }

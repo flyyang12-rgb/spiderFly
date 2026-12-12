@@ -1,4 +1,6 @@
 <script setup>
+import { controllerFetch, offline } from './lib/connection.js'
+import { useVisibleInterval } from './lib/useVisibleTimer.js'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import MaintenanceLog from './MaintenanceLog.vue'
 import { maintenanceResult } from './maintenanceSummary'
@@ -8,9 +10,9 @@ const state = ref(null), error = ref(''), code = ref(null), busy = ref(false)
 const versionState = ref(null)
 const labels = { pending: '等待维护', generating: '正在分析并修复', ready: '等待空闲时试跑', testing: '正在验证修复', activated: '修复已启用', review: '维护完成 · 保留原版本', failed: '维护未成功', budget: '预算不足', cancelled: '已停止', interrupted: '已中断' }
 const versionUpdate = computed(() => versionState.value?.updates?.find(item => ['pending', 'testing', 'repairing', 'conflict', 'ready'].includes(item.status)))
-let timer, alive = true
+let alive = true
 async function api(path, method = 'GET') {
-  const response = await fetch('/api/maintenance' + path, { method, credentials: 'include' })
+  const response = await controllerFetch('/api/maintenance' + path, { method, credentials: 'include' })
   const data = await response.json()
   if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '维护请求失败')
   return data
@@ -22,7 +24,7 @@ async function load() {
   } catch (cause) { if (alive) error.value = cause.message }
 }
 async function versionApi(path, method = 'GET') {
-  const response = await fetch('/api/task-versions' + path, { method, credentials: 'include' })
+  const response = await controllerFetch('/api/task-versions' + path, { method, credentials: 'include' })
   const data = await response.json()
   if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '版本请求失败')
   return data
@@ -38,8 +40,9 @@ async function versionAction(path) {
   try { await versionApi(path, 'POST'); await load() } catch (cause) { error.value = cause.message }
   finally { busy.value = false }
 }
-onMounted(() => { load(); timer = window.setInterval(load, 2200) })
-onBeforeUnmount(() => { alive = false; window.clearInterval(timer) })
+onMounted(load)
+useVisibleInterval(load, 2200)
+onBeforeUnmount(() => { alive = false })
 </script>
 <template>
   <section class="maintenance-panel">
@@ -54,15 +57,15 @@ onBeforeUnmount(() => { alive = false; window.clearInterval(timer) })
           <p>{{ versionUpdate.note }}</p>
         </div>
         <div class="maintenance-actions">
-          <template v-if="versionUpdate.status === 'ready'"><button type="button" class="button ghost" :disabled="busy" @click="versionAction(`/updates/${versionUpdate.id}/stop`)">暂不使用</button><button type="button" class="button primary" :disabled="busy" @click="versionAction(`/updates/${versionUpdate.id}/activate`)">确认使用 v{{ versionUpdate.sequence }}</button></template>
-          <template v-else-if="versionUpdate.status === 'conflict'"><button type="button" class="button primary" :disabled="busy" @click="versionAction(`/updates/${versionUpdate.id}/resolve`)">按新代码继续验证</button><button type="button" class="button ghost" :disabled="busy" @click="versionAction(`/updates/${versionUpdate.id}/stop`)">保留当前版本</button></template>
-          <button v-else type="button" class="button ghost" :disabled="busy" @click="versionAction(`/updates/${versionUpdate.id}/stop`)">停止更新</button>
+          <template v-if="versionUpdate.status === 'ready'"><button type="button" class="button ghost" :disabled="offline || busy" @click="versionAction(`/updates/${versionUpdate.id}/stop`)">暂不使用</button><button type="button" class="button primary" :disabled="offline || busy" @click="versionAction(`/updates/${versionUpdate.id}/activate`)">确认使用 v{{ versionUpdate.sequence }}</button></template>
+          <template v-else-if="versionUpdate.status === 'conflict'"><button type="button" class="button primary" :disabled="offline || busy" @click="versionAction(`/updates/${versionUpdate.id}/resolve`)">按新代码继续验证</button><button type="button" class="button ghost" :disabled="offline || busy" @click="versionAction(`/updates/${versionUpdate.id}/stop`)">保留当前版本</button></template>
+          <button v-else type="button" class="button ghost" :disabled="offline || busy" @click="versionAction(`/updates/${versionUpdate.id}/stop`)">停止更新</button>
         </div>
       </section>
       <details v-for="job in state.jobs" :key="job.id" class="maintenance-job" :open="job.id === state.jobs[0]?.id">
         <summary>{{ maintenanceResult(job) || labels[job.status] || job.status }} · 执行 #{{ job.execution_id }} <small>{{ new Date(job.created_at).toLocaleString('zh-CN') }}</small></summary>
         <MaintenanceLog :job="job" @open-execution="id => emit('open-execution', id)" />
-        <div class="maintenance-actions"><button v-if="job.candidate_id" class="button ghost" @click="preview(job.candidate_id)">查看修复代码</button><button v-if="['pending','generating','ready','testing'].includes(job.status)" class="button ghost" :disabled="busy" @click="action(`/jobs/${job.id}/stop`)">停止本次维护</button></div>
+        <div class="maintenance-actions"><button v-if="job.candidate_id" class="button ghost" @click="preview(job.candidate_id)">查看修复代码</button><button v-if="['pending','generating','ready','testing'].includes(job.status)" class="button ghost" :disabled="offline || busy" @click="action(`/jobs/${job.id}/stop`)">停止本次维护</button></div>
       </details>
     </template>
     <section v-if="code" class="maintenance-code-preview">

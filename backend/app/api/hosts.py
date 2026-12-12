@@ -41,6 +41,7 @@ class Heartbeat(Payload):
     active_run_id: int | None = Field(default=None, gt=0)
     recovery_required: bool = False
     remote_upgrade_ready: bool = False
+    ego_status: Literal["ready", "missing", "stopped", "unreachable"] | None = None
 
 
 class Mode(Payload):
@@ -143,8 +144,10 @@ def parse(model, body: bytes) -> dict:
 @router.get("/api/hosts")
 def hosts(request: Request, response: Response, with_viewer: bool = False, user: dict = Depends(admin_user)):
     rows = service.list_hosts()
+    response.headers["Cache-Control"] = "private, no-store"
+    for host in rows:
+        host["ego_status"] = host_presence.ego_status(host)
     if with_viewer:
-        response.headers["Cache-Control"] = "private, no-store"
         return {"hosts": rows, "viewer": host_presence.viewer(request, rows)}
     return rows
 
@@ -268,8 +271,10 @@ async def register(request: Request):
 @router.post("/api/agent/heartbeat")
 async def heartbeat(request: Request):
     host_id, body = await signed(request, 4096)
-    result = service.heartbeat(host_id, parse(Heartbeat, body))
-    host_presence.heartbeat(request, host_id)
+    payload = parse(Heartbeat, body)
+    result = service.heartbeat(host_id, payload)
+    result["ego_probe_enabled"] = host_presence.ego_enabled(result["host"])
+    host_presence.heartbeat(request, host_id, payload["ego_status"] if result["ego_probe_enabled"] else None)
     result['local_automation_reader'] = result['host'].get('approval_status') == 'approved'
     return result
 

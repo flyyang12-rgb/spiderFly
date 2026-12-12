@@ -1,5 +1,6 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { request } from '../../lib/api'
+import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
 
 export const hostStateLabels = {
   upgrading: '升级中',
@@ -14,11 +15,10 @@ export const runStatusLabels = {
 
 export const activeRunStates = new Set(['queued', 'preparing', 'running', 'stopping', 'uncertain'])
 
-export function useHosts({ onSessionExpired }) {
+export function useHosts({ onSessionExpired, drawerOnly = false }) {
   const hosts = ref([])
   const viewer = ref(null)
-  const runs = ref([])
-  const loading = ref(true)
+  const loading = ref(!drawerOnly)
   const refreshing = ref(false)
   const loadError = ref('')
   const actionError = ref('')
@@ -31,9 +31,9 @@ export function useHosts({ onSessionExpired }) {
   const detailLoading = ref(false)
   const detailError = ref('')
   let disposed = false
-  let pollTimer = 0
+  const poll = useVisibleTimer(() => refresh(true))
   let refreshSequence = 0
-  let detailSequence = 0
+  let detailController
 
   function fail(error, target) {
     if (disposed) return
@@ -42,21 +42,31 @@ export function useHosts({ onSessionExpired }) {
   }
 
   async function loadRunDetail(id, quiet = false) {
-    const sequence = ++detailSequence
+    if (disposed || id == null || selectedRunId.value !== id) return
+    if (drawerOnly) poll.stop()
+    detailController?.abort()
+    detailController = new AbortController()
+    const { signal } = detailController
     if (!quiet) {
       detailLoading.value = true
       detailError.value = ''
     }
     try {
-      const result = await request(`/remote-runs/${id}`)
-      if (!disposed && selectedRunId.value === id && sequence === detailSequence) {
-        runDetail.value = result
-        detailError.value = ''
+      const result = await request(`/remote-runs/${id}`, { signal })
+      if (signal.aborted) return
+      runDetail.value = result
+      detailError.value = ''
+      if (drawerOnly) {
+        if (activeRunStates.has(result.status)) poll.schedule(2500)
+        else if (['pending', 'generating'].includes(result.maintenance?.status)) poll.schedule(5000)
       }
     } catch (error) {
-      if (selectedRunId.value === id && sequence === detailSequence) fail(error, detailError)
+      if (!signal.aborted) fail(error, detailError)
     } finally {
-      if (sequence === detailSequence) detailLoading.value = false
+      if (!signal.aborted) {
+        detailLoading.value = false
+        detailController = null
+      }
     }
   }
 
@@ -67,26 +77,25 @@ export function useHosts({ onSessionExpired }) {
   }
 
   function closeRun() {
+    if (drawerOnly) poll.stop()
+    detailController?.abort()
     selectedRunId.value = null
     runDetail.value = null
     detailError.value = ''
     detailLoading.value = false
-    detailSequence += 1
   }
 
   function scheduleRefresh() {
-    window.clearTimeout(pollTimer)
     if (disposed) return
-    pollTimer = window.setTimeout(() => {
-      if (document.hidden) scheduleRefresh()
-      else refresh(true)
-    }, runs.value.some((run) => activeRunStates.has(run.status)) ? 2500 : 5000)
+    const active = hosts.value.some(host => host.active_run_id) || activeRunStates.has(runDetail.value?.status)
+    poll.schedule(active ? 2500 : 5000)
   }
 
-  async function loadOlderTaskName(host) {
-    // An active run can be older than the 100 entries in the history response.
+  async function loadActiveTaskName(host) {
     try {
-      const run = await request(`/remote-runs/${host.active_run_id}`)
+      const run = runDetail.value?.id === host.active_run_id
+        ? runDetail.value
+        : await request(`/remote-runs/${host.active_run_id}`)
       host.active_task_name = run.task_name
     } catch (error) {
       if (!disposed && error.status === 401) onSessionExpired()
@@ -95,24 +104,25 @@ export function useHosts({ onSessionExpired }) {
   }
 
   async function refresh(quiet = false) {
+    if (drawerOnly) return loadRunDetail(selectedRunId.value, quiet)
+    poll.stop()
     const sequence = ++refreshSequence
     if (!quiet) refreshing.value = true
     try {
-      const [hostResult, runResult] = await Promise.all([
-        request('/hosts?with_viewer=true'), request('/remote-runs'),
-      ])
+      const hostResult = await request('/hosts?with_viewer=true')
       if (disposed || sequence !== refreshSequence) return
-      const names = new Map(hosts.value.map(host => [host.active_run_id, host.active_task_name]))
-      for (const run of runResult) names.set(run.id, run.task_name)
+      // Reuse names only while the same run is still active on a computer.
+      const names = new Map(hosts.value.filter(host => host.active_run_id).map(host => [host.active_run_id, host.active_task_name]))
       // Older controllers return the original array and cannot identify the viewer.
       const rows = Array.isArray(hostResult) ? hostResult : hostResult.hosts
-      hosts.value = rows.map(host => ({ ...host, active_task_name: names.get(host.active_run_id) }))
+      hosts.value = rows.map(host => ({ ...host, active_task_name: host.active_task_name || names.get(host.active_run_id) }))
       viewer.value = hostResult.viewer || null
-      runs.value = runResult
       loadError.value = ''
       loading.value = false
       if (selectedRunId.value != null) await loadRunDetail(selectedRunId.value, true)
-      await Promise.all(hosts.value.filter(host => host.active_run_id && !host.active_task_name).map(loadOlderTaskName))
+      if (disposed || sequence !== refreshSequence) return
+      const unnamed = hosts.value.filter(host => host.active_run_id && !host.active_task_name)
+      await Promise.all(unnamed.map(loadActiveTaskName))
     } catch (error) {
       if (sequence === refreshSequence) {
         viewer.value = null
@@ -199,17 +209,16 @@ export function useHosts({ onSessionExpired }) {
     }), '已保留候选历史，本次不启用也不重跑。')
   }
 
-  onMounted(() => refresh())
+  onMounted(() => { if (!drawerOnly) refresh() })
   onBeforeUnmount(() => {
     disposed = true
-    window.clearTimeout(pollTimer)
     refreshSequence += 1
-    detailSequence += 1
+    detailController?.abort()
     enrollment.value = null
   })
 
   return {
-    hosts, viewer, runs, loading, refreshing, loadError, actionError, notice, busy, enrollment,
+    hosts, viewer, loading, refreshing, loadError, actionError, notice, busy, enrollment,
     selectedRunId, runDetail, detailLoading, detailError,
     refresh, createEnrollment, hostAction, deleteHost, upgradeHost, setMode, stopRun,
     activateCandidate, dismissCandidate,

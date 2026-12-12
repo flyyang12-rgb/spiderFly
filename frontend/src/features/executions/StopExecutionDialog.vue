@@ -1,4 +1,5 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
 import { useWorkspaceContext } from '../../workspace/context'
 
 const { forceStopExecution, stoppingBusy, stoppingExecution } = useWorkspaceContext()
@@ -21,13 +22,12 @@ const { forceStopExecution, stoppingBusy, stoppingExecution } = useWorkspaceCont
       </header>
       <div class="modal-body confirm-copy">
         <p>将停止本次程序及子进程。未保存内容可能丢失，已完成的操作无法撤回。</p>
-        <p v-if="stoppingExecution.trigger_source === 'workflow'">停止后将结束本轮工作流，并取消后续步骤。</p>
-        <p v-else>停止后保留日志，清理完成后继续下一项任务。</p>
+        <p>停止后保留日志，清理完成后继续下一项任务。</p>
       </div>
       <footer>
         <button class="button ghost" type="button" :disabled="stoppingBusy" @click="stoppingExecution = null">
           返回</button
-        ><button class="button danger" type="button" :disabled="stoppingBusy" @click="forceStopExecution">
+        ><button class="button danger" type="button" :disabled="offline || stoppingBusy" @click="forceStopExecution">
           {{ stoppingBusy ? '正在提交…' : '确认强制停止' }}
         </button>
       </footer>

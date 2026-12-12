@@ -16,6 +16,7 @@ from ..scheduling import decode_trigger_config
 from ..schemas import TaskPatch, TaskPayload
 from ..security import admin_user, ready_user
 from ..services.execution_queue import _enqueue_task
+from ..services.run_history import task_activity
 from ..services.task_queries import (
     TASK_SELECT,
     _public_task,
@@ -36,11 +37,16 @@ class ManualRunPayload(BaseModel):
 
 @router.get("/api/tasks")
 def list_tasks(user: dict = Depends(ready_user)) -> list[dict]:
-    del user
-    return [
-        _public_task(task)
-        for task in fetch_all(f"{TASK_SELECT} WHERE t.archived = 0 ORDER BY t.id DESC")
-    ]
+    tasks = fetch_all(f"{TASK_SELECT} WHERE t.archived = 0 ORDER BY t.id DESC")
+    hosts = {}
+    if any(task.get("target_host_id") for task in tasks):
+        hosts = host_dispatch.task_host_summaries(admin=user["role"] in {"admin", "super_admin"})
+    return [_public_task(task, hosts=hosts) for task in tasks]
+
+
+@router.get("/api/tasks/{task_id}/activity")
+def get_task_activity(task_id: int, user: dict = Depends(ready_user)) -> dict:
+    return task_activity(task_id, utc_now(), admin=user["role"] in {"admin", "super_admin"})
 
 
 @router.post("/api/tasks", status_code=201)
@@ -176,6 +182,13 @@ def update_task(
         encoded_config, next_run_at = _schedule_values(
             final_trigger_type, final_trigger_config, final_enabled
         )
+        if (final_trigger_type != current["trigger_type"] or
+                decode_trigger_config(encoded_config) != decode_trigger_config(current.get("trigger_config"))):
+            from ..services.task_descriptions import retime
+            previous = values.get('description', current.get('description', ''))
+            revised = retime(previous, current, final_trigger_type, encoded_config)
+            if revised != previous:
+                values['description'] = revised
         if not current.get('first_environment_ready', 1) and values.get('target_host_id', current.get('target_host_id')) is None:
             next_run_at = None
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
@@ -204,8 +217,6 @@ def update_task(
             fresh = conn.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
             if not fresh or fresh['version'] != expected_version:
                 raise HTTPException(status_code=409, detail="任务已被其他伙伴修改，请刷新后重试")
-            from ..services.workflow_schedules import assert_task_plan_allowed
-            assert_task_plan_allowed(conn, task_id, final_trigger_type)
             if fresh['trigger_type'] == 'interval' or final_trigger_type == 'interval':
                 from ..services import interval_schedules
                 schedule_changed = (fresh['trigger_type'] != final_trigger_type
@@ -213,7 +224,7 @@ def update_task(
                     or bool(fresh['enabled']) != final_enabled
                     or fresh['target_host_id'] != values.get('target_host_id', fresh['target_host_id']))
                 if schedule_changed:
-                    interval_schedules.reset(conn, 'task', task_id)
+                    interval_schedules.reset(conn, task_id)
                 else:
                     params[columns.index('next_run_at = ?')] = fresh['next_run_at']
             from ..services import cron_runs
@@ -247,7 +258,7 @@ def update_task(
             if cursor.rowcount != 1:
                 raise HTTPException(status_code=409, detail="任务已被其他伙伴修改，请刷新后重试")
             if final_trigger_type == 'interval' and final_enabled and (fresh['first_environment_ready'] or values.get('target_host_id', fresh['target_host_id']) is not None):
-                interval_schedules.refresh(conn, 'task', conn.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone(), utc_now())
+                interval_schedules.refresh(conn, conn.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone(), utc_now())
             if values.get("enabled") == 0:
                 now = utc_now()
                 pending_ids = [row['id'] for row in conn.execute("SELECT id FROM executions WHERE task_id=? AND status='pending'", (task_id,))]
@@ -287,10 +298,6 @@ def update_task(
 async def delete_task_endpoint(
     task_id: int, request: Request, user: dict = Depends(admin_user),
 ) -> None:
-    from ..services import workflows
-    stop_ids = await asyncio.to_thread(workflows.prepare_task_deletion, task_id)
-    from .workflows import _dispatch_stops
-    _dispatch_stops(stop_ids)
     await asyncio.to_thread(delete_task, task_id, request, user)
 
 

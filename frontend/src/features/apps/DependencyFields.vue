@@ -48,10 +48,10 @@ onBeforeUnmount(() => { alive = false; sequence++; controller?.abort(); clearTim
 <template>
   <section v-if="script" class="dependency-fields" aria-label="Python 依赖">
     <p v-if="status === 'loading'" class="dependency-status" role="status">正在识别依赖…</p>
-    <p v-else-if="result?.ready" class="dependency-status" role="status">运行前自动准备独立环境<span v-if="result.requirements.trim()"> · {{ result.requirements.split('\n').filter(Boolean).length }} 项依赖</span></p>
+    <p v-else-if="result?.ready && !taskId" class="dependency-status" role="status">运行前自动准备独立环境<span v-if="result.requirements.trim()"> · {{ result.requirements.split('\n').filter(Boolean).length }} 项依赖</span></p>
     <p v-if="error" class="dependency-error" role="alert">{{ error }} <button type="button" class="text-button" :disabled="disabled" @click="invalidate(); analyze()">重试</button></p>
     <details v-if="result?.ready && result.requirements.trim()">
-      <summary>依赖详情</summary>
+      <summary>{{ taskId ? result.requirements.split('\n').filter(Boolean).length + ' 项依赖' : '依赖详情' }}</summary>
       <pre>{{ result.requirements }}</pre>
     </details>
   </section>

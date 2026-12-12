@@ -13,6 +13,7 @@ import requests
 
 from . import PROTOCOL_VERSION, __version__
 from .api import Api, ApiError
+from .ego_probe import EgoProbe
 from .windows import interactive_session
 from .worker import Worker, safe_artifact
 
@@ -48,6 +49,7 @@ class Client:
         self.worker = None
         self.updater = updater
         self.local_tasks = None
+        self.ego_probe = None
         self.shutdown = threading.Event()
         self.last_status = None
         self.on_status = on_status
@@ -183,14 +185,33 @@ class Client:
                 self.pending_dispatch_off = False
             self.publish(dispatch=self.dispatch, run_state="正在回传结果")
         interactive = self.session_check()
-        response = self.api.request("POST", "/api/agent/heartbeat", {
+        payload = {
             "protocol_version": PROTOCOL_VERSION, "agent_version": __version__,
             "dispatch_enabled": self.dispatch, "interactive_session": interactive,
             "active_run_id": active["id"] if active else None,
             "recovery_required": bool(active and active["recovery_required"]),
             'remote_upgrade_ready': bool(self.updater and self.updater.ready),
-        })
+        }
+        # Older controllers reject unknown fields. Wait for explicit negotiation.
+        if self.ego_probe and interactive and self.dispatch:
+            status = self.ego_probe.status()
+            if status:
+                payload["ego_status"] = status
+        try:
+            response = self.api.request("POST", "/api/agent/heartbeat", payload)
+        except ApiError as error:
+            if error.status == 422:
+                self.ego_probe = None
+            raise
         host = response["host"]
+        if (response.get("ego_probe_enabled") is True and interactive and self.dispatch
+                and host.get("approval_status") == "approved"):
+            if self.ego_probe is None:
+                self.ego_probe = EgoProbe()
+            if not (active or self.worker or response.get("run") or response.get("update")):
+                self.ego_probe.refresh()
+        else:
+            self.ego_probe = None
         if response.get('local_automation_reader') is True and host.get('approval_status') == 'approved':
             if self.local_tasks is None:
                 from .local_automations import Reporter

@@ -1,5 +1,11 @@
 # Agent 协议 v1（首个实施增量）
 
+### Agent 0.5.5 可选心跳字段
+
+主控返回 `ego_probe_enabled=true` 后，Agent 仅在空闲时检查本机 Ego。后续签名心跳可携带 `ego_status`，取值为 `ready`、`missing`、`stopped` 或 `unreachable`。无新鲜结果时省略，主控清除旧结果。旧主控未声明支持时不发送该字段。检测结果不参与领取、租约或终态判断。
+
+远程 Python 入口的 `SPIDERFLY_EXECUTION_ID` 取自已确认的本次远程运行编号，单脚本和 ZIP 行为一致。
+
 2026-10-30 接入核对增加 `GET /api/agent/registration`：使用原机器签名，仅返回自身编号、名称、批准状态及是否允许重新申请，不领取任务。已撤销/拒绝可签名核对自身状态，其他业务接口仍拒绝；已删除编号返回 404。
 
 `POST /api/agent/register` 可附加 `reenrollment_signature`。已有身份用新接入码重新申请时，使用原 Ed25519 私钥签署由 `enrollment_code`、`machine_id`、`name`、`public_key`、`agent_version`、`protocol_version` 六字段组成的对象，按键排序、UTF-8、无多余空格序列化，签名 Base64 编码。主控核对新接入码、原公钥及未结束运行后，将同一登记设为待批准，不自动放行。已永久删除的身份按新申请生成新编号。原已消费接入码的成功重试仍幂等返回原记录。[行为和验证](已有配置重新接入_2026-10-30.md)。

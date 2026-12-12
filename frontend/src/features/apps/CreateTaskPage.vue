@@ -1,4 +1,5 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
 import UiSelect from '../../components/UiSelect.vue'
 import { computed, onMounted } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
@@ -8,27 +9,36 @@ import DependencyFields from './DependencyFields.vue'
 const props = defineProps({ embedded: Boolean, disabled: Boolean, formId: { type: String, default: 'create-task-form' } })
 const emit = defineEmits(['submit'])
 const { appForm, isAdmin, openAi, selectScript, loadTargetHosts, targetHosts, targetHostsLoading,
-  uploadApp, uploadKey, uploading, uploadError, uploadUncertain, requirementsReading, handleSessionExpired } = useWorkspaceContext()
+  taskNameConflict, uploadApp, uploadKey, uploading, uploadError, uploadUncertain, requirementsReading, handleSessionExpired } = useWorkspaceContext()
 const project = computed(() => /\.zip$/i.test(appForm.script?.name || ''))
 onMounted(loadTargetHosts)
-function submit() { if (props.embedded) emit('submit'); else uploadApp() }
+function submit() {
+  if (taskNameConflict.value) return
+  if (props.embedded) emit('submit')
+  else uploadApp()
+}
 </script>
 
 <template>
   <section :class="embedded ? 'create-task-embedded' : 'view-stack'">
-    <section v-if="!embedded" class="panel create-ai-entry"><div><strong>用 AI 创建任务</strong></div><button class="button secondary" type="button" @click="openAi()">AI 创建</button></section>
+    <section v-if="!embedded" class="panel create-ai-entry"><div><strong>用 AI 创建任务</strong></div><button class="button secondary" type="button" @click="openAi()" :disabled="offline">AI 创建</button></section>
     <section v-if="isAdmin" :class="{ panel: !embedded }">
-      <form :id="formId" class="app-upload-form" @submit.prevent="submit">
+      <form :id="formId" class="app-upload-form" @submit.prevent="!offline && submit()">
         <fieldset class="create-task-fields" :disabled="disabled || uploading || uploadUncertain">
           <legend class="sr-only">单任务设置</legend>
           <div v-if="uploadError" class="creation-feedback error" role="alert">{{ uploadError }}</div>
-          <label class="field"><span>任务名称</span><input v-model="appForm.name" type="text" maxlength="100" required placeholder="例如：财务日报" /></label>
+          <label class="field task-name-field">
+            <span>任务名称<small :id="formId + '-name-hint'" role="status">{{ taskNameConflict }}</small></span>
+            <input v-model="appForm.name" type="text" aria-label="任务名称" :aria-invalid="Boolean(taskNameConflict)"
+              :aria-describedby="taskNameConflict ? formId + '-name-hint' : undefined"
+              @input="appForm.name_from_file = false" maxlength="100" required placeholder="例如：财务日报" />
+          </label>
           <TaskRunSettings :form="appForm" :hosts="targetHosts" :hosts-loading="targetHostsLoading" :project="project" :show-notifications="!project" :disabled="disabled || uploading || uploadUncertain" :identity="uploadKey" creating @unauthorized="handleSessionExpired">
             <template #program>
               <label class="upload-file-card required-file script-upload" :class="{ selected: appForm.script }">
                 <input :key="uploadKey" type="file" accept=".py,.zip,text/x-python,application/zip" @change="selectScript" />
                 <span class="upload-file-mark">{{ project ? "ZIP" : "PY" }}</span>
-                <span class="upload-file-copy"><strong>{{ appForm.script?.name || '上传脚本或项目' }}</strong><small>{{ appForm.script ? '已选择' : '单个 .py 文件或项目 .zip' }}</small></span>
+                <span class="upload-file-copy"><strong>{{ appForm.script?.name || '上传脚本或项目' }}</strong><small>{{ appForm.script ? (appForm.description.trim() ? '已选择' : '保存时自动识别任务说明和入库表') : '单个 .py 文件或项目 .zip' }}</small></span>
                 <span class="upload-file-action">{{ appForm.script ? '更换文件' : '选择文件' }}</span>
               </label>
               <label v-if="project" class="field">
@@ -37,10 +47,11 @@ function submit() { if (props.embedded) emit('submit'); else uploadApp() }
               </label>
               <DependencyFields v-if="appForm.script && (!project || appForm.project_entry)" :project-entry="appForm.project_entry" :manual-input="false" :key="uploadKey" :script="appForm.script" v-model:requirements="appForm.requirements_text" v-model="appForm.dependency_decisions" :target="appForm.target_host_id" :disabled="disabled || uploading || uploadUncertain" @state="appForm.dependency_status = $event.status" @unauthorized="handleSessionExpired" />
             </template>
-            <template #advanced><label class="field"><span>任务说明</span><input v-model="appForm.description" type="text" maxlength="500" placeholder="选填" /></label></template>
+            <template #advanced><label class="field"><span>任务说明 <small>留空时自动生成说明和入库表</small></span><textarea v-model="appForm.description" rows="4" maxlength="500"
+              placeholder="简述执行时间和用途"></textarea></label></template>
           </TaskRunSettings>
         </fieldset>
-        <div v-if="!embedded" class="upload-actions"><button class="button primary" type="submit" :disabled="uploading || uploadUncertain || requirementsReading || Boolean(appForm.dependency_status && !['ready','idle'].includes(appForm.dependency_status))">{{ uploading ? '正在创建…' : '创建任务' }}</button></div>
+        <div v-if="!embedded" class="upload-actions"><button class="button primary" type="submit" :disabled="offline || Boolean(taskNameConflict) || (uploading || uploadUncertain || requirementsReading || Boolean(appForm.dependency_status && !['ready','idle'].includes(appForm.dependency_status)))">{{ uploading ? '正在创建…' : '创建任务' }}</button></div>
       </form>
     </section>
   </section>
@@ -49,6 +60,10 @@ function submit() { if (props.embedded) emit('submit'); else uploadApp() }
 <style scoped>
 .create-task-embedded, .create-task-fields { display: grid; min-width: 0; }
 .create-task-fields { border: 0; padding: 0; margin: 0; width: 100%; gap: 16px; }
+.task-name-field > span { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.task-name-field small { color: #b73d2a; font-size: 12px; font-weight: 400; }
+.field.task-name-field input[type="text"][aria-invalid="true"] { border-color: var(--coral); }
+.task-name-field input[aria-invalid="true"]:focus { box-shadow: 0 0 0 3px var(--coral-soft); }
 .create-task-embedded .app-upload-form { padding: 0; min-width: 0; }
 .script-upload { min-height: 72px; padding: 14px 16px; gap: 14px; border-color: #bdd9c6; border-radius: 12px; background: #fbfdfb; }
 .script-upload:hover { background: var(--brand-soft); border-color: var(--brand); }

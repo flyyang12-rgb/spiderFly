@@ -175,6 +175,13 @@ class TransportTests(unittest.TestCase):
 
 
 class WorkerTests(TemporaryJournal):
+    def test_remote_run_id_replaces_inherited_execution_id(self):
+        worker = self.make_worker("import os\nassert os.environ['SPIDERFLY_EXECUTION_ID'] == '1'\n"
+                                  "assert 'SPIDERFLY_NOT_FOR_TASK' not in os.environ")
+        with patch.dict(os.environ, SPIDERFLY_EXECUTION_ID="999", SPIDERFLY_NOT_FOR_TASK="test"):
+            worker.run()
+        self.assertEqual(self.outcome()["status"], "succeeded")
+
     def make_worker(self, script: str, *, timeout=10, requirements=""):
         run = {**self.run_info, "timeout_seconds": timeout, "package_hash": package_hash(script, requirements)}
         self.journal.claim(run)
@@ -206,6 +213,8 @@ class WorkerTests(TemporaryJournal):
         with zipfile.ZipFile(stream, "w") as bundle:
             bundle.writestr("demo/jobs/start.py", "from helper import value\n"
                 "import os\nfrom pathlib import Path\n"
+                "assert os.environ['SPIDERFLY_EXECUTION_ID'] == '1'\n"
+                "assert Path(os.environ['SPIDERFLY_RESULT_FILE']).parent == Path(os.environ['SPIDERFLY_ARTIFACT_DIR'])\n"
                 "output = Path(os.environ['SPIDERFLY_ARTIFACT_DIR']) / 'result.txt'\n"
                 "output.write_text(value + Path('data.txt').read_text())\n")
             bundle.writestr("demo/jobs/helper.py", "from settings import value")
@@ -424,6 +433,28 @@ class LocalStateTests(unittest.TestCase):
 
 
 class ClientTests(TemporaryJournal):
+    def test_ego_check_is_negotiated_idle_only_and_reset_after_lock(self):
+        api = Mock(host_id=1)
+        reply = {"host": {"approval_status": "approved", "state": "idle"}}
+        api.request.return_value = reply
+        client = Client(api, self.journal, self.root, dispatch=True, session_check=lambda: True)
+        with patch("spiderfly_agent.client.EgoProbe") as probe:
+            client.heartbeat()
+            probe.assert_not_called()
+            reply["ego_probe_enabled"] = True
+            client.heartbeat()
+            self.assertNotIn("ego_status", api.request.call_args.args[2])
+            probe.return_value.refresh.assert_called_once()
+            probe.return_value.status.return_value = "ready"
+            self.journal.claim(self.run_info)
+            client.heartbeat()
+            self.assertEqual(api.request.call_args.args[2]["ego_status"], "ready")
+            probe.return_value.refresh.assert_called_once()
+            client.session_check = lambda: False
+            client.heartbeat()
+            self.assertNotIn("ego_status", api.request.call_args.args[2])
+            self.assertIsNone(client.ego_probe)
+
     def test_local_shutdown_request_exits_without_heartbeat_and_is_consumed(self):
         request = self.root / "shutdown.request"
         request.write_text("stop", encoding="utf-8")

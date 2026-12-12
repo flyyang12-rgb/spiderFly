@@ -116,7 +116,7 @@ def inspect(content, entry):
             if archive.testzip() is not None:
                 raise ValueError("项目 ZIP 有损坏的文件")
             return {"entry": "/".join(parts), "digest": hashlib.sha256(content).hexdigest(),
-                    "source": source, "requirements": requirements}
+                    "source": source, "requirements": requirements, "file_count": len(files)}
     except (BadZipFile, RuntimeError, NotImplementedError, UnicodeDecodeError) as exc:
         raise ValueError("项目 ZIP 损坏、加密或包含不支持的文件编码") from exc
     except SyntaxError as exc:

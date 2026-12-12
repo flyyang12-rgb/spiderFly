@@ -37,6 +37,7 @@ class HostApiTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.object(host_presence, "_recent", {}))
+        self.stack.enter_context(patch.object(host_presence, "_ego", {}))
         self.client_ip = "127.0.0.1"
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         for attribute, value in {
@@ -172,6 +173,34 @@ class HostApiTests(unittest.TestCase):
         }
         return self.success(self.agent(host_id, "POST", "/api/agent/heartbeat", payload))
 
+    def test_ego_status_is_signed_temporary_and_scoped_to_an_eligible_host(self):
+        host = self.register()
+        other = self.register()
+        def details():
+            return {row["id"]: row for row in self.success(self.request("GET", "/api/hosts?with_viewer=true"))["hosts"]}
+
+        self.assertFalse(self.heartbeat(other, agent_version="0.5.4")["ego_probe_enabled"])
+        self.assertFalse(details()[other]["supports_ego_probe"])
+        for state in ("missing", "stopped", "unreachable", "ready"):
+            response = self.heartbeat(host, agent_version="0.5.5", ego_status=state)
+            self.assertTrue(response["ego_probe_enabled"])
+            rows = details()
+            self.assertEqual(rows[host]["ego_status"], state)
+            self.assertIsNone(rows[other]["ego_status"])
+        with patch.object(host_presence, "monotonic", return_value=time.monotonic()+1000):
+            self.assertIsNone(details()[host]["ego_status"])
+        self.heartbeat(host, agent_version="0.5.5")
+        self.assertIsNone(details()[host]["ego_status"])
+        for flag in ("interactive_session", "dispatch_enabled"):
+            result = self.heartbeat(host, agent_version="0.5.5", ego_status="ready", **{flag: False})
+            self.assertFalse(result["ego_probe_enabled"])
+            self.assertIsNone(details()[host]["ego_status"])
+        bad = self.agent(host, "POST", "/api/agent/heartbeat", dict(
+            protocol_version=1, agent_version="0.5.5", interactive_session=True,
+            dispatch_enabled=True, ego_status="private unrecognised content"))
+        self.assertEqual(bad.status_code, 422)
+        self.assertNotIn("private", bad.text)
+
     def test_current_computer_follows_browser_address_not_admin_session(self):
         def viewer(**kwargs):
             response = self.request("GET", "/api/hosts?with_viewer=true", **kwargs)
@@ -219,6 +248,41 @@ class HostApiTests(unittest.TestCase):
 
     def host(self, host_id):
         return next(item for item in self.success(self.request("GET", "/api/hosts")) if item["id"] == host_id)
+
+    def task_status(self, user="admin"):
+        items = self.success(self.request("GET", "/api/tasks", user=user))
+        return next(item for item in items if item["id"] == self.task_id)["target_host_status"]
+
+    def test_task_center_status_reuses_host_state_without_exposing_host_records(self):
+        host_id = self.register()
+        database.execute("UPDATE tasks SET target_host_id=? WHERE id=?", (host_id, self.task_id))
+        status = self.task_status()
+        self.assertEqual(set(status), {"state", "last_seen_at", "agent_version", "task_name"})
+        self.assertEqual(status["state"], "idle")
+        self.assertEqual(status["agent_version"], "0.3.0")
+        self.assertTrue(status["last_seen_at"])
+        self.assertEqual(self.task_status("member"), {"state": "idle"})
+        self.heartbeat(host_id, dispatch_enabled=False)
+        self.assertEqual(self.task_status()["state"], "non_dispatch")
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+        database.execute("UPDATE agent_hosts SET last_seen_at=? WHERE id=?", (stale, host_id))
+        self.assertEqual(self.task_status()["state"], "offline")
+        database.execute("UPDATE agent_hosts SET last_seen_at=NULL WHERE id=?", (host_id,))
+        self.assertEqual(self.task_status()["state"], "unknown")
+
+    def test_task_center_uses_current_lease_name_and_never_changes_it(self):
+        host_id, run = self.leased()
+        another, _, _ = self.make_task()
+        database.execute("UPDATE tasks SET target_host_id=?", (host_id,))
+        with patch.object(host_dispatch, "_expire_leases", side_effect=AssertionError("read only")):
+            rows = self.success(self.request("GET", "/api/tasks"))
+            self.assertEqual({row["id"] for row in rows}, {self.task_id, another})
+            for row in rows:
+                self.assertEqual(row["target_host_status"]["state"], "running")
+                self.assertEqual(row["target_host_status"]["task_name"], run["task_name"])
+            self.assertEqual(self.task_status("member"), {"state": "running"})
+            database.execute("UPDATE remote_runs SET status='uncertain' WHERE id=?", (run["id"],))
+            self.assertEqual(self.task_status()["state"], "uncertain")
 
     def test_registration_code_is_consumed_and_same_identity_retry_is_idempotent(self):
         payload, _ = self.registration()
@@ -424,7 +488,7 @@ class HostApiTests(unittest.TestCase):
 
     def test_agent_download_refuses_incomplete_launcher_or_module_package(self):
         for missing in ("start.ps1", "manage.ps1", "setup.ps1", "install-python.ps1", "安装并接入Agent.bat",
-                        "spiderfly_agent/worker.py", "spiderfly_agent/desktop.py"):
+                        "spiderfly_agent/worker.py", "spiderfly_agent/desktop.py", "spiderfly_agent/ego_probe.py"):
             with self.subTest(missing=missing):
                 root, _ = self.make_agent_sources(missing=missing)
                 with patch.object(hosts_api, "AGENT_ROOT", root):

@@ -59,26 +59,12 @@ def is_cron_execution(execution_id: int) -> bool:
         return cron_owned(conn, execution_id)
 
 
-def workflow_owned(conn, execution_id: int) -> bool:
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_steps'").fetchone():
-        return False
-    return conn.execute(
-        'SELECT 1 FROM workflow_steps WHERE execution_id=? LIMIT 1', (execution_id,)
-    ).fetchone() is not None
-
-
 def coordinated_owned(conn, execution_id: int) -> bool:
     """Coordinated plans wait for durable process and resource cleanup receipts."""
     interval = (conn.execute("SELECT 1 FROM sqlite_master WHERE name='interval_executions'").fetchone()
                 and conn.execute('SELECT 1 FROM interval_executions WHERE execution_id=?', (execution_id,)).fetchone())
     from .project_packages import for_execution
-    return bool(interval) or cron_owned(conn, execution_id) or workflow_owned(conn, execution_id) or bool(for_execution(conn, execution_id))
-
-
-def is_workflow_execution(execution_id: int) -> bool:
-    from .database import transaction
-    with transaction() as conn:
-        return workflow_owned(conn, execution_id)
+    return bool(interval) or cron_owned(conn, execution_id) or bool(for_execution(conn, execution_id))
 
 
 def is_coordinated_execution(execution_id: int) -> bool:
@@ -240,7 +226,7 @@ class _Accounting(ctypes.Structure):
 
 def _kernel():
     if os.name != 'nt':
-        raise RuntimeError('新增 Cron 和工作流的原生执行收尾仅支持 Windows')
+        raise RuntimeError('原生执行收尾仅支持 Windows')
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
     kernel.CreateJobObjectW.restype = wintypes.HANDLE

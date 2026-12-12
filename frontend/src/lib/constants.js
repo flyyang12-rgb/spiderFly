@@ -8,7 +8,6 @@ export const adminNavItems = [{ id: 'management', label: '管理中心', mark: '
 
 export const runtimeTabs = [
   { id: 'active', label: '运行队列' },
-  { id: 'queue', label: '定时计划' },
   { id: 'executions', label: '运行记录' },
 ]
 

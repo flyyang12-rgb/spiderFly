@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 from .config import (
-    DATA_DIR,
     DEFAULT_TASK_TIMEOUT_SECONDS,
     MANAGED_BROWSER_PORT,
     RPA_APPS_DIR,
@@ -116,49 +115,10 @@ def validate_script(script_path: str, python_path: str) -> tuple[Path, str]:
     return script, str(interpreter)
 
 
-def _workflow_execution_snapshot(execution_id: int) -> dict[str, Any]:
-    from .services import workflows
-    with transaction() as conn:
-        snapshot = workflows.execution_snapshot(conn, execution_id)
-    if not snapshot or snapshot.get('runtime') != 'native':
-        raise ValueError('流程步骤缺少普通 Python 冻结执行参数')
-    return snapshot
-
-
 def _project_snapshot(execution_id: int) -> dict | None:
     from .project_packages import for_execution
     with transaction() as conn:
         return for_execution(conn, execution_id)
-
-
-def _check_workflow_allowed(execution_id: int, control: ExecutionControl) -> None:
-    """The persisted stop flag also covers the claim-to-runner and gated-launch gaps."""
-    _check_stop(control)
-    from .services import workflows
-    try:
-        with transaction() as conn:
-            workflows.assert_execution_allowed(conn, execution_id)
-    except InterruptedError as exc:
-        control.reason = str(exc) or '流程已停止'
-        control.stop_event.set()
-        raise ForceStopRequested(control.reason) from exc
-    _check_stop(control)
-
-
-def validate_workflow_script(script_path: str, python_path: str) -> tuple[Path, str]:
-    """Frozen workflow files have a separate managed root; content hashes are verified by the service."""
-    script = Path(script_path).expanduser().resolve()
-    interpreter = Path(python_path).expanduser().resolve()
-    try:
-        script.relative_to((DATA_DIR / 'workflow_snapshots').resolve())
-        interpreter.relative_to(RPA_ENVS_DIR.resolve())
-    except ValueError as exc:
-        raise ValueError('流程脚本或 Python 环境不在 SpiderFly 管理目录内') from exc
-    if script.suffix.lower() != '.py' or not script.is_file():
-        raise ValueError('流程冻结脚本不存在或无效')
-    if not interpreter.is_file():
-        raise FileNotFoundError('流程冻结 Python 环境不存在')
-    return script, str(interpreter)
 
 
 async def _consume_stream(
@@ -295,9 +255,8 @@ def _runtime_environment(
     execution_id: int | None = None,
     work_dir: Path | None = None,
     template_file: Path | None = None,
-    browser_port: int | None = None,
 ) -> dict[str, str]:
-    port = MANAGED_BROWSER_PORT if browser_port is None else browser_port
+    port = MANAGED_BROWSER_PORT
     if type(port) is not int or not 1024 <= port <= 65535:
         raise ValueError('浏览器端口参数无效')
     environment = {
@@ -509,11 +468,10 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
     )
     if not task:
         return
-    workflow_execution = await asyncio.to_thread(native_process.is_workflow_execution, execution_id)
     project = await asyncio.to_thread(_project_snapshot, execution_id)
     if project:
         task.update(notify_on_success=False, notify_on_failure=False, failure_screenshot=False)
-    if not workflow_execution and not project and task.get('maintenance_snapshot'):
+    if not project and task.get('maintenance_snapshot'):
         import json
         snapshot = json.loads(task['maintenance_snapshot'])
         if snapshot['policy']['runtime'] in {'readonly-v1', 'collection-v1', 'drissionpage-v1'}:
@@ -544,18 +502,9 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
     finalized_outcome: ResolvedOutcome | None = None
     try:
         _check_stop(control)
-        if workflow_execution:
-            # Read the accepted round's files and parameters, never current task/app content.
-            task = await asyncio.to_thread(_workflow_execution_snapshot, execution_id)
-            timeout = task.get('timeout_seconds')
-            if type(timeout) is not int or not 60 <= timeout <= 86400:
-                raise ValueError('流程冻结超时参数无效')
-            if type(task.get('browser_port')) is not int or not 1024 <= task['browser_port'] <= 65535:
-                raise ValueError('流程冻结浏览器端口参数无效')
-            await asyncio.to_thread(_check_workflow_allowed, execution_id, control)
         workspace = await asyncio.to_thread(create_execution_workspace, execution_id)
         _check_stop(control)
-        script, interpreter = (validate_workflow_script if workflow_execution else validate_script)(
+        script, interpreter = validate_script(
             task["script_path_snapshot"], task["python_path_snapshot"]
         )
         working_directory = script.parent
@@ -588,11 +537,10 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
         _check_stop(control)
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         runtime_environment = _runtime_environment(
-                workspace,
-                execution_id,
-                public_work_dir,
-                staged_template,
-                browser_port=task['browser_port'] if workflow_execution else None,
+            workspace,
+            execution_id,
+            public_work_dir,
+            staged_template,
         )
         if project:
             # A nested entry can import both its siblings and modules at the project root.
@@ -603,8 +551,7 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
             process = await native_process.launch_owned(
                 execution_id, owned_job, interpreter, script,
                 cwd=str(working_directory), env=runtime_environment,
-                before_gate=(lambda: _check_workflow_allowed(execution_id, control))
-                if workflow_execution else (lambda: _check_stop(control)),
+                before_gate=lambda: _check_stop(control),
             )
         else:
             process = await asyncio.create_subprocess_exec(
@@ -613,7 +560,7 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
             )
         stdout_task = asyncio.create_task(_consume_stream(process.stdout, execution_id, "stdout"))
         stderr_task = asyncio.create_task(_consume_stream(process.stderr, execution_id, "stderr"))
-        timeout = task['timeout_seconds'] if workflow_execution else DEFAULT_TASK_TIMEOUT_SECONDS
+        timeout = DEFAULT_TASK_TIMEOUT_SECONDS
         try:
             if settlement_id is not None:
                 await _wait_for_process(process, control, timeout, parent_exit_only=True)

@@ -1,4 +1,5 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
 import { useWorkspaceContext } from '../../workspace/context'
 
 const { changePassword, changePasswordOpen, passwordForm, saving } = useWorkspaceContext()
@@ -40,7 +41,7 @@ const { changePassword, changePasswordOpen, passwordForm, saving } = useWorkspac
       </div>
       <footer>
         <button class="button ghost" type="button" @click="changePasswordOpen = false">取消</button>
-        <button class="button primary" type="button" :disabled="saving" @click="changePassword">
+        <button class="button primary" type="button" :disabled="offline || saving" @click="changePassword">
           {{ saving ? '正在保存…' : '保存' }}
         </button>
       </footer>

@@ -1,4 +1,5 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
 import { useWorkspaceContext } from '../../workspace/context'
 
 const { login, loginBusy, loginForm } = useWorkspaceContext()
@@ -14,7 +15,7 @@ const { login, loginBusy, loginForm } = useWorkspaceContext()
       <div class="login-copy">
         <h1>登录</h1>
       </div>
-      <form class="login-form" @submit.prevent="login">
+      <form class="login-form" @submit.prevent="!offline && login()">
         <label class="field">
           <span>账号</span>
           <input
@@ -32,7 +33,7 @@ const { login, loginBusy, loginForm } = useWorkspaceContext()
             autocomplete="current-password"
           />
         </label>
-        <button class="button primary login-button" type="submit" :disabled="loginBusy">
+        <button class="button primary login-button" type="submit" :disabled="offline || loginBusy">
           {{ loginBusy ? '正在登录…' : '登录' }}
         </button>
       </form>

@@ -1,4 +1,6 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
+import UiSelect from '../../components/UiSelect.vue'
 import { useWorkspaceContext } from '../../workspace/context'
 
 const {
@@ -36,29 +38,15 @@ const {
         /></label>
         <label class="filter-field"
           ><span>启用状态</span
-          ><select v-model="filters.enabled">
-            <option value="all">全部状态</option>
-            <option value="enabled">已启用</option>
-            <option value="disabled">已停用</option>
-          </select></label
+          ><UiSelect v-model="filters.enabled" label="启用状态" :options="[{value:'all',label:'全部状态'},{value:'enabled',label:'已启用'},{value:'disabled',label:'已停用'}]" /></label
         >
         <label class="filter-field"
           ><span>触发方式</span
-          ><select v-model="filters.trigger_type">
-            <option value="all">全部</option>
-            <option v-for="option in triggerOptions" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select></label
+          ><UiSelect v-model="filters.trigger_type" label="触发方式" :options="[{value:'all',label:'全部'}, ...triggerOptions]" /></label
         >
         <label class="filter-field"
           ><span>归属人</span
-          ><select v-model="filters.owner">
-            <option value="all">全部</option>
-            <option v-for="owner in ownerOptions" :key="owner.value" :value="owner.value">
-              {{ owner.label }}
-            </option>
-          </select></label
+          ><UiSelect v-model="filters.owner" label="归属人" :options="[{value:'all',label:'全部'}, ...ownerOptions]" /></label
         >
         <div class="filter-actions">
           <button
@@ -67,7 +55,7 @@ const {
             title="刷新任务"
             aria-label="刷新任务"
             @click="loadAll({ quiet: true, includeAdmin: false })"
-          >
+           :disabled="offline">
             ↻
           </button>
           <button
@@ -126,7 +114,7 @@ const {
                   :class="{ enabled: task.enabled }"
                   type="button"
                   @click="toggleTask(task)"
-                >
+                 :disabled="offline">
                   <i></i>{{ task.enabled ? '已启用' : '已停用' }}
                 </button>
               </td>
@@ -156,7 +144,7 @@ const {
               </td>
               <td class="align-right">
                 <div class="row-actions">
-                  <button v-if="isAdmin" class="button ghost compact" type="button" @click="openAi(task)">
+                  <button v-if="isAdmin" class="button ghost compact" type="button" @click="openAi(task)" :disabled="offline">
                     AI 助手
                   </button>
                   <button
@@ -171,7 +159,7 @@ const {
                     v-else
                     class="button primary compact"
                     type="button"
-                    :disabled="!task.enabled || (task.target_host_id ? !isAdmin : task.environment_status !== 'ready')"
+                    :disabled="offline || (!task.enabled || (task.target_host_id ? !isAdmin : task.environment_status !== 'ready'))"
                     :title="task.target_host_id && !isAdmin ? '远程电脑上的任务需由管理员运行' : '将在 ' + (task.target_host_name || '主控部署机') + ' 运行'"
                     @click="runTask(task)"
                   >
@@ -180,7 +168,7 @@ const {
                   <button
                     class="icon-button"
                     type="button"
-                    :disabled="taskIsActive(task)"
+                    :disabled="offline || taskIsActive(task)"
                     aria-label="编辑任务"
                     :title="taskIsActive(task) ? '任务完成后才能编辑' : '编辑任务'"
                     @click="openEdit(task)"
@@ -192,7 +180,7 @@ const {
                     class="button secondary compact"
                     type="button"
                     @click="rebuildTaskEnvironment(task)"
-                  >
+                   :disabled="offline">
                     修复环境
                   </button>
                   <button
@@ -202,7 +190,7 @@ const {
                     aria-label="删除任务"
                     title="同时删除程序、独立环境和运行记录"
                     @click="deletingTask = task"
-                  >
+                   :disabled="offline">
                     删除
                   </button>
                 </div>

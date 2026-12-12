@@ -222,8 +222,6 @@ def reconcile_reruns():
 def current_job(job_id):
     job = fetch_one('SELECT * FROM maintenance_jobs WHERE id=?', (job_id,))
     if not job or job['stop_requested'] or job['status'] not in ACTIVE: raise InterruptedError('维护已停止')
-    from .native_process import is_workflow_execution
-    if is_workflow_execution(job['execution_id']): raise InterruptedError('流程步骤不进入自动启用与重跑维护')
     old = read_snapshot(job['snapshot'])
     policy = fetch_one('SELECT * FROM maintenance_policies WHERE task_id=?', (job['task_id'],))
     if not policy or policy['version'] != old['policy']['version'] or policy['mode'] == 'off': raise InterruptedError('维护设置已改变，候选没有启用')
@@ -244,13 +242,9 @@ def _failure_decision(conn, execution_id, code, reason):
 
 def record_failure(execution_id):
     with transaction() as conn:
-        from .native_process import workflow_owned
         from .project_packages import for_execution
         if for_execution(conn, execution_id):
             return _failure_decision(conn, execution_id, 'project_package', '项目执行保留日志，由管理员决定是否重新运行')
-        if workflow_owned(conn, execution_id):
-            return {'decision': 'none', 'reason_code': 'workflow_step',
-                    'reason': '流程步骤失败不进入独立任务自动维护', 'maintenance_job_id': None}
         if not available(conn):
             return _failure_decision(conn, execution_id, 'maintenance_unavailable', '维护数据尚未就绪，未进入自动维护')
         _settle_reruns(conn)
@@ -415,12 +409,6 @@ def remove_task_files(job_ids, execution_ids):
         elif path.exists(): path.unlink()
 
 def activate(conn, job, old, candidate, rerun_timeout=120):
-    from .native_process import workflow_owned
-    if workflow_owned(conn, job['execution_id']):
-        raise InterruptedError('流程步骤失败不自动启用修复或重跑')
-    for row in conn.execute("SELECT id FROM executions WHERE task_id=? AND status='pending'", (job['task_id'],)):
-        if workflow_owned(conn, row['id']):
-            raise BlockingIOError('等待已排队流程步骤结束后再启用修复和重跑')
     from .services import cron_runs
     accepted = cron_runs.active_round(conn, job['task_id'])
     if accepted and accepted['state'] == 'pending':
@@ -453,8 +441,6 @@ def activate(conn, job, old, candidate, rerun_timeout=120):
     queued = conn.execute("SELECT id,maintenance_snapshot FROM executions WHERE task_id=? AND status='pending' ORDER BY id", (task['id'],)).fetchall()
     compatible = []
     for row in queued:
-        if workflow_owned(conn, row['id']):
-            continue
         from .services import cron_runs
         if cron_runs.has_schema(conn) and conn.execute(
             'SELECT 1 FROM cron_rounds WHERE execution_id=? OR rerun_execution_id=?', (row['id'], row['id'])
@@ -479,13 +465,6 @@ def activate(conn, job, old, candidate, rerun_timeout=120):
 
 
 def _enqueue_repaired_run(conn, job, task, candidate, policy, compatible, timeout):
-    from .native_process import workflow_owned
-    if workflow_owned(conn, job['execution_id']):
-        raise InterruptedError('流程步骤失败不自动创建修复重跑')
-    for row in conn.execute("SELECT id FROM executions WHERE task_id=? AND status IN ('pending','running')", (task['id'],)):
-        if workflow_owned(conn, row['id']):
-            raise BlockingIOError('等待当前流程步骤结束后再安排修复重跑')
-    compatible = [execution_id for execution_id in compatible if not workflow_owned(conn, execution_id)]
     from .services import cron_runs
     cron_round = conn.execute('SELECT * FROM cron_rounds WHERE execution_id=?', (job['execution_id'],)).fetchone() if cron_runs.has_schema(conn) else None
     if cron_round:
@@ -525,13 +504,6 @@ async def run_next_trial():
         if conn.execute("SELECT 1 FROM executions WHERE status='running'").fetchone(): return False
         row = conn.execute("SELECT * FROM maintenance_jobs WHERE status='ready' ORDER BY id LIMIT 1").fetchone()
         if not row: return False
-        # A ready repair must yield to an already accepted workflow step, rather
-        # than repeatedly validating and blocking that step from reaching the worker.
-        from .native_process import workflow_owned
-        if any(workflow_owned(conn, queued['id']) for queued in conn.execute(
-            "SELECT id FROM executions WHERE task_id=? AND status='pending'", (row['task_id'],)
-        )):
-            return False
         job = dict(row)
         conn.execute("UPDATE maintenance_jobs SET status='testing' WHERE id=?", (job['id'],))
     started = time.monotonic()

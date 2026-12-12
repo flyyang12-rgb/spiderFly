@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from . import maintenance as m, maintenance_runtime as runtime, ai_settings, ai_tools
 from .database import transaction, fetch_one, fetch_all, execute, utc_now
 from .security import admin_user, write_audit
+from .services import task_descriptions as descriptions
 
 router = APIRouter(prefix='/api/task-versions', tags=['任务需求与版本'])
 FIELDS = {'input','urls','scope','quantity','fields','filters','sort','concurrency','output','acceptance','summary','request'}
@@ -20,6 +21,9 @@ CANDIDATE_ORIGINS = {'manual_candidate', 'ai_candidate'}
 def init_tables(conn):
     new_delivery=not conn.execute("SELECT 1 FROM sqlite_master WHERE name='maintenance_delivery'").fetchone()
     conn.executescript('''
+    CREATE TABLE IF NOT EXISTS task_description_snapshots (
+      version_id INTEGER PRIMARY KEY REFERENCES task_code_versions(id) ON DELETE CASCADE,
+      data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS task_version_details (
       version_id INTEGER PRIMARY KEY, spec TEXT NOT NULL, contract TEXT NOT NULL,
       runtime TEXT NOT NULL, env_path TEXT NOT NULL DEFAULT '', base_version_id INTEGER,
@@ -118,6 +122,11 @@ def submit(task_id, source, requirements, patch, evidence, actor, *, base_id=Non
     from .environments import _safe_requirements
     requirements=_safe_requirements(requirements)
     if ai_settings.redact(source)!=source: raise ValueError('源码包含疑似密钥，请移除')
+    summary = None
+    if origin == 'manual_candidate':
+        saved = fetch_one('SELECT name FROM tasks WHERE id=? AND archived=0', (task_id,))
+        if saved:
+            summary = descriptions.analyze(source.encode(), filename, False, saved['name'])
     with transaction() as conn:
         from .project_packages import require_script_task
         require_script_task(conn, task_id)
@@ -161,6 +170,8 @@ def submit(task_id, source, requirements, patch, evidence, actor, *, base_id=Non
             version_spec.append({key:analysis[key] for key in ('source_hash','user_requirements_hash','decisions','mapping_version','target')})
         seed=dict(task,requirements_text=requirements,_version_spec=json.dumps(version_spec,sort_keys=True,ensure_ascii=False))
         candidate=m.version(conn,seed,source,approved=False,kind=origin)
+        if summary and candidate['id'] != current['id'] and not descriptions.get(conn, candidate['id']):
+            descriptions.put(conn, candidate['id'], summary)
         if analysis is not None: deps.freeze(conn,candidate['id'],analysis)
         from .collection import uses_collection
         from .dp_runtime import uses_dp
@@ -187,7 +198,6 @@ def submit(task_id, source, requirements, patch, evidence, actor, *, base_id=Non
 
 
 def publish(conn,task_id,version_id, *, expected_policy=None):
-    from .native_process import workflow_owned
     from .project_packages import require_script_task
     from .services import cron_runs
     require_script_task(conn, task_id)
@@ -210,6 +220,7 @@ def publish(conn,task_id,version_id, *, expected_policy=None):
     conn.execute('UPDATE rpa_apps SET script_path=?,requirements_text=?,env_path=CASE WHEN ?=\'native\' THEN ? ELSE env_path END,updated_at=? WHERE id=?',
         (item['path'],item['requirements'],detail['runtime'],env,utc_now(),task['app_id']))
     conn.execute('UPDATE tasks SET script_path=?,version=version+1,updated_at=? WHERE id=?',(item['path'],utc_now(),task_id))
+    descriptions.switch(conn, task, policy['active_version_id'], version_id, None)
     conn.execute('UPDATE maintenance_policies SET active_version_id=?,runtime=?,contract=?,version=version+1,updated_at=? WHERE task_id=?',(version_id,detail['runtime'],detail['contract'],utc_now(),task_id))
     if detail['runtime'] == 'native' and detail['origin'] in CANDIDATE_ORIGINS:
         old = conn.execute('SELECT requirements,source FROM task_code_versions WHERE id=?', (policy['active_version_id'],)).fetchone()
@@ -221,8 +232,6 @@ def publish(conn,task_id,version_id, *, expected_policy=None):
             conn.execute('UPDATE tasks SET first_environment_ready=0,next_run_at=CASE WHEN target_host_id IS NULL THEN NULL ELSE next_run_at END WHERE id=?', (task_id,))
     updated=dict(conn.execute('SELECT * FROM maintenance_policies WHERE task_id=?',(task_id,)).fetchone())
     for row in conn.execute("SELECT id,maintenance_snapshot FROM executions WHERE task_id=? AND status='pending'",(task_id,)).fetchall():
-        if workflow_owned(conn, row['id']):
-            continue
         if cron_runs.has_schema(conn) and conn.execute(
             'SELECT 1 FROM cron_rounds WHERE execution_id=? OR rerun_execution_id=?', (row['id'], row['id'])
         ).fetchone():

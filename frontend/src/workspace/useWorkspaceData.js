@@ -1,3 +1,5 @@
+import { useVisibleTimer } from '../lib/useVisibleTimer.js'
+import { controllerFetch, workspaceUpdated, lastUpdate, offline } from '../lib/connection.js'
 import { computed, reactive, ref, watch } from 'vue'
 import { baseNavItems, adminNavItems, runtimeTabs, managementTabs } from '../lib/constants'
 import { request } from '../lib/api'
@@ -6,9 +8,7 @@ export function createWorkspaceDataState() {
   const view = ref('overview')
   const runtimeTab = ref('active')
   const managementTab = ref('services')
-  const taskCenterKind = ref('all')
   const createObjectOpen = ref(false)
-  const runHistoryKind = ref('task')
   const tasksLoaded = ref(false)
   const tasksLoadError = ref('')
   const remoteRunTarget = ref(null)
@@ -19,7 +19,7 @@ export function createWorkspaceDataState() {
   const toast = reactive({ visible: false, type: 'success', title: '', message: '', sticky: false,
     actionLabel: '', action: null, onDismiss: null, remaining: 0 })
   return { view, runtimeTab, managementTab, remoteRunTarget, loading, overview, settings, saving, toast,
-    taskCenterKind, createObjectOpen, runHistoryKind, tasksLoaded, tasksLoadError }
+    createObjectOpen, tasksLoaded, tasksLoadError }
 }
 
 export function useWorkspaceData({
@@ -27,7 +27,6 @@ export function useWorkspaceData({
   aiOpen,
   aiSourceThread,
   auditLogs,
-  buildingTasks,
   changePasswordOpen,
   completedExecutions,
   deletingTask,
@@ -36,6 +35,8 @@ export function useWorkspaceData({
   editingUser,
   executionFilters,
   executionHistory,
+  executionHistoryError,
+  executionHistoryLoading,
   executionHistoryPage,
   executionHistoryTotal,
   executions,
@@ -55,31 +56,27 @@ export function useWorkspaceData({
   userEditForm,
   users,
   view,
-  workflowPendingStarts,
-  taskCenterKind,
   createObjectOpen,
-  runHistoryKind,
   tasksLoaded,
   tasksLoadError,
   resetCreateSession,
   resetExecutionSession,
   resetTaskSession,
-  refreshExecutionDetail,
 }) {
   let toastTimer = 0
   const toastQueue = []
 
-  let pollTimer = 0
   let sessionGeneration = 0
   let loadGeneration = 0
   let disposed = false
-  const controllers = new Set()
 
   function invalidateRequests() {
     sessionGeneration += 1
     loadGeneration += 1
-    for (const controller of controllers) controller.abort()
-    controllers.clear()
+    stopPolling()
+    currentLoad?.controller.abort()
+    currentLoad = null
+    historySnapshot = undefined
     loading.value = false
   }
 
@@ -129,6 +126,7 @@ export function useWorkspaceData({
 
   function clearSharedData() {
     invalidateRequests()
+    lastUpdate.value = null
     window.clearTimeout(toastTimer)
     toastQueue.length = 0
     Object.assign(toast, { visible: false, action: null, onDismiss: null, remaining: 0 })
@@ -136,12 +134,9 @@ export function useWorkspaceData({
     resetExecutionSession?.()
     resetTaskSession?.()
     createObjectOpen.value = false
-    taskCenterKind.value = 'all'
-    runHistoryKind.value = 'task'
     tasksLoaded.value = false
     tasksLoadError.value = ''
     saving.value = false
-    workflowPendingStarts?.clear()
     aiOpen.value = false
     aiSourceThread.value = null
     taskModalOpen.value = false
@@ -158,6 +153,7 @@ export function useWorkspaceData({
     executionHistoryPage.value = 1
     Object.assign(executionFilters, {
       task_name: '',
+      host: 'all',
       status: 'all',
       requester: '',
       date_from: '',
@@ -173,81 +169,123 @@ export function useWorkspaceData({
   function handleSessionExpired() {
     me.value = null
     clearSharedData()
-    window.clearTimeout(pollTimer)
     showToast('error', '登录已过期', '请重新登录后继续使用')
   }
 
-  async function loadAll({ quiet = false, includeAdmin = true } = {}) {
-    if (!me.value) {
-      loading.value = false
-      return
-    }
+  // The navigation badge is shared. Everything else belongs to the visible page.
+  const scope = computed(() => {
+    if (view.value === 'management') return managementTab.value
+    if (view.value !== 'runtime') return view.value
+    return runtimeTab.value
+  })
+  let currentLoad
+  let historySnapshot
+  const poll = useVisibleTimer(resumed => {
+    if (!offline.value) loadAll({ quiet: true, periodic: !resumed })
+  })
+
+  async function readWorker(signal) {
+    const response = await controllerFetch('/health', { cache: 'no-store', signal })
+    if (!response.ok) throw new Error('主控状态暂时不可用')
+    return (await response.json()).queue_worker
+  }
+
+  function refreshAfterReconnect() {
+    if (!document.hidden) return loadAll({ quiet: true })
+    poll.schedule(0)
+    return false
+  }
+
+  async function loadAll({ quiet = false, includeAdmin = true, periodic = false } = {}) {
+    if (!me.value || disposed) return
+    stopPolling()
+    currentLoad?.controller.abort()
     if (!quiet) loading.value = true
     const owner = me.value
     const session = sessionGeneration
     const generation = ++loadGeneration
     const controller = new AbortController()
-    controllers.add(controller)
-    const current = () => currentRequest(owner, session, generation)
+    const page = scope.value
+    currentLoad = { controller, page }
+    const current = () => currentRequest(owner, session, generation) && scope.value === page
+    const read = path => request(path, { signal: controller.signal })
     try {
-      const paths = ['/overview', '/settings', '/tasks', '/executions?limit=100']
-      const baseResults = await Promise.allSettled(paths.map(path => request(path, { signal: controller.signal })))
+      const reads = { executions: read(page === 'executions'
+        ? '/executions?limit=100&history_snapshot=true' : '/executions?limit=100') }
+      if (page === 'overview') reads.overview = read('/overview')
+      if (['overview', 'tasks'].includes(page)) reads.tasks = read('/tasks')
+      if (page === 'tasks') reads.worker = readWorker(controller.signal)
+      if (!periodic && includeAdmin && isAdmin.value) {
+        if (page === 'services') reads.users = read('/users')
+        if (page === 'audit') reads.settings = read('/settings')
+      }
+      const results = await Promise.allSettled(Object.values(reads))
       if (!current()) return
-      if (baseResults.some(result => result.status === 'rejected' && result.reason?.status === 401)) {
+      const failed = results.filter(result => result.status === 'rejected')
+      if (failed.some(result => result.reason?.status === 401)) {
         handleSessionExpired()
         return
       }
-      const targets = [overview, settings, tasks, executions]
-      baseResults.forEach((result, index) => {
-        if (result.status === 'fulfilled') {
-          if ((index === 2 || index === 3) && !Array.isArray(result.value)) {
-            if (index === 2) { tasksLoaded.value = false; tasksLoadError.value = '单任务响应不完整，请重试读取' }
-            return
-          }
-          targets[index].value = result.value
-          if (index === 2) { tasksLoaded.value = true; tasksLoadError.value = '' }
-        } else if (index === 2) {
-          tasksLoaded.value = false
-          tasksLoadError.value = result.reason?.message || '单任务暂时没有载入，请重试'
-        }
-      })
-      const failed = baseResults.filter(result => result.status === 'rejected')
+      const data = Object.fromEntries(Object.keys(reads).map((key, i) => [key, results[i]]))
+      if (data.tasks) {
+        tasksLoaded.value = Array.isArray(data.tasks.value)
+        tasksLoadError.value = tasksLoaded.value ? '' : data.tasks.reason?.message || '单任务响应不完整，请重试读取'
+        if (tasksLoaded.value) tasks.value = data.tasks.value
+      }
+      const payload = data.executions.value
+      const recent = Array.isArray(payload) ? payload : payload?.items
+      const hasExecutions = Array.isArray(recent)
+      if (hasExecutions) executions.value = recent
+      if (data.worker) settings.value.queue_worker = hasExecutions ? data.worker.value : undefined
+      if (data.overview?.value) overview.value = data.overview.value
+      if (data.settings?.value) settings.value = data.settings.value
+      if (Array.isArray(data.users?.value)) users.value = data.users.value
+      const updated = !failed.length && hasExecutions && (!data.tasks || tasksLoaded.value)
+      if (updated) workspaceUpdated()
       if (failed.length && !quiet) showToast('error', '部分数据暂时没有载入', failed.map(result => result.reason?.message || '连接失败').join('；'))
-      if (view.value === 'runtime' && runtimeTab.value === 'executions' && runHistoryKind.value === 'task') {
-        await loadExecutionHistory({ quiet: true })
+
+      if (page === 'executions') {
+        // The opt-in snapshot also changes when only an Agent reports progress.
+        const snapshot = hasExecutions ? JSON.stringify(payload) : undefined
+        const outsideWindow = hasExecutions && executionHistory.value.some(row =>
+          (['pending', 'running', 'preparing', 'stopping', 'uncertain'].includes(row.status)
+            || (['pending', 'sending'].includes(row.notification_status)
+              && (row.kind !== 'remote' || ['failed', 'timeout'].includes(row.status)))) &&
+          (row.kind === 'remote' || !recent.some(item => item.id === row.id)))
+        if (!periodic || !hasExecutions || snapshot !== historySnapshot || outsideWindow || executionHistoryError.value) {
+          await loadExecutionHistory({ quiet: periodic || historySnapshot !== undefined || executionHistory.value.length > 0 })
+          if (current() && !executionHistoryLoading.value && !executionHistoryError.value) historySnapshot = snapshot
+        }
       }
-      if (!current()) return
-      if (detail.value) await refreshExecutionDetail?.({ quiet: true })
-      if (!current()) return
-      if (includeAdmin && isAdmin.value) {
-        const adminResults = await Promise.allSettled([request('/users', { signal: controller.signal }), request('/audit-logs?limit=100', { signal: controller.signal })])
-        if (!current()) return
-        if (adminResults.some(result => result.status === 'rejected' && result.reason?.status === 401)) { handleSessionExpired(); return }
-        if (adminResults[0].status === 'fulfilled') users.value = adminResults[0].value
-        if (adminResults[1].status === 'fulfilled') auditLogs.value = adminResults[1].value
-      }
+      return updated
     } catch (error) {
       if (!current() || error.name === 'AbortError') return
       if (error.status === 401) handleSessionExpired()
       else if (!quiet) showToast('error', '数据暂时没有载入', error.message)
     } finally {
-      controllers.delete(controller)
+      if (currentLoad?.controller === controller) currentLoad = null
       if (current()) { loading.value = false; schedulePoll() }
     }
   }
 
   function schedulePoll() {
-    window.clearTimeout(pollTimer)
-    if (!me.value || disposed) return
-    const delay = activeExecutions.value.length || buildingTasks.value.length ? 1200 : 5000
-    pollTimer = window.setTimeout(async () => {
-      await loadAll({ quiet: true, includeAdmin: false })
-    }, delay)
+    if (!me.value || disposed || offline.value) return
+    const page = scope.value
+    if (page === 'active' && activeExecutions.value.length) poll.schedule(1200)
+    else if (['tasks', 'active', 'executions'].includes(page)) poll.schedule(5000)
+    else poll.schedule(15000)
   }
+
+  watch(scope, page => {
+    historySnapshot = undefined
+    if (!me.value || disposed || currentLoad?.page === page) return
+    // Login and starting a run can already have initiated the new page's read.
+    if (document.hidden) poll.schedule(0)
+    else if (!offline.value) loadAll({ quiet: true })
+  })
 
   function navigateTo(target, tab = null) {
     if (target === 'management' && ['ai', 'settings', 'users'].includes(tab)) tab = 'services'
-    if (target === 'workflows') { taskCenterKind.value = 'workflow'; target = 'tasks' }
     if (target === 'management' && tab === 'apps') { openCreate({ preserveDraft: true }); return }
     if (target === 'management' && !isAdmin.value) {
       view.value = 'overview'
@@ -268,7 +306,7 @@ export function useWorkspaceData({
 
   function handleKeydown(event) {
     if (event.key !== 'Escape') return
-    if (event.defaultPrevented || event.target?.closest?.('.workflow-dialog')) return
+    if (event.defaultPrevented || event.target?.closest?.('.ui-dialog')) return
     if (saving.value) return
     taskModalOpen.value = false
     detail.value = null
@@ -278,7 +316,7 @@ export function useWorkspaceData({
   }
 
   function stopPolling() {
-    window.clearTimeout(pollTimer)
+    poll.stop()
   }
 
   function dispose() {
@@ -300,6 +338,7 @@ export function useWorkspaceData({
     clearSharedData,
     handleSessionExpired,
     loadAll,
+    refreshAfterReconnect,
     schedulePoll,
     navigateTo,
     openCreate,

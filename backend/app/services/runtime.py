@@ -51,10 +51,9 @@ async def startup() -> None:
         reconcile_schedules()
         maintenance.init_tables()
         from ..native_process import recover_settlements
-        from . import cron_runs, workflows
+        from . import cron_runs
         await asyncio.to_thread(recover_settlements, clean_workspace=True)
         await asyncio.to_thread(cron_runs.reconcile, recover=True)
-        await asyncio.to_thread(workflows.reconcile, recover=True)
         ai_agent.start()
         _scheduler_task = asyncio.create_task(scheduler_loop(_dispatch_scheduled_task))
         _queue_worker_task = asyncio.create_task(_queue_worker_loop())

@@ -79,13 +79,17 @@ TASK_SELECT = """
 """
 
 
-def _public_task(task: dict) -> dict:
+def _public_task(task: dict, *, hosts: dict | None = None) -> dict:
     item = dict(task)
     item["trigger_config"] = decode_trigger_config(item.get("trigger_config"))
     from ..project_packages import for_app
     from ..database import connection
     with connection() as conn:
         project = for_app(conn, item.get("app_id"))
+        from .task_descriptions import notice_for
+        notice = notice_for(conn, item.get('id'), item.get('description'))
+        if notice:
+            item['description_notice'] = notice
     if project:
         from ..project_archive import display_name
         item["project_entry"] = display_name(project["entry"])
@@ -106,7 +110,11 @@ def _public_task(task: dict) -> dict:
     for key in ("script_path", "python_path", "app_script_path", "app_env_path"):
         item.pop(key, None)
     item["target_host_name"] = ""
-    if item.get("target_host_id") and fetch_one(
+    if hosts is not None and item.get("target_host_id"):
+        item["target_host_name"], item["target_host_status"] = hosts.get(
+            item["target_host_id"], ("宿主机已移除", {"state": "unknown"})
+        )
+    elif item.get("target_host_id") and fetch_one(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_hosts'"
     ):
         host = fetch_one("SELECT name FROM agent_hosts WHERE id=?", (item["target_host_id"],))

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..cron_schedule import cron_times, normalize_cron
 from ..database import fetch_all, transaction
 from ..security import ready_user
-from ..services import workflow_schedules
+from ..scheduling import preview_plan_times
 
 router = APIRouter(prefix='/api/schedules')
 MAX_ENTRIES = 2000
@@ -37,22 +37,9 @@ class PlanPreview(BaseModel):
 def preview_plan(payload: PlanPreview, user: dict = Depends(ready_user)):
     del user
     try:
-        return workflow_schedules.preview(payload.trigger_type, payload.trigger_config, payload.after)
+        return preview_plan_times(payload.trigger_type, payload.trigger_config, payload.after)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-
-
-@router.get('/workflows')
-def workflow_timetable(start: datetime, end: datetime, user: dict = Depends(ready_user)):
-    del user
-    try:
-        start, end = _aware(start), _aware(end)
-        if not timedelta(0) < end-start <= timedelta(days=7):
-            raise ValueError('时间表范围应大于零且不超过七天')
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    with transaction() as conn:
-        return workflow_schedules.timetable(conn, start, end)
 
 
 @router.post('/preview')

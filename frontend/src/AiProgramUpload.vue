@@ -1,4 +1,5 @@
 <script setup>
+import { controllerFetch, offline } from './lib/connection.js'
 import { onBeforeUnmount, ref } from 'vue'
 const props = defineProps({ threadId: Number, program: Object, disabled: Boolean, readonly: Boolean })
 const emit = defineEmits(['changed', 'busy', 'error'])
@@ -35,7 +36,7 @@ async function submit(method, body) {
   emit('busy', true)
   emit('error', '')
   try {
-    const response = await fetch(`/api/ai/threads/${id}/program`, { method, credentials: 'include', body })
+    const response = await controllerFetch(`/api/ai/threads/${id}/program`, { method, credentials: 'include', body })
     const result = await response.json()
     if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : '程序上传失败，请重试')
     if (alive && id === props.threadId) emit('changed')
@@ -50,7 +51,7 @@ async function submit(method, body) {
     <div v-if="program" class="ai-program-file" aria-label="已上传程序">
       <span class="ai-program-kind">{{ program.kind === 'zip' ? 'ZIP' : 'PY' }}</span>
       <span class="ai-program-name" :title="program.filename">{{ program.filename }}</span>
-      <button v-if="!readonly" type="button" class="ai-program-remove" aria-label="移除上传程序" :disabled="disabled || uploading" @click="submit('DELETE')">×</button>
+      <button v-if="!readonly" type="button" class="ai-program-remove" aria-label="移除上传程序" :disabled="offline || (disabled || uploading)" @click="submit('DELETE')">×</button>
     </div>
   </div>
 </template>

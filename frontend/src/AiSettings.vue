@@ -1,4 +1,6 @@
 <script setup>
+import { controllerFetch, offline } from './lib/connection.js'
+import UiSelect from './components/UiSelect.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import AccountBalance from './features/settings/AccountBalance.vue'
 
@@ -71,7 +73,7 @@ function isCurrent(requestState) {
 }
 
 async function request(path, method, body, requestState) {
-  const response = await fetch('/api/ai/settings' + path, {
+  const response = await controllerFetch('/api/ai/settings' + path, {
     credentials: 'include', method, signal: requestState.signal,
     headers: body ? { 'Content-Type': 'application/json' } : {},
     body: body ? JSON.stringify(body) : undefined,
@@ -198,18 +200,18 @@ onUnmounted(() => {
 <template>
   <section class="panel ai-settings" :aria-busy="pending">
     <header class="panel-heading service-config-heading"><h2><span class="api-prefix">API</span> 密钥配置</h2><span class="mini-badge" :class="configured ? 'success-badge' : 'neutral-badge'">{{ configured ? '已配置' : '未配置' }}</span></header>
-    <form class="service-config-form" @submit.prevent="save">
+    <form class="service-config-form" @submit.prevent="!offline && save()">
       <template v-if="canEdit">
         <label class="field credential-field"><span>DeepSeek API 密钥{{ environmentKey ? '（环境配置）' : '' }}</span><input v-model="form.api_key" :disabled="!loaded || operation === 'save' || environmentKey" type="text" autocomplete="off" spellcheck="false" maxlength="500" :placeholder="configured ? '留空保留当前密钥' : '输入 API 密钥'" /></label>
         <div class="ai-model-row">
-          <label class="field"><span>默认模型</span><select v-model="form.model" :disabled="!catalogVerified || pending || !loaded"><option value="" disabled>请先获取模型列表</option><option v-if="form.model && !models.includes(form.model)" :value="form.model" disabled>{{ form.model }}（需刷新列表）</option><option v-for="model in models" :key="model" :value="model">{{ model }}</option></select></label>
-          <button class="button secondary" type="button" :disabled="!canFetch" @click="fetchModels">{{ operation === 'models' ? '正在获取…' : '获取模型列表' }}</button>
+          <label class="field"><span>默认模型</span><UiSelect v-model="form.model" label="默认模型" :disabled="!catalogVerified || pending || !loaded" :options="[{value:'',label:'请先获取模型列表',disabled:true}, ...(form.model &amp;&amp; !models.includes(form.model) ? [{value:form.model,label:form.model + '（需刷新列表）',disabled:true}] : []), ...models.map(model => ({value:model,label:model}))]" /></label>
+          <button class="button secondary" type="button" :disabled="offline || !canFetch" @click="fetchModels">{{ operation === 'models' ? '正在获取…' : '获取模型列表' }}</button>
         </div>
       </template>
       <div v-else class="ai-current-config"><div><span>默认模型</span><strong>{{ loaded ? savedModel || '尚未设置' : '正在加载…' }}</strong></div><div><span>密钥来源</span><strong>{{ keySourceLabel }}</strong></div></div>
       <AccountBalance v-if="loaded" :configured="configured" :revision="balanceRevision" :disabled="operation === 'save'" @session-expired="emit('session-expired')" />
       <p v-if="message" class="ai-setting-message" :class="{ failed }" :role="failed ? 'alert' : 'status'">{{ message }}</p>
-      <div v-if="canEdit" class="service-config-actions"><button class="button primary" :disabled="!canSave">{{ operation === 'save' ? '正在保存…' : '保存配置' }}</button></div>
+      <div v-if="canEdit" class="service-config-actions"><button class="button primary" :disabled="offline || !canSave">{{ operation === 'save' ? '正在保存…' : '保存配置' }}</button></div>
     </form>
   </section>
 </template>

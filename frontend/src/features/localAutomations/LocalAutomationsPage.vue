@@ -1,4 +1,5 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
 import { computed, ref, watch } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
 import HarnessIcon from './HarnessIcon.vue'
@@ -41,8 +42,8 @@ const emptyText = computed(() => {
   <section class="local-automations" aria-label="本机定时任务">
     <header class="local-heading">
       <span v-if="snapshot" class="source-machine" :title="snapshot.monitor?.running ? '后台每 30 秒检查，关闭网页仍会继续；电脑和 SpiderFly 需保持运行' : '数据来自运行 SpiderFly 的电脑'">{{ snapshot.machine }}</span>
-      <button v-if="snapshot?.monitor" class="local-button notification-toggle" :class="{ enabled: snapshot.monitor.notifications_enabled }" :aria-pressed="snapshot.monitor.notifications_enabled" :disabled="notificationBusy || (!snapshot.monitor.feishu_configured && !snapshot.monitor.notifications_enabled)" :title="snapshot.monitor.feishu_configured ? '仅通知异常和恢复；开启后不补发历史消息' : '请先在管理配置中设置飞书通知'" @click="saveNotifications(!snapshot.monitor.notifications_enabled)">飞书通知 · {{ snapshot.monitor.notifications_enabled ? '开' : '关' }}</button>
-      <button class="local-button refresh-button" :disabled="refreshing" @click="refresh(true)">{{ refreshing ? '刷新中…' : '刷新' }}</button>
+      <button v-if="snapshot?.monitor" class="local-button notification-toggle" :class="{ enabled: snapshot.monitor.notifications_enabled }" :aria-pressed="snapshot.monitor.notifications_enabled" :disabled="offline || (notificationBusy || (!snapshot.monitor.feishu_configured && !snapshot.monitor.notifications_enabled))" :title="snapshot.monitor.feishu_configured ? '仅通知异常和恢复；开启后不补发历史消息' : '请先在管理配置中设置飞书通知'" @click="saveNotifications(!snapshot.monitor.notifications_enabled)">飞书通知 · {{ snapshot.monitor.notifications_enabled ? '开' : '关' }}</button>
+      <button class="local-button refresh-button" :disabled="offline || refreshing" @click="refresh(true)">{{ refreshing ? '刷新中…' : '刷新' }}</button>
     </header>
     <p v-if="error" class="local-error" role="alert">{{ error }}{{ snapshot ? '；当前显示上次记录。' : '' }}</p>
     <p v-if="notificationError || snapshot?.monitor?.notification_hint || snapshot?.monitor?.error" class="local-error" role="status">{{ notificationError || snapshot?.monitor?.notification_hint || snapshot?.monitor?.error }}</p>
@@ -87,7 +88,7 @@ const emptyText = computed(() => {
           <div class="run-time status-run-time" :class="{ 'no-run-time': !selected.runTime.datetime }"><span>{{ selected.runTime.label }}</span><time v-if="selected.runTime.datetime" :datetime="selected.runTime.datetime">{{ selected.runTime.value }}</time><strong v-else>{{ selected.runTime.value }}</strong></div>
           <div class="status-result"><div class="status-verdict"><span class="state-pill" :class="result.kind">{{ result.label }}</span><span class="verdict-source">{{ result.provider ? result.provider + ' 判定' : '原软件记录' }}</span></div><p id="local-status-hint">{{ error ? '最新状态暂未刷新，请稍后重试' : result.hint }}</p></div>
           <p v-if="rejudgeError?.key === selectedKey" class="local-error" role="alert">{{ rejudgeError.message }}</p>
-          <footer class="status-footer"><button class="local-button" :disabled="rejudgeButton.disabled" :title="rejudgeButton.hint" :aria-busy="Boolean(rejudgeBusy === selectedKey || selected.task.evaluation?.judging)" @click="rejudge(selected.task)">{{ rejudgeButton.label }}</button><a v-if="selected.link.url" class="local-button" :href="selected.link.url" :target="selected.link.external ? '_blank' : undefined" rel="noopener noreferrer">打开原对话 ↗</a><span v-else class="status-link-hint">{{ selected.link.hint }}</span></footer>
+          <footer class="status-footer"><button class="local-button" :disabled="offline || rejudgeButton.disabled" :title="rejudgeButton.hint" :aria-busy="Boolean(rejudgeBusy === selectedKey || selected.task.evaluation?.judging)" @click="rejudge(selected.task)">{{ rejudgeButton.label }}</button><a v-if="selected.link.url" class="local-button" :href="selected.link.url" :target="selected.link.external ? '_blank' : undefined" rel="noopener noreferrer">打开原对话 ↗</a><span v-else class="status-link-hint">{{ selected.link.hint }}</span></footer>
         </template>
       </dialog>
     </Teleport>

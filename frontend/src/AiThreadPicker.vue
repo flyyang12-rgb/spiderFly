@@ -1,4 +1,5 @@
 <script setup>
+import { offline } from './lib/connection.js'
 import { nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 
 const props = defineProps({ threads: { type: Array, default: () => [] }, selectedId: Number, currentTitle: String, disabled: Boolean })
@@ -78,7 +79,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
           <span class="thread-option-copy"><span>{{ item.id === selectedId ? currentTitle || item.title : item.title }}</span><small>{{ description(item) }}</small></span>
           <svg v-if="item.id === selectedId" class="thread-check" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3 8 3 3 7-7"/></svg>
         </button>
-        <button type="button" class="thread-delete" :aria-label="`删除对话：${item.title}`" :disabled="disabled" @click.stop="remove(item.id, index)">
+        <button type="button" class="thread-delete" :aria-label="`删除对话：${item.title}`" :disabled="offline || disabled" @click.stop="remove(item.id, index)">
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4h10M6 4V2h4v2M4 4l.5 10h7L12 4M6.5 7v4M9.5 7v4"/></svg>
         </button>
         </div>

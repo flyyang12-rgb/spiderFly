@@ -86,6 +86,7 @@ export function useTasks({
   const pendingRuns = new Map()
   let sessionGeneration = 0
   let editorGeneration = 0
+  let hostRequest = 0
   const controllers = new Set()
 
   function operation() {
@@ -208,17 +209,20 @@ export function useTasks({
     loadTargetHosts()
   }
 
-  async function loadTargetHosts() {
+  async function loadTargetHosts({ quiet = false } = {}) {
     if (!isAdmin.value || targetHostsLoading.value) return
-    targetHostsLoading.value = true
+    const sequence = ++hostRequest
+    if (!quiet) targetHostsLoading.value = true
     const current = operation()
     try {
       const result = await api('/hosts')
-      if (current()) targetHosts.value = result
+      if (current() && sequence === hostRequest) targetHosts.value = result
     } catch (error) {
-      if (current()) reportError(error, '宿主机列表载入失败')
+      if (!current() || sequence !== hostRequest) return
+      targetHosts.value = targetHosts.value.map(host => ({ ...host, state: 'unknown' }))
+      if (!quiet || error.status === 401) reportError(error, '宿主机列表载入失败')
     } finally {
-      if (current()) targetHostsLoading.value = false
+      if (!quiet && current() && sequence === hostRequest) targetHostsLoading.value = false
     }
   }
 

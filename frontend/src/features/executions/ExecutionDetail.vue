@@ -1,4 +1,5 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { maintenanceResult } from '../../maintenanceSummary'
 import { useWorkspaceContext } from '../../workspace/context'
@@ -160,7 +161,7 @@ onBeforeUnmount(() => {
                 <button
                   class="button secondary compact"
                   type="button"
-                  :disabled="artifactDownload.busy"
+                  :disabled="offline || artifactDownload.busy"
                   :aria-label="'下载 ' + file.path"
                   @click="downloadArtifact(file)"
                 >
@@ -205,14 +206,14 @@ onBeforeUnmount(() => {
           class="button danger"
           type="button"
           @click="cancelExecution(detail)"
-        >
+         :disabled="offline">
           取消排队
         </button>
         <button
           v-if="detail.status === 'running' && isAdmin"
           class="button danger"
           type="button"
-          :disabled="detail.stop_requested || stoppingBusy"
+          :disabled="offline || (detail.stop_requested || stoppingBusy)"
           @click="stoppingExecution = { ...detail }"
         >
           {{ detail.stop_requested ? '正在停止…' : '强制停止' }}

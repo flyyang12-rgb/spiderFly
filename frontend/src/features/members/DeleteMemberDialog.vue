@@ -1,4 +1,5 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
 import { useWorkspaceContext } from '../../workspace/context'
 
 const { confirmDeleteUser, deletingUser, deletingUserBusy } = useWorkspaceContext()
@@ -28,7 +29,7 @@ const { confirmDeleteUser, deletingUser, deletingUserBusy } = useWorkspaceContex
       <footer>
         <button type="button" class="button ghost" :disabled="deletingUserBusy" @click="deletingUser = null">
           取消</button
-        ><button type="button" class="button danger" :disabled="deletingUserBusy" @click="confirmDeleteUser">
+        ><button type="button" class="button danger" :disabled="offline || deletingUserBusy" @click="confirmDeleteUser">
           {{ deletingUserBusy ? '正在删除…' : '确认删除' }}
         </button>
       </footer>

@@ -2,14 +2,38 @@
 import UiSelect from '../../components/UiSelect.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { request } from '../../lib/api'
-import { triggerConfig, formatTime } from '../../lib/format'
+import { formatClock, formatTime, shanghaiDateKey, timestampOf, triggerConfig } from '../../lib/format'
+import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
 import { weekdayOptions } from '../../lib/constants'
 
-const props = defineProps({ form: { type: Object, required: true }, disabled: Boolean, remote: Boolean, identity: { type: [String, Number], default: '' } })
+const props = defineProps({
+  form: { type: Object, required: true },
+  creating: Boolean, enabled: { type: Boolean, default: true },
+  disabled: Boolean, remote: Boolean, identity: { type: [String, Number], default: '' },
+})
 const emit = defineEmits(['unauthorized'])
 const scheduled = computed(() => props.form.trigger_type !== 'manual')
 const lastType = ref(scheduled.value ? props.form.trigger_type : props.form.saved_trigger_type || 'daily')
 const times = ref([]), error = ref(''), loading = ref(false)
+const previewAfter = ref(0)
+const dayMs = 24 * 60 * 60 * 1000
+const firstTime = computed(() => {
+  const first = times.value[0]
+  if (!first) return null
+  const date = shanghaiDateKey(first)
+  const today = shanghaiDateKey(previewAfter.value)
+  const clock = formatClock(first)
+  if (date === today) return { label: `今天 ${clock}` }
+  if (date === shanghaiDateKey(previewAfter.value + dayMs)) return { label: `明天 ${clock}` }
+  const [year, month, day] = date.split('-')
+  const prefix = year === today.slice(0, 4) ? '' : year + '年'
+  const weekday = new Date(first).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', weekday: 'short' })
+  return {
+    label: `${prefix}${Number(month)}月${Number(day)}日 ${weekday} ${clock}`,
+    compact: `${prefix ? year + '/' : ''}${month}/${day} ${clock}`,
+  }
+})
+const refresh = useVisibleTimer(preview)
 let sequence = 0, timer, controller
 function mode(enabled) { props.form.trigger_type = enabled ? lastType.value : 'manual' }
 watch(() => props.form.trigger_type, type => { if (type !== 'manual') lastType.value = type })
@@ -17,10 +41,10 @@ watch(() => [props.identity, props.form.saved_trigger_type], () => {
   lastType.value = scheduled.value ? props.form.trigger_type : props.form.saved_trigger_type || 'daily'
 })
 function invalidate() {
-  sequence++; window.clearTimeout(timer); controller?.abort()
+  sequence++; window.clearTimeout(timer); controller?.abort(); refresh.stop()
   times.value = []; error.value = ''; loading.value = false
 }
-watch(() => [props.identity, props.form.trigger_type, JSON.stringify(triggerConfig(props.form))], () => {
+function preview() {
   invalidate()
   if (!['daily', 'weekly', 'monthly', 'cron'].includes(props.form.trigger_type)) return
   const current = sequence
@@ -30,14 +54,23 @@ watch(() => [props.identity, props.form.trigger_type, JSON.stringify(triggerConf
     controller = new AbortController()
     try {
       const result = await request('/schedules/preview-plan', { method: 'POST', body, signal: controller.signal })
-      if (current === sequence) times.value = result.times
+      if (current !== sequence) return
+      const after = timestampOf(result.after)
+      const first = timestampOf(result.times?.[0])
+      if (!after || first <= after) throw new Error('暂时无法预览执行时间')
+      previewAfter.value = after
+      times.value = result.times
+      // Only refresh when the first slot passes or the Beijing calendar day changes.
+      const midnight = Date.parse(shanghaiDateKey(after) + 'T00:00:00+08:00') + dayMs
+      refresh.schedule(Math.min(first, midnight) - after)
     } catch (failure) {
       if (current !== sequence || failure.name === 'AbortError') return
       error.value = failure.message || '无法预览计划'
       if (failure.status === 401) emit('unauthorized')
     } finally { if (current === sequence) loading.value = false }
   }, 200)
-}, { immediate: true })
+}
+watch(() => [props.identity, props.form.trigger_type, JSON.stringify(triggerConfig(props.form))], preview, { immediate: true })
 onBeforeUnmount(invalidate)
 </script>
 
@@ -61,7 +94,18 @@ onBeforeUnmount(invalidate)
       <p v-if="form.trigger_type === 'monthly' && Number(form.monthly_day) >= 29" class="plan-help">当月没有该日期时跳过。</p>
       <p v-if="form.trigger_type === 'cron'" class="plan-help">可选择新的定时方式。</p>
       <p v-if="error" class="danger-text plan-help" role="alert">{{ error }}</p>
-      <details v-if="form.trigger_type !== 'interval'" class="plan-times"><summary>未来 5 次 · 北京时间</summary><p v-if="loading" role="status">正在计算…</p><ol v-else><li v-for="point in times" :key="point">{{ formatTime(point) }}</li></ol></details>
+      <details v-if="form.trigger_type !== 'interval'" class="plan-times">
+        <summary>
+          <span v-if="!enabled">已停用，启用后按计划执行</span>
+          <span v-else-if="loading">正在计算…</span>
+          <span v-else-if="firstTime">
+            <time :datetime="times[0]" :title="firstTime.label"><span v-if="firstTime.compact" class="short-date">{{ firstTime.compact }}</span><span :class="{ 'long-date': firstTime.compact }">{{ firstTime.label }}</span></time>
+            {{ creating ? '首次执行' : '下次执行' }}
+          </span>
+          <span v-if="!enabled || loading || firstTime"> · </span>未来 5 次
+        </summary>
+        <ol v-if="times.length"><li v-for="point in times" :key="point">{{ formatTime(point) }}</li></ol>
+      </details>
     </template>
   </fieldset>
 </template>
@@ -83,5 +127,12 @@ onBeforeUnmount(invalidate)
 .plan-help, .plan-times { margin: 0; font-size: var(--workspace-caption); overflow-wrap: anywhere; }
 .plan-help:not(.danger-text), .plan-times { color: var(--muted); }
 .plan-times summary { cursor: pointer; }
+.plan-times { container-type: inline-size; }
+.plan-times time { color: var(--brand-strong); font-weight: 500; }
+.plan-times .short-date { display: none; }
+@container (max-width: 300px) {
+  .plan-times .short-date { display: inline; }
+  .plan-times .long-date { display: none; }
+}
 .plan-times ol { margin: 8px 0 0; padding-left: 20px; line-height: 1.8; }
 </style>

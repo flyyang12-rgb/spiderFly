@@ -1,4 +1,6 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
+import UiSelect from '../../components/UiSelect.vue'
 import { useWorkspaceContext } from '../../workspace/context'
 
 const { closeUserEditor, editingUser, me, saveUser, savingUser, userEditForm } = useWorkspaceContext()
@@ -21,7 +23,7 @@ const { closeUserEditor, editingUser, me, saveUser, savingUser, userEditForm } =
           ×
         </button>
       </header>
-      <form @submit.prevent="saveUser">
+      <form @submit.prevent="!offline && saveUser()">
         <div class="modal-body">
           <div class="field-grid">
             <label class="field"
@@ -33,18 +35,11 @@ const { closeUserEditor, editingUser, me, saveUser, savingUser, userEditForm } =
             /></label>
             <label class="field"
               ><span>角色</span
-              ><select v-model="userEditForm.role" :disabled="editingUser.id === me.id">
-                <option v-if="editingUser.role === 'super_admin'" value="super_admin">超级管理员</option>
-                <option value="admin">管理员</option>
-                <option value="operator">普通成员</option>
-              </select></label
+              ><UiSelect v-model="userEditForm.role" label="角色" :disabled="editingUser.id === me.id" :options="[...(editingUser.role === 'super_admin' ? [{value:'super_admin',label:'超级管理员'}] : []),{value:'admin',label:'管理员'},{value:'operator',label:'普通成员'}]" /></label
             >
             <label class="field"
               ><span>账号状态</span
-              ><select v-model="userEditForm.active" :disabled="editingUser.id === me.id">
-                <option :value="true">启用</option>
-                <option :value="false">停用</option>
-              </select></label
+              ><UiSelect v-model="userEditForm.active" label="账号状态" :disabled="editingUser.id === me.id" :options="[{value:true,label:'启用'},{value:false,label:'停用'}]" /></label
             >
           </div>
           <template v-if="editingUser.id !== me.id">
@@ -73,7 +68,7 @@ const { closeUserEditor, editingUser, me, saveUser, savingUser, userEditForm } =
         <footer>
           <button type="button" class="button ghost" :disabled="savingUser" @click="closeUserEditor">
             取消</button
-          ><button type="submit" class="button primary" :disabled="savingUser">
+          ><button type="submit" class="button primary" :disabled="offline || savingUser">
             {{ savingUser ? '正在保存…' : '保存' }}
           </button>
         </footer>

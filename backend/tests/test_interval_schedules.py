@@ -5,8 +5,8 @@ import unittest
 from unittest.mock import patch
 
 from app import database, native_process, scheduling
-from app.services import execution_queue, host_dispatch, interval_schedules as intervals, workflow_schedules, workflows
-from tests import test_inline_plans, test_workflow_schedules, test_hosts
+from app.services import execution_queue, host_dispatch, interval_schedules as intervals
+from tests import test_inline_plans, test_hosts
 
 
 CONFIG = {'value': 30, 'unit': 'minutes'}
@@ -156,7 +156,7 @@ class IntervalTaskTests(unittest.TestCase):
         self.scan(FINISH)
         self.assertEqual(self.next(), saved)
 
-    def test_http_upload_preview_validation_and_workflow_plan(self):
+    def test_http_upload_preview_validation(self):
         code, body = self.h.upload(trigger_type='interval', trigger_config=json.dumps(CONFIG))
         self.assertEqual(code, 201, body)
         self.assertEqual(body['task']['trigger_config'], CONFIG)
@@ -165,11 +165,6 @@ class IntervalTaskTests(unittest.TestCase):
         self.assertEqual(code, 200, body)
         self.assertEqual(body['times'], [])
         self.assertEqual(body['timing'], 'after_completion')
-        database.execute("UPDATE tasks SET trigger_type='manual' WHERE id=?", (self.task_id,))
-        code, body = self.h.request('POST', '/api/workflows', self.h.flow(schedule={
-            'trigger_type':'interval', 'trigger_config':CONFIG, 'schedule_enabled':True}), self.h.token)
-        self.assertEqual(code, 201, body)
-        self.assertEqual(body['trigger_config'], CONFIG)
         for value in (True, False, 0, -1, 1.5, '2', None, 100001):
             with self.subTest(value=value):
                 code, body = self.h.request('POST', '/api/schedules/preview-plan',
@@ -195,29 +190,6 @@ class IntervalTaskTests(unittest.TestCase):
             self.scan(FINISH)
             self.assertEqual(self.next(), NEXT)
             self.assertEqual(database.fetch_all('SELECT id FROM executions'), [])
-
-
-class IntervalWorkflowTests(unittest.TestCase):
-    def setUp(self):
-        self.h = test_workflow_schedules.WorkflowScheduleTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-
-    def test_whole_workflow_waits_until_round_ends_and_restarts_without_duplicates(self):
-        self.h.enable('interval', CONFIG, now='2026-10-14T00:30:00+00:00')
-        first = self.h.due()
-        self.assertEqual(first['state'], 'active')
-        self.assertIsNone(self.h.due('2026-10-14T05:00:00+00:00'))
-        self.h.conn.execute("UPDATE workflow_runs SET state='success',ended_at='2026-10-14T01:08:00+00:00' WHERE id=?", (first['run_id'],))
-        workflow_schedules.reconcile(self.h.conn)
-        point = workflows.get_definition(self.h.conn, self.h.flow['id'])['next_run_at']
-        self.assertEqual(point, '2026-10-14T01:38:00+00:00')
-        workflow_schedules.reconcile(self.h.conn)
-        self.assertEqual(workflows.get_definition(self.h.conn, self.h.flow['id'])['next_run_at'], point)
-        result = workflow_schedules.timetable(self.h.conn, '2026-10-14T01:09:00+00:00',
-            '2026-10-15T01:09:00+00:00', now='2026-10-14T01:09:00+00:00')
-        self.assertEqual(len(result['entries']), 1)
-        self.assertEqual(result['entries'][0]['plannedAt'], point)
 
 
 class IntervalAgentTests(unittest.TestCase):

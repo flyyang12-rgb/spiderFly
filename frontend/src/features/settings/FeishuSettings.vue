@@ -1,4 +1,6 @@
 <script setup>
+import { controllerFetch, offline } from '../../lib/connection.js'
+import UiSelect from '../../components/UiSelect.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 const props = defineProps({ canEdit: Boolean })
 const emit = defineEmits(['session-expired', 'saved'])
@@ -33,7 +35,7 @@ function apply(data) {
   confirmClear.value = false; loaded.value = true
 }
 async function request(method, body, state, suffix = '') {
-  const response = await fetch('/api/settings/feishu' + suffix, { credentials: 'include', method, signal: state.signal, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
+  const response = await controllerFetch('/api/settings/feishu' + suffix, { credentials: 'include', method, signal: state.signal, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
   let data
   try { data = await response.json() } catch { data = {} }
   if (!current(state)) throw new DOMException('请求已失效', 'AbortError')
@@ -94,7 +96,7 @@ onUnmounted(() => { disposed = true; cancel(); wipeSecrets(); form.app_id = ''; 
         <label><input v-model="form.mode" class="sr-only" type="radio" value="application" name="feishu-mode" /><span>个人通知</span></label>
       </fieldset>
     </header>
-    <form class="service-config-form" @submit.prevent="save">
+    <form class="service-config-form" @submit.prevent="!offline && save()">
       <template v-if="canEdit">
         <template v-if="form.mode === 'webhook'">
           <label class="field credential-field"><span>Webhook 地址</span><input v-model="form.webhook_url" type="text" autocomplete="off" spellcheck="false" maxlength="2048" :readonly="readOnly" :disabled="!loaded || pending" placeholder="粘贴群机器人的 Webhook 地址" /></label>
@@ -105,7 +107,7 @@ onUnmounted(() => { disposed = true; cancel(); wipeSecrets(); form.app_id = ''; 
           <label class="field credential-field"><span>App ID</span><input v-model="form.app_id" autocomplete="off" spellcheck="false" maxlength="200" :readonly="readOnly" :disabled="!loaded || pending" /></label>
           <label class="field credential-field"><span>App Secret</span><input v-model="form.app_secret" type="text" autocomplete="off" spellcheck="false" maxlength="500" :readonly="readOnly" :disabled="!loaded || pending" placeholder="输入应用密钥" /></label>
           <div class="recipient-row">
-            <label class="field"><span>收件人类型</span><select v-model="form.receiver_id_type" :disabled="!loaded || pending || readOnly"><option value="mobile">手机号</option><option value="open_id">Open ID</option></select></label>
+            <label class="field"><span>收件人类型</span><UiSelect v-model="form.receiver_id_type" label="收件人类型" :disabled="!loaded || pending || readOnly" :options="[{value:'mobile',label:'手机号'},{value:'open_id',label:'Open ID'}]" /></label>
             <label class="field"><span>{{ form.receiver_id_type === 'open_id' ? '收件人 Open ID' : '收件人手机号' }}</span><input v-model="form.receiver_id" :inputmode="form.receiver_id_type === 'mobile' ? 'tel' : 'text'" autocomplete="off" spellcheck="false" maxlength="200" :readonly="readOnly" :disabled="!loaded || pending" /></label>
           </div>
         </template>
@@ -113,10 +115,10 @@ onUnmounted(() => { disposed = true; cancel(); wipeSecrets(); form.app_id = ''; 
       <dl v-else-if="loaded" class="service-status"><div><dt>通知方式</dt><dd>{{ saved?.mode === 'application' ? '个人通知' : '群通知' }}</dd></div><div><dt>配置来源</dt><dd>{{ sourceLabel }}</dd></div></dl>
       <p v-if="saved?.configuration_error" class="service-message failed" role="alert">{{ saved.configuration_error }}</p>
       <p v-if="message" class="service-message" :class="{ failed }" :role="failed ? 'alert' : 'status'">{{ message }}</p>
-      <div v-if="failed && !pending" class="reload-config"><button class="button ghost" type="button" @click="load">重新加载</button></div>
+      <div v-if="failed && !pending" class="reload-config"><button class="button ghost" type="button" @click="load" :disabled="offline">重新加载</button></div>
       <template v-if="canEdit && !saved?.read_only">
-        <div v-if="confirmClear" class="service-config-actions clear-confirm"><p>清除群通知和个人通知配置？</p><button class="button danger" type="button" :disabled="pending" @click="clear">{{ operation === 'clear' ? '正在清除…' : '确认清除' }}</button><button class="button ghost" type="button" :disabled="pending" @click="confirmClear = false">取消</button></div>
-        <div v-else class="service-config-actions"><button v-if="saved?.source === 'saved'" class="button danger clear-config" type="button" :disabled="pending" @click="confirmClear = true">清除配置</button><button class="button primary" :disabled="!canSave">{{ operation === 'save' ? '正在保存…' : '保存配置' }}</button></div>
+        <div v-if="confirmClear" class="service-config-actions clear-confirm"><p>清除群通知和个人通知配置？</p><button class="button danger" type="button" :disabled="offline || pending" @click="clear">{{ operation === 'clear' ? '正在清除…' : '确认清除' }}</button><button class="button ghost" type="button" :disabled="pending" @click="confirmClear = false">取消</button></div>
+        <div v-else class="service-config-actions"><button v-if="saved?.source === 'saved'" class="button danger clear-config" type="button" :disabled="offline || pending" @click="confirmClear = true">清除配置</button><button class="button primary" :disabled="offline || !canSave">{{ operation === 'save' ? '正在保存…' : '保存配置' }}</button></div>
       </template>
     </form>
   </section>

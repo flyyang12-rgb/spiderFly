@@ -1,4 +1,5 @@
 <script setup>
+import { offline } from '../../lib/connection.js'
 import { useWorkspaceContext } from '../../workspace/context'
 import SystemSettingsPage from '../settings/SystemSettingsPage.vue'
 import { useAuditHistory } from './useAuditHistory'
@@ -18,13 +19,13 @@ const { items: auditLogs, total, page, pageSize, totalPages, loading, error, loa
         <button
           class="button secondary compact"
           type="button"
-          :disabled="loading"
+          :disabled="offline || loading"
           @click="load()"
         >
           刷新
         </button>
       </header>
-      <div v-if="error" class="audit-error" role="alert">{{ error }}{{ auditLogs.length ? '；保留上次记录。' : '' }}<button class="text-button" type="button" :disabled="loading" @click="load()">重试</button></div>
+      <div v-if="error" class="audit-error" role="alert">{{ error }}{{ auditLogs.length ? '；保留上次记录。' : '' }}<button class="text-button" type="button" :disabled="offline || loading" @click="load()">重试</button></div>
       <div v-if="auditLogs.length" class="table-wrap">
         <table>
           <thead>
@@ -55,9 +56,9 @@ const { items: auditLogs, total, page, pageSize, totalPages, loading, error, loa
       <footer v-if="total" class="pagination-bar">
         <span>第 {{ (page - 1) * pageSize + 1 }}–{{ Math.min(page * pageSize, total) }} 条，共 {{ total }} 条</span>
         <div>
-          <button class="button secondary compact" type="button" :disabled="loading || page <= 1" @click="load(page - 1)">上一页</button>
+          <button class="button secondary compact" type="button" :disabled="offline || (loading || page <= 1)" @click="load(page - 1)">上一页</button>
           <strong>{{ page }} / {{ totalPages }}</strong>
-          <button class="button secondary compact" type="button" :disabled="loading || page >= totalPages" @click="load(page + 1)">下一页</button>
+          <button class="button secondary compact" type="button" :disabled="offline || (loading || page >= totalPages)" @click="load(page + 1)">下一页</button>
         </div>
       </footer>
     </section>

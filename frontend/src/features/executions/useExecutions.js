@@ -1,3 +1,5 @@
+import { controllerFetch } from '../../lib/connection.js'
+import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { API, request } from '../../lib/api'
 
@@ -15,6 +17,7 @@ export function createExecutionsState() {
   const stoppingBusy = ref(false)
   const executionFilters = reactive({
     task_name: '',
+    host: 'all',
     status: 'all',
     requester: '',
     date_from: '',
@@ -66,8 +69,10 @@ export function useExecutions({
   let stopGeneration = 0
   let disposed = false
   const controllers = new Set()
+  const executionHosts = ref([])
   const cancelling = new Set()
   let appliedFilters = { ...executionFilters }
+  const detailTimer = useVisibleTimer(() => refreshExecutionDetail({ quiet: true }))
 
   function sessionToken() { return { generation: sessionGeneration, user: me.value } }
   function currentSession(token) {
@@ -122,6 +127,7 @@ export function useExecutions({
   const executionFiltersActive = computed(() =>
     Boolean(
       executionFilters.task_name.trim() ||
+      executionFilters.host !== 'all' ||
       executionFilters.status !== 'all' ||
       executionFilters.requester.trim() ||
       executionFilters.date_from ||
@@ -137,20 +143,21 @@ export function useExecutions({
     Array.isArray(detail.value?.artifacts?.files) ? detail.value.artifacts.files : [],
   )
 
-  async function loadExecutionHistory({ page = executionHistoryPage.value, quiet = false } = {}) {
+  async function loadExecutionHistory({ page = executionHistoryPage.value, quiet = false, reuseFilters = false } = {}) {
     if (disposed || !me.value) return
     if (quiet && executionHistoryLoading.value) return
     const token = sessionToken()
     const generation = ++executionHistoryGeneration
     if (!quiet) {
       executionHistoryLoading.value = true
-      appliedFilters = { ...executionFilters }
+      if (!reuseFilters) appliedFilters = { ...executionFilters }
     }
     const params = new URLSearchParams({
       page: String(page),
       page_size: String(EXECUTION_PAGE_SIZE),
     })
     if (appliedFilters.task_name.trim()) params.set('task_name', appliedFilters.task_name.trim())
+    params.set('host', appliedFilters.host)
     if (appliedFilters.status !== 'all') params.set('status', appliedFilters.status)
     if (appliedFilters.requester.trim()) params.set('requester', appliedFilters.requester.trim())
     if (appliedFilters.date_from) params.set('date_from', appliedFilters.date_from)
@@ -159,10 +166,22 @@ export function useExecutions({
       const result = await api('/executions/history?' + params.toString())
       if (!currentSession(token) || generation !== executionHistoryGeneration) return
       if (!Array.isArray(result?.items)) throw new Error('运行记录返回格式不完整，请重试读取')
+      executionHosts.value = result.hosts || []
+      // A registration may have been deleted while the history tab was open.
+      // Keep edits to other filters separate from the last submitted query.
+      const missingHost = id => id !== 'all' && id !== 'local'
+        && !executionHosts.value.some(host => String(host.id) === id)
+      if (missingHost(executionFilters.host)) executionFilters.host = 'all'
+      const resetHost = missingHost(appliedFilters.host)
       const totalPages = Math.max(1, Number(result.total_pages) || 1)
-      if (page > totalPages) {
-        executionHistoryPage.value = totalPages
-        await loadExecutionHistory({ page: totalPages, quiet })
+      if (resetHost || page > totalPages) {
+        if (resetHost) {
+          appliedFilters.host = 'all'
+          executionHistory.value = []
+          executionHistoryTotal.value = 0
+        }
+        executionHistoryPage.value = resetHost ? 1 : totalPages
+        await loadExecutionHistory({ page: executionHistoryPage.value, quiet, reuseFilters: true })
         return
       }
       executionHistory.value = result.items
@@ -194,6 +213,7 @@ export function useExecutions({
   async function resetExecutionFilters() {
     Object.assign(executionFilters, {
       task_name: '',
+      host: 'all',
       status: 'all',
       requester: '',
       date_from: '',
@@ -216,9 +236,7 @@ export function useExecutions({
     try {
       await api('/executions/' + item.id + '/cancel', { method: 'POST' })
       if (!currentSession(token)) return
-      if (item.trigger_source === 'workflow') {
-        showToast('success', '已提交所属流程的停止请求', '后续步骤不再执行，当前步骤完成收尾后结束本轮')
-      } else showToast('success', item.status === 'pending' ? '已从队列移除' : '已提交停止请求')
+      showToast('success', item.status === 'pending' ? '已从队列移除' : '已提交停止请求')
       await loadAll({ quiet: true, includeAdmin: false })
     } catch (error) {
       if (currentSession(token)) actionFailed(error, '无法取消')
@@ -238,8 +256,7 @@ export function useExecutions({
       if (!currentSession(token) || generation !== stopGeneration) return
       if (detail.value?.id === target.id) detail.value.stop_requested = true
       if (stoppingExecution.value === target) stoppingExecution.value = null
-      showToast('success', target.trigger_source === 'workflow' ? '已请求强制停止所属流程' : '已请求强制停止',
-        target.trigger_source === 'workflow' ? '后续步骤不再执行，当前步骤完成收尾后结束本轮' : '进程退出并完成清理后，队列会继续运行')
+      showToast('success', '已请求强制停止', '进程退出并完成清理后，队列会继续运行')
       await loadAll({ quiet: true, includeAdmin: false })
     } catch (error) {
       if (!currentSession(token) || generation !== stopGeneration || error.name === 'AbortError') return
@@ -264,7 +281,7 @@ export function useExecutions({
   }
 
   async function openExecution(item) {
-    if (disposed || !me.value || !item?.id) return
+    if (disposed || !me.value || !item?.id || item.kind === 'remote') return
     resetArtifactDownload()
     detail.value = { ...item }
     return refreshExecutionDetail()
@@ -272,6 +289,7 @@ export function useExecutions({
 
   async function refreshExecutionDetail({ quiet = false } = {}) {
     if (disposed || !me.value || !detail.value?.id) return
+    detailTimer.stop()
     const id = detail.value.id
     const token = sessionToken()
     const generation = ++detailGeneration
@@ -282,6 +300,10 @@ export function useExecutions({
       if (!currentSession(token) || generation !== detailGeneration || detail.value?.id !== id || error.name === 'AbortError') return
       if (error.status === 401) handleSessionExpired()
       else if (!quiet) showToast('error', '无法载入完整日志', error.message)
+    } finally {
+      if (currentSession(token) && generation === detailGeneration && detail.value?.id === id) {
+        detailTimer.schedule(detailFinished.value ? 15000 : 1200)
+      }
     }
   }
 
@@ -303,7 +325,7 @@ export function useExecutions({
     const url =
       API + '/executions/' + executionId + '/artifacts/download?path=' + encodeURIComponent(file.path)
     try {
-      const response = await fetch(url, {
+      const response = await controllerFetch(url, {
         method: 'HEAD',
         credentials: 'include',
         cache: 'no-store',
@@ -360,12 +382,13 @@ export function useExecutions({
     executions.value = []; executionHistory.value = []; detail.value = null
     executionHistoryTotal.value = 0; executionHistoryPage.value = 1; executionHistoryError.value = ''
     stoppingExecution.value = null; stoppingBusy.value = false
-    Object.assign(executionFilters, { task_name: '', status: 'all', requester: '', date_from: '', date_to: '' })
+    executionHosts.value = []
+    Object.assign(executionFilters, { task_name: '', host: 'all', status: 'all', requester: '', date_from: '', date_to: '' })
     appliedFilters = { ...executionFilters }
   }
 
   watch(me, (user, previous) => { if (user !== previous) resetExecutionSession() }, { flush: 'sync' })
-  watch(() => detail.value?.id, () => { detailGeneration += 1; resetArtifactDownload() }, { flush: 'sync' })
+  watch(() => detail.value?.id, () => { detailTimer.stop(); detailGeneration += 1; resetArtifactDownload() }, { flush: 'sync' })
   onBeforeUnmount(() => { disposed = true; resetExecutionSession() })
 
   return {
@@ -377,6 +400,7 @@ export function useExecutions({
     executionHistoryTotalPages,
     executionHistoryStart,
     executionHistoryEnd,
+    executionHosts,
     executionFiltersActive,
     detailFinished,
     artifactFiles,

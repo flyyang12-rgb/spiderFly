@@ -1,4 +1,6 @@
 <script setup>
+import { controllerFetch, offline } from './lib/connection.js'
+import { useVisibleInterval } from './lib/useVisibleTimer.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AiMaintenance from './AiMaintenance.vue'
 import AiThreadPicker from './AiThreadPicker.vue'
@@ -30,7 +32,6 @@ let previousFocus = null
 let previousOverflow = ''
 const emptyThread = computed(() => Boolean(thread.value) && !thread.value.task_id && !thread.value.program && !thread.value.messages?.length && !thread.value.turns?.length && !thread.value.drafts?.length && (!thread.value.browser || (thread.value.browser.status === 'closed' && !thread.value.browser.row_count && !thread.value.browser.message)))
 const visibleDrafts = computed(() => showHistory.value ? thread.value?.drafts || [] : (thread.value?.drafts || []).slice(0, 1))
-let timer
 let alive = true
 let generation = 0
 let notifiedTaskId = null
@@ -88,7 +89,7 @@ watch(() => [thread.value?.id, thread.value?.messages?.at(-1)?.id, thread.value?
 })
 
 async function api(path, body, method) {
-  const response = await fetch('/api/ai' + path, { credentials: 'include', method: method || (body ? 'POST' : 'GET'),
+  const response = await controllerFetch('/api/ai' + path, { credentials: 'include', method: method || (body ? 'POST' : 'GET'),
     headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
   const value = await response.json()
   if (!response.ok) throw new Error(typeof value.detail === 'string' ? value.detail : 'AI 请求失败，请重试')
@@ -164,7 +165,7 @@ function composeKeydown(event) {
 }
 
 async function send() {
-  if (!canSend.value) return
+  if (offline.value || !canSend.value) return
   busy.value = true
   error.value = ''
   try {
@@ -196,7 +197,7 @@ async function preview(draft) {
 async function useDraft(draft) {
   try {
     if (thread.value.task_id) {
-      const response=await fetch(`/api/task-versions/tasks/${thread.value.task_id}/drafts/${draft.id}`,{method:'POST',credentials:'include'})
+      const response=await controllerFetch(`/api/task-versions/tasks/${thread.value.task_id}/drafts/${draft.id}`,{method:'POST',credentials:'include'})
       const result=await response.json();if(!response.ok)throw new Error(result.detail||'更新失败')
       await load();return
     }
@@ -222,13 +223,13 @@ onMounted(async () => {
     }
     if (!alive) return
     if (document.activeElement === dialog.value) composer.value?.focus()
-    timer = window.setInterval(async () => {
-      if (!alive || !thread.value || busy.value) return
-      try { await load() } catch (cause) { if (alive) error.value = cause.message }
-    }, 1800)
   } catch (cause) { error.value = cause.message }
 })
-onBeforeUnmount(() => { alive = false; generation++; window.clearInterval(timer); document.body.style.overflow = previousOverflow; if (previousFocus?.isConnected) previousFocus.focus() })
+useVisibleInterval(async () => {
+  if (!alive || !thread.value || busy.value) return
+  try { await load() } catch (cause) { if (alive) error.value = cause.message }
+}, 1800)
+onBeforeUnmount(() => { alive = false; generation++; document.body.style.overflow = previousOverflow; if (previousFocus?.isConnected) previousFocus.focus() })
 </script>
 
 <template>
@@ -238,7 +239,7 @@ onBeforeUnmount(() => { alive = false; generation++; window.clearInterval(timer)
         <h2 id="ai-title">AI 助手</h2>
         <div v-if="!taskId" class="ai-history">
           <AiThreadPicker :threads="threads" :selected-id="thread?.id" :current-title="emptyThread ? '新对话' : thread?.title" :disabled="busy" @select="selectThread" @delete="deleteThread" />
-          <button class="ai-new-thread" type="button" :disabled="busy" @click="newThread"><span aria-hidden="true">＋</span>新对话</button>
+          <button class="ai-new-thread" type="button" :disabled="offline || busy" @click="newThread"><span aria-hidden="true">＋</span>新对话</button>
         </div>
         <button v-if="hasOutput" ref="outputToggle" class="ai-output-toggle" type="button" :aria-expanded="showOutput" aria-controls="ai-output-panel" @click="showOutput = !showOutput">{{ showOutput ? '收起结果' : thread?.browser?.status === 'waiting_user' ? '需要处理' : '草稿与结果' }}</button>
         <button class="modal-close" type="button" aria-label="关闭 AI 助手" @click="emit('close')">×</button>
@@ -265,16 +266,16 @@ onBeforeUnmount(() => { alive = false; generation++; window.clearInterval(timer)
             </details>
           </div>
           <p v-if="turnError && turnError !== error" class="ai-turn-error" role="alert">{{ turnError }}</p>
-          <form class="ai-compose" @submit.prevent="send">
+          <form class="ai-compose" @submit.prevent="!offline && send()">
             <AiProgramUpload ref="programUpload" :thread-id="thread?.id" :program="thread?.program" :readonly="Boolean(thread?.task_id)" :disabled="busy || Boolean(active)" @busy="value => busy = value" @changed="load()" @error="value => error = value" />
             <textarea ref="composer" v-model="message" rows="2" maxlength="12000" aria-label="任务需求" aria-describedby="ai-compose-hint" placeholder="描述任务或继续提问…" :disabled="!thread" @keydown="composeKeydown"></textarea>
             <div class="ai-compose-footer">
               <span id="ai-compose-hint" class="ai-compose-hint">Enter 发送 · Shift+Enter 换行</span>
               <span v-if="latest && latest.status !== 'completed'" class="ai-status" aria-live="polite"><i :class="{ active: Boolean(active) }" aria-hidden="true"></i>{{ active?.stop_requested ? '正在停止…' : labels[latest.status] }}</span>
               <div class="ai-compose-actions">
-                <button v-if="!thread?.task_id" class="button secondary ai-upload-action" type="button" :disabled="!thread || busy || Boolean(active)" @click="programUpload?.open()">{{ programUpload?.uploading ? '正在上传…' : thread?.program ? '更换程序' : '上传 PY / ZIP' }}</button>
-                <button v-if="active" class="button secondary ai-send" type="button" :disabled="active.stop_requested" @click="stop">停止</button>
-                <button v-else class="button primary ai-send" type="submit" :disabled="!canSend">发送 <span aria-hidden="true">↑</span></button>
+                <button v-if="!thread?.task_id" class="button secondary ai-upload-action" type="button" :disabled="offline || (!thread || busy || Boolean(active))" @click="programUpload?.open()">{{ programUpload?.uploading ? '正在上传…' : thread?.program ? '更换程序' : '上传 PY / ZIP' }}</button>
+                <button v-if="active" class="button secondary ai-send" type="button" :disabled="offline || active.stop_requested" @click="stop">停止</button>
+                <button v-else class="button primary ai-send" type="submit" :disabled="offline || !canSend">发送 <span aria-hidden="true">↑</span></button>
               </div>
             </div>
           </form>
@@ -290,8 +291,8 @@ onBeforeUnmount(() => { alive = false; generation++; window.clearInterval(timer)
               <p v-if="thread.browser.url" class="ai-browser-url">{{ thread.browser.url }}</p>
             </details>
             <div v-if="['open', 'waiting_user', 'native'].includes(thread.browser.status)" class="ai-draft-actions">
-              <button v-if="thread.browser.status === 'waiting_user'" class="button primary" :disabled="busy || Boolean(active)" @click="browserAction('resume')">继续</button>
-              <button class="button ghost" :disabled="busy" @click="browserAction('close')">{{ thread.browser.status === 'native' ? '结束采集' : '关闭浏览器' }}</button>
+              <button v-if="thread.browser.status === 'waiting_user'" class="button primary" :disabled="offline || (busy || Boolean(active))" @click="browserAction('resume')">继续</button>
+              <button class="button ghost" :disabled="offline || busy" @click="browserAction('close')">{{ thread.browser.status === 'native' ? '结束采集' : '关闭浏览器' }}</button>
             </div>
           </section>
           <template v-if="thread?.drafts?.length">
@@ -303,7 +304,7 @@ onBeforeUnmount(() => { alive = false; generation++; window.clearInterval(timer)
               <div v-if="draft.trial?.files?.length" class="ai-links"><a v-for="file in draft.trial.files" :key="file" :href="`/api/ai/collection-trials/${draft.trial.id}/files/${encodeURIComponent(file)}`">{{ file }}</a></div>
               <details v-if="draft.trial?.log" class="ai-disclosure"><summary>试跑日志</summary><pre class="ai-trial-log">{{ draft.trial.log }}</pre></details>
               <details v-if="draft.description" class="ai-disclosure"><summary>草稿说明</summary><p>{{ draft.description }}</p></details>
-              <div class="ai-draft-actions"><button class="button secondary" :disabled="Boolean(active)" @click="useDraft(draft)">{{ thread?.task_id ? '提交并验证' : '使用草稿' }}</button><button class="button ghost" @click="preview(draft)">查看代码</button></div>
+              <div class="ai-draft-actions"><button class="button secondary" :disabled="offline || Boolean(active)" @click="useDraft(draft)">{{ thread?.task_id ? '提交并验证' : '使用草稿' }}</button><button class="button ghost" @click="preview(draft)">查看代码</button></div>
               <details class="ai-disclosure ai-downloads"><summary>下载文件</summary><div class="ai-links"><a :href="`/api/ai/drafts/${draft.id}/download`">Python 脚本</a><a :href="`/api/ai/drafts/${draft.id}/download?file=requirements.txt`">依赖清单</a></div></details>
             </article>
             <button v-if="thread.drafts.length > 1" class="button ghost ai-history-toggle" :aria-expanded="showHistory" @click="showHistory = !showHistory">{{ showHistory ? '收起历史' : `历史草稿（${thread.drafts.length - 1}）` }}</button>

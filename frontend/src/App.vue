@@ -1,4 +1,5 @@
 <script setup>
+import { offline } from './lib/connection.js'
 import { useWorkspace } from './workspace/useWorkspace'
 import AiAssistant from './AiAssistant.vue'
 import MaintenanceNotices from './MaintenanceNotices.vue'
@@ -6,7 +7,6 @@ import LoginPage from './features/auth/LoginPage.vue'
 import ActiveQueue from './features/executions/ActiveQueue.vue'
 import OverviewPage from './pages/OverviewPage.vue'
 import TaskCenterPage from './features/taskCenter/TaskCenterPage.vue'
-import SchedulePage from './features/schedule/SchedulePage.vue'
 import RunHistoryPage from './features/executions/RunHistoryPage.vue'
 import ServiceSettingsPage from './features/settings/ServiceSettingsPage.vue'
 import AuditPage from './features/members/AuditPage.vue'
@@ -19,6 +19,7 @@ import DeleteTaskDialog from './features/tasks/DeleteTaskDialog.vue'
 import MemberEditor from './features/members/MemberEditor.vue'
 import DeleteMemberDialog from './features/members/DeleteMemberDialog.vue'
 import PasswordDialog from './features/auth/PasswordDialog.vue'
+import ConnectionNotice from './components/ConnectionNotice.vue'
 import ToastNotice from './components/ToastNotice.vue'
 
 const {
@@ -146,10 +147,10 @@ function closeAccountMenu(event) {
             aria-label="修改密码"
             title="修改密码"
             @click="changePasswordOpen = true"
-          >
+           :disabled="offline">
             ✎
           </button>
-          <button type="button" aria-label="退出登录" title="退出登录" @click="logout">↪</button>
+          <button type="button" aria-label="退出登录" title="退出登录" @click="logout" :disabled="offline">↪</button>
         </span>
       </div>
     </aside>
@@ -173,7 +174,7 @@ function closeAccountMenu(event) {
             @open-remote-run="openRemoteRun"
             @notify="(title, message) => showToast('info', title, message)"
           />
-          <span v-if="view === 'overview' || view === 'runtime'" class="live-state"
+          <span v-if="view === 'overview' || view === 'runtime'" class="live-state" :style="offline ? { visibility: 'hidden' } : null"
             ><i class="status-dot" :class="runningExecution ? 'running' : 'success'"></i
             >{{ runningExecution ? '主控运行中' : '主控空闲' }}</span
           >
@@ -181,8 +182,8 @@ function closeAccountMenu(event) {
             <summary aria-label="我的账号"><span class="avatar">{{ (me.display_name || me.username).slice(0, 1) }}</span></summary>
             <div class="account-popover">
               <strong>{{ me.display_name || me.username }}</strong><small>{{ roleLabel(me.role) }}</small>
-              <button v-if="canChangePassword" type="button" @click="closeAccountMenu($event); changePasswordOpen = true">修改密码</button>
-              <button type="button" @click="closeAccountMenu($event); logout()">退出登录</button>
+              <button v-if="canChangePassword" type="button" @click="closeAccountMenu($event); changePasswordOpen = true" :disabled="offline">修改密码</button>
+              <button type="button" @click="closeAccountMenu($event); logout()" :disabled="offline">退出登录</button>
             </div>
           </details>
         </div>
@@ -224,8 +225,6 @@ function closeAccountMenu(event) {
         <TaskCenterPage v-else-if="view === 'tasks'" />
         <LocalAutomationsPage v-else-if="view === 'local-automations'" :key="me.id" />
 
-        <SchedulePage v-else-if="view === 'runtime' && runtimeTab === 'queue'" />
-
         <RunHistoryPage v-else-if="view === 'runtime' && runtimeTab === 'executions'" />
 
         <ServiceSettingsPage v-else-if="view === 'management' && managementTab === 'services' && isAdmin" :key="me.id" @session-expired="handleSessionExpired" />
@@ -266,5 +265,6 @@ function closeAccountMenu(event) {
     <PasswordDialog v-if="changePasswordOpen && canChangePassword" />
   </div>
 
+  <ConnectionNotice />
   <ToastNotice v-if="toast.visible" />
 </template>

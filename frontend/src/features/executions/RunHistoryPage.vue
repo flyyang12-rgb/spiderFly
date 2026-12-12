@@ -1,34 +1,17 @@
 <script setup>
-import { computed, nextTick, provide, ref } from 'vue'
-import { useWorkspaceContext } from '../../workspace/context'
 import ExecutionHistory from './ExecutionHistory.vue'
-import WorkflowHistory from '../workflows/WorkflowHistory.vue'
-
-const workspace = useWorkspaceContext()
-const kind = workspace.runHistoryKind || ref('task')
-const historyComponent = computed(() => kind.value === 'workflow' ? WorkflowHistory : ExecutionHistory)
-const page = ref(null)
-provide('spiderfly-history-filters-expanded', ref(false))
-async function restoreTypeFocus() {
-  await nextTick()
-  page.value?.querySelector('[data-record-type]')?.focus()
-}
 </script>
 
 <template>
-  <section ref="page" class="view-stack run-history-page">
-    <KeepAlive>
-      <component :is="historyComponent">
-        <template #scope>
-          <label class="filter-field"><span>记录类型</span>
-            <select v-model="kind" data-record-type @change="restoreTypeFocus"><option value="task">任务执行</option><option value="workflow">流程整轮</option></select>
-          </label>
-        </template>
-        <template #scope-help>
-          <details class="run-history-help"><summary>记录范围</summary><p>任务执行包括工作流步骤。选择“流程整轮”可查看整个流程。远程记录在“宿主机”页。</p></details>
-        </template>
-      </component>
-    </KeepAlive>
+  <section class="view-stack run-history-page">
+    <ExecutionHistory>
+      <template #scope-help>
+        <details class="run-history-help">
+          <summary>记录范围</summary>
+          <p>按北京时间查询主控和远程电脑的提交记录。已永久删除的电脑及其记录不在此显示。普通成员只能查看已开始的远程运行摘要。</p>
+        </details>
+      </template>
+    </ExecutionHistory>
   </section>
 </template>
 

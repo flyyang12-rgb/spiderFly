@@ -10,6 +10,7 @@ from ..services.host_dispatch import HEARTBEAT_TIMEOUT
 
 _lan = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
 _recent = {}
+_ego = {}
 _lock = Lock()
 
 
@@ -30,16 +31,36 @@ def _peer(request: Request):
     return None
 
 
-def heartbeat(request: Request, host_id: int):
+def heartbeat(request: Request, host_id: int, ego_status: str | None = None):
     addr = _peer(request)
     now = monotonic()
     with _lock:
+        for key in [key for key, (_, expiry) in _ego.items() if expiry <= now]:
+            del _ego[key]
+        if ego_status:
+            _ego[host_id] = (ego_status, now + HEARTBEAT_TIMEOUT)
+        else:
+            _ego.pop(host_id, None)
         for key in [key for key, (_, expiry) in _recent.items() if expiry <= now]:
             del _recent[key]
         if addr is None:
             _recent.pop(host_id, None)
         else:
             _recent[host_id] = (addr, now + HEARTBEAT_TIMEOUT)
+
+
+def ego_enabled(host: dict) -> bool:
+    return (host["approval_status"] == "approved" and host["online"] and host["supports_ego_probe"]
+            and host["interactive_session"] and host["dispatch_enabled"] and host["agent_dispatch_enabled"]
+            and not host["upgrade_pending"])
+
+
+def ego_status(host: dict) -> str | None:
+    if not ego_enabled(host):
+        return None
+    with _lock:
+        report = _ego.get(host["id"])
+        return report[0] if report and report[1] > monotonic() else None
 
 
 def viewer(request: Request, hosts: list[dict]) -> dict:

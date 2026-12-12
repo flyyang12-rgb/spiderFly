@@ -1,4 +1,5 @@
 <script setup>
+import UiSelect from '../../components/UiSelect.vue'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { request } from '../../lib/api'
 import { cronPresets } from '../../lib/constants'
@@ -61,10 +62,7 @@ onBeforeUnmount(invalidate)
   <div class="cron-editor">
     <label class="field">
       <span>常用计划</span>
-      <select :value="preset" :disabled="disabled" @change="$event.target.value && updateExpression($event.target.value)">
-        <option value="">自定义</option>
-        <option v-for="item in cronPresets" :key="item.value" :value="item.value">{{ item.label }}</option>
-      </select>
+      <UiSelect :model-value="preset" label="常用计划" :disabled="disabled" :options="[{value:'',label:'自定义'}, ...cronPresets]" @update:model-value="value => value &amp;&amp; updateExpression(value)" />
     </label>
     <label class="field" :for="fieldId">
       <span>Cron 表达式</span>
