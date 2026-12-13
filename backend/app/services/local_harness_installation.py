@@ -13,8 +13,6 @@ except ImportError:
 
 PROGRAMS = {
     'codex': {'name': r'(?:OpenAI\s+)?Codex(?:\s+\d.*)?', 'exe': 'Codex.exe', 'folder': 'Codex', 'commands': ('codex',), 'scheme': 'codex'},
-    'deepseek-harness': {'name': r'DeepSeek Harness(?:\s+\d.*)?', 'exe': 'DeepSeek Harness.exe', 'folder': 'DeepSeek Harness', 'commands': ('dsh', 'deepseek-harness'), 'scheme': 'dsh'},
-    'qoder-cn': {'name': r'Qoder CN(?:\s+\d.*)?', 'exe': 'Qoder CN.exe', 'folder': 'Qoder CN', 'commands': ('qoder-cn',), 'scheme': 'qoder-cn'},
 }
 
 
@@ -97,8 +95,6 @@ def snapshot():
                     candidates[identity].append(Path(executable))
             for base in (local, local / 'Programs'):
                 candidates[identity].append(base / program['folder'] / program['exe'])
-            if identity == 'qoder-cn':
-                candidates[identity].append(local / 'Qoder CN/Qoder CN Launcher/Qoder CN Launcher.exe')
         except OSError:
             unknown.add(identity)
     if winreg is not None:

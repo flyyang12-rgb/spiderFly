@@ -114,7 +114,7 @@ def list_executions(
         SELECT
             e.id, e.task_id, e.status, e.trigger_source, e.requested_by,
             e.started_at, e.ended_at, e.duration_ms, e.exit_code,
-            e.error_message, e.notification_status, e.notification_error,
+            e.error_message,
             e.created_at, t.name AS task_name, t.app_name,
             COALESCE(u.display_name, u.username, '系统调度') AS requested_by_name,
             CASE WHEN e.status = 'pending' THEN (
@@ -206,6 +206,8 @@ def get_execution(
         item.update(project_entry=display_name(project["entry"]), project_version=project["digest"][:12])
     item["maintenance"] = maintenance.execution_note(execution_id)
     item.pop("python_path_snapshot", None)
+    item.pop("notification_status", None)
+    item.pop("notification_error", None)
     if item.get("retryable") is not None:
         item["retryable"] = bool(item["retryable"])
     item["artifacts"] = (

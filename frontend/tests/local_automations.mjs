@@ -54,11 +54,11 @@ try {
   })
   await test('conversation links target the exact original Harness and run session', () => {
     const viewer = { can_open_local_apps: true }
-    assert.equal(conversationLink({ source_id: 'qoder-cn', family: 'qoder', latest_run: { session_id: 'run-A' } }, viewer).url, 'qoder-cn://chat/open?sessionId=run-A')
+    assert.equal(conversationLink({ source_id: 'qoder-cn', family: 'qoder', latest_run: { session_id: 'run-A' } }, viewer).url, null)
     assert.equal(conversationLink({ source_id: 'codex', family: 'codex', latest_run: { session_id: 'thread-B' } }, viewer).url, 'codex://threads/thread-B')
   })
   await test('unavailable, remote and unverified conversations never become desktop links', () => {
-    const task = { source_id: 'qoder-cn', family: 'qoder', latest_run: { session_id: 'run-A' } }
+    const task = { source_id: 'codex', family: 'codex', latest_run: { session_id: 'run-A' } }
     assert.equal(conversationLink(task, { can_open_local_apps: false }).url, null)
     assert.equal(conversationLink(task).url, null)
     assert.equal(conversationLink({ ...task, latest_run: null }, { can_open_local_apps: true }).url, null)
@@ -99,5 +99,43 @@ try {
     const task = { enabled: false, raw_status: 'ended', latest_run: { started_at: now.toISOString(), state: { kind: 'finished' } }, evaluation: { kind: 'success', label: '正常' } }
     assert.equal(todayPlan(task, now).label, '今日正常')
     assert.equal(todayPlan({ ...task, latest_run: { started_at: null, delivered_at: now.toISOString(), state: { kind: 'review' } }, evaluation: { kind: 'unknown', label: '待确认' } }, now).label, '今日待确认')
+  })
+  const { splitTables, projectUrl, watchRow, period, contextText, plainText, planLabel } = await server.ssrLoadModule('/src/features/localAutomations/watches.js')
+  const { folderTables } = await server.ssrLoadModule('/src/features/localAutomations/folderTables.js')
+  await test('project paths are encoded without injecting a prompt and table names deduplicate', () => {
+    const path = 'D:/项目/订单 & 退款'
+    const url = new URL(projectUrl(path))
+    assert.equal(url.searchParams.get('path'), path)
+    for (const invalid of ['D:/', '../other', 'D:/work/../project', '//network/path', 'https://example.org', 'D:/x?prompt=abc'])
+      assert.equal(projectUrl(invalid), '')
+    assert.equal(url.searchParams.size, 1)
+    assert.deepEqual(splitTables('订单，退款、订单'), ['订单','退款'])
+    assert.equal(period('工作日'), '每周')
+    assert.equal(period('单次'), '不定时')
+  })
+  await test('mixed cadences keep today’s failure count after recovery', () => {
+    const row = watchRow({ id:1, latest:{state:'success'}, failures:2, plans:[{frequency:'每日'},{frequency:'每周'}] }, true)
+    assert.equal(row.state.label, '成功')
+    assert.deepEqual(row.periods, ['每日','每周'])
+    assert.equal(row.failures, 2)
+    assert.match(contextText({ name:'测试', app_uuid:'uuid', tables:[] }, {job_uuid:'run'},[{text:'异常原因'}]), /异常原因/)
+  })
+  await test('display names and error summaries omit technical identifiers', () => {
+    const id = 'e5069754-7413-4323-a589-9901d0101161'
+    assert.equal(plainText('请求失败 (UUID: ' + id + ')'), '请求失败')
+    assert.equal(planLabel({frequency:'每月', rule:'0 0 8 1 * ?', name:'汇总'}), '每月 1 日 08:00 · 汇总')
+    assert.equal(planLabel({frequency:'每日', rule:'*/15 * * * *',name:'轮询'}),'每日 · 轮询')
+    const text = contextText({name:'汇总', app_uuid:id, tables:[]},{job_uuid:id},[{text:'下载失败，运行 UUID：'+id}])
+    assert.match(text,/下载失败/)
+    assert.ok(!text.includes(id) && !text.includes('UUID'))
+  })
+  await test('folder preview prefers AGENTS and never executes code', async () => {
+    const doc = { webkitRelativePath:'订单/AGENTS.md', size:41, text:async () => '涉及表：订单、退款、订单。' }
+    const code = { webkitRelativePath:'订单/code/main.py',size:42,name:'main.py',text:async () => 'INSERT INTO fact_orders (id) VALUES(1)' }
+    assert.deepEqual((await folderTables([doc,code],'D:/订单')).tables, ['订单','退款'])
+    doc.text = async () => '涉及表：待确认'
+    assert.deepEqual((await folderTables([doc,code],'D:/订单')).tables, ['fact_orders'])
+    doc.text = async () => '涉及表：不涉及'
+    assert.deepEqual((await folderTables([doc,code],'D:/订单')).tables, [])
   })
 } finally { await server.close() }

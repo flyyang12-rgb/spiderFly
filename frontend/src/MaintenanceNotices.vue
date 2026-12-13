@@ -1,4 +1,5 @@
 <script setup>
+import WorkspaceIcon from './components/WorkspaceIcon.vue'
 import { controllerFetch, offline } from './lib/connection.js'
 import { useVisibleInterval } from './lib/useVisibleTimer.js'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -68,7 +69,7 @@ useVisibleInterval(load, 6000)
 onBeforeUnmount(() => { alive = false })
 </script>
 <template>
-  <button ref="noticeTrigger" class="button ghost" type="button" @click="open = true; load()" :disabled="offline">运行提醒<span v-if="state.unread_count" class="notice-count">{{ state.unread_count }}</span></button>
+  <button ref="noticeTrigger" class="button ghost compact" type="button" @click="open = true; load()" :disabled="offline"><WorkspaceIcon name="bell" />运行提醒<span v-if="state.unread_count" class="notice-count">{{ state.unread_count }}</span></button>
   <div v-if="open" class="modal-layer notices-layer" @mousedown.self="open = false">
     <section ref="noticeDialog" class="notices-dialog" role="dialog" aria-modal="true" aria-labelledby="maintenance-notices-title" tabindex="-1" @keydown="noticeKeydown">
       <header class="notices-header"><h2 id="maintenance-notices-title">运行提醒</h2><button type="button" class="modal-close" aria-label="关闭运行提醒" @click="open = false">×</button></header>

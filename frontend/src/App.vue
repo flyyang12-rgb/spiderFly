@@ -1,4 +1,5 @@
 <script setup>
+import { ref, watch } from 'vue'
 import { offline } from './lib/connection.js'
 import { useWorkspace } from './workspace/useWorkspace'
 import AiAssistant from './AiAssistant.vue'
@@ -66,6 +67,10 @@ const {
   view,
 } = useWorkspace()
 
+// Keep only the last count for this session. Desktop sources are read on their own page.
+const automationIssues = ref(0)
+watch(() => me.value?.id, () => { automationIssues.value = 0 }, { flush: 'sync' })
+
 const initialRemoteRun = Number(new URLSearchParams(window.location.search).get('remote_run'))
 const navIcons = {
   'local-automations': 'M4 5h16v14H4z M8 3v4 M16 3v4 M4 10h16 M9 14l2 2 4-4',
@@ -123,7 +128,8 @@ function closeAccountMenu(event) {
           :key="item.id"
           type="button"
           :aria-label="item.label"
-          :title="item.label"
+          :title="item.id === 'local-automations' && automationIssues ? '上次读取有 ' + automationIssues + ' 项异常' : item.label"
+          :aria-describedby="item.id === 'local-automations' && automationIssues ? 'automation-issues' : undefined"
           :class="{ active: view === item.id }"
           :aria-current="view === item.id ? 'page' : undefined"
           @click="navigateTo(item.id)"
@@ -131,6 +137,9 @@ function closeAccountMenu(event) {
           <svg class="nav-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="navIcons[item.id]" /></svg>
           <span>{{ item.label }}</span>
           <i v-if="item.id === 'runtime' && activeExecutions.length">{{ activeExecutions.length }}</i>
+          <i v-if="item.id === 'local-automations' && automationIssues" id="automation-issues" class="issue-count">
+            <span class="sr-only">上次读取有</span>{{ automationIssues }}<span class="sr-only">项异常</span>
+          </i>
         </button>
       </nav>
 
@@ -189,30 +198,22 @@ function closeAccountMenu(event) {
         </div>
       </header>
 
-      <nav v-if="view === 'runtime'" class="center-tabs" aria-label="运行中心功能">
-        <button
-          v-for="tab in runtimeTabs"
-          :key="tab.id"
-          type="button"
-          :class="{ active: runtimeTab === tab.id }"
-          :aria-current="runtimeTab === tab.id ? 'page' : undefined"
-          @click="runtimeTab = tab.id"
-        >
-          {{ tab.label }}
-          <i v-if="tab.id === 'active' && activeExecutions.length">{{ activeExecutions.length }}</i>
-        </button>
-      </nav>
-      <nav v-else-if="view === 'management' && isAdmin" class="management-tabs" aria-label="管理中心功能">
-        <div class="management-tab-list">
-          <button
-            v-for="tab in managementTabs"
-            :key="tab.id"
-            type="button"
-            :aria-current="managementTab === tab.id ? 'page' : undefined"
-            @click="managementTab = tab.id"
-          >{{ tab.label }}</button>
-        </div>
-      </nav>
+      <div v-if="view === 'runtime' || (view === 'management' && isAdmin)" class="center-header">
+        <nav v-if="view === 'runtime'" class="center-tabs" aria-label="运行中心功能">
+          <button v-for="tab in runtimeTabs" :key="tab.id" type="button"
+            :aria-current="runtimeTab === tab.id ? 'page' : undefined" @click="runtimeTab = tab.id">
+            {{ tab.label }}
+            <span v-if="tab.id === 'active' && activeExecutions.length">{{ activeExecutions.length }}</span>
+          </button>
+        </nav>
+        <nav v-else class="center-tabs management-tabs management-tab-list" aria-label="管理中心功能">
+          <button v-for="tab in managementTabs" :key="tab.id" type="button"
+            :aria-current="managementTab === tab.id ? 'page' : undefined" @click="managementTab = tab.id">
+            {{ tab.label }}
+          </button>
+        </nav>
+        <div id="center-tools"></div>
+      </div>
 
       <div v-if="loading" class="loading-panel" role="status">
         <span class="spinner"></span>正在载入…
@@ -223,7 +224,8 @@ function closeAccountMenu(event) {
         <OverviewPage v-if="view === 'overview'" />
 
         <TaskCenterPage v-else-if="view === 'tasks'" />
-        <LocalAutomationsPage v-else-if="view === 'local-automations'" :key="me.id" />
+        <LocalAutomationsPage v-else-if="view === 'local-automations'" :key="me.id"
+          @issue-count="automationIssues = $event" />
 
         <RunHistoryPage v-else-if="view === 'runtime' && runtimeTab === 'executions'" />
 

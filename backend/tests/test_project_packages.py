@@ -122,7 +122,7 @@ class ProjectSchedulingTests(unittest.IsolatedAsyncioTestCase):
         created = result.json()
         app_id, task = created['id'], created['task']
         task_id = task['id']
-        self.assertFalse(task['notify_on_success'])
+        self.assertNotIn('notify_on_success',task)
         self.assertEqual(task['project_entry'], 'report/jobs/start.py')
         self.assertEqual(self.upload('项目定时', 'project-scheduled-001').json()['task']['id'], task_id)
         await environments.build_environment(app_id)
@@ -145,7 +145,7 @@ class ProjectSchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((detail['trigger_source'], detail['status']), ('schedule', 'success'), detail)
         self.assertEqual(detail['project_entry'], task['project_entry'])
         self.assertTrue(detail['project_version'])
-        self.assertEqual(detail['notification_status'], 'disabled')
+        self.assertNotIn('notification_status', detail)
         self.assertIn('DAILY:12', detail['stdout'])
         self.assertEqual(detail['artifacts']['files'][0]['path'], 'report.txt')
 

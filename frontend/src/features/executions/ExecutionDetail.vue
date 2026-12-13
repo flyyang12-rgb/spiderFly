@@ -17,7 +17,6 @@ const {
   formatDuration,
   formatFileSize,
   isAdmin,
-  notificationLabel,
   openExecution,
   requesterName,
   statusLabel,
@@ -87,7 +86,6 @@ onBeforeUnmount(() => {
           <span>项目入口 <strong>{{ detail.project_entry }}</strong></span>
           <span>项目版本 <code>{{ detail.project_version }}</code></span>
         </template>
-        <span v-else>飞书 <strong>{{ notificationLabel(detail.notification_status) }}</strong></span>
       </div>
       <div class="modal-body log-body">
         <CollectionProgress v-if="detail.collection_progress" :progress="detail.collection_progress" :status="detail.status" />
@@ -192,12 +190,6 @@ onBeforeUnmount(() => {
         <div v-if="detail.stderr || (detail.error_message && detail.status !== 'pending')">
           <span class="log-label danger-text">错误日志</span>
           <pre class="error-log" tabindex="0">{{ detail.stderr || detail.error_message }}</pre>
-        </div>
-        <div v-if="detail.notification_error" class="notice warning">
-          <span class="notice-icon">!</span>
-          <div>
-            <strong>飞书通知未发送</strong><small>{{ detail.notification_error }}</small>
-          </div>
         </div>
       </div>
       <footer>

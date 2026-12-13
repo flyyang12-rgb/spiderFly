@@ -52,7 +52,7 @@ try {
   })
   const externalChanges = {
     name: '他人改名', description: '他人说明', app_id: 9, timeout_seconds: 1200,
-    enabled: false, notify_on_success: true, notify_on_failure: true, failure_screenshot: true,
+    enabled: false,
     target_host_id: 2, trigger_type: 'weekly', trigger_config: { time: '10:00' },
   }
   for (const [field, value] of Object.entries(externalChanges)) {

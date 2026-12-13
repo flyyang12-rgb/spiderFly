@@ -639,7 +639,6 @@ async def run_managed_execution(execution_id, task, control):
     if owned and cleanup_error and outcome.status == 'success':
         outcome = ResolvedOutcome(status='failed', error_message=cleanup_error, result_code='CLEANUP_UNCONFIRMED')
     await runner._finalize(execution_id, task['id'], outcome, int((time.monotonic()-started)*1000), result['exit_code'] if result else None)
-    await runner._send_notification(execution_id, task, outcome.status, int((time.monotonic()-started)*1000), outcome.error_message or outcome.result_message, outcome.result_code)
     if owned:
         native_process.mark_runner_returned(execution_id)
 

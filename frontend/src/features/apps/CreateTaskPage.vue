@@ -33,7 +33,7 @@ function submit() {
               :aria-describedby="taskNameConflict ? formId + '-name-hint' : undefined"
               @input="appForm.name_from_file = false" maxlength="100" required placeholder="例如：财务日报" />
           </label>
-          <TaskRunSettings :form="appForm" :hosts="targetHosts" :hosts-loading="targetHostsLoading" :project="project" :show-notifications="!project" :disabled="disabled || uploading || uploadUncertain" :identity="uploadKey" creating @unauthorized="handleSessionExpired">
+          <TaskRunSettings :form="appForm" :hosts="targetHosts" :hosts-loading="targetHostsLoading" :project="project" :disabled="disabled || uploading || uploadUncertain" :identity="uploadKey" creating @unauthorized="handleSessionExpired">
             <template #program>
               <label class="upload-file-card required-file script-upload" :class="{ selected: appForm.script }">
                 <input :key="uploadKey" type="file" accept=".py,.zip,text/x-python,application/zip" @change="selectScript" />

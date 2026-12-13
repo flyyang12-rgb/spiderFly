@@ -154,6 +154,12 @@ def check(browser, url, password):
     in_runtime = False
     calls.clear()
     click('管理中心')
+    tabs = page.get_by_role('navigation', name='管理中心功能')
+    expect(tabs.get_by_role('button')).to_have_text(['宿主机', '管理配置', '操作审计'])
+    expect(tabs.locator('[aria-current="page"]')).to_have_text('宿主机')
+    expect(page.get_by_role('region', name='宿主机管理')).to_be_visible()
+    assert not calls['/api/users'], calls
+    click('管理配置')
     assert calls['/api/users'] == 1, calls
     tick(15000)
     assert calls['/api/users'] == 1 and not calls[overview] and not calls[tasks], calls

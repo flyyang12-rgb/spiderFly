@@ -6,6 +6,7 @@ const props = defineProps({
   modelValue: { default: '' },
   options: { type: Array, default: () => [] },
   label: String,
+  searchPlaceholder: String,
   placeholder: { type: String, default: '请选择' },
   disabled: Boolean,
   required: Boolean,
@@ -19,7 +20,13 @@ const current = ref(-1)
 const menuStyle = ref({})
 const id = useId()
 const selected = computed(() => props.options.find(option => String(option.value) === String(props.modelValue)))
-const enabled = computed(() => props.options.map((option, index) => option.disabled ? -1 : index).filter(index => index >= 0))
+const query = ref('')
+const filter = ref(null)
+const choices = computed(() => {
+  const text = query.value.trim().toLowerCase()
+  return text ? props.options.filter(item => (item.label + ' ' + item.value).toLowerCase().includes(text)) : props.options
+})
+const enabled = computed(() => choices.value.map((option, index) => option.disabled ? -1 : index).filter(index => index >= 0))
 let search = ''
 let searchTimer
 
@@ -54,6 +61,7 @@ function outside(event) {
 function close(restore = false) {
   if (!open.value) return
   open.value = false
+  query.value = ''
   document.removeEventListener('pointerdown', outside, true)
   window.removeEventListener('resize', place)
   window.removeEventListener('scroll', place, true)
@@ -75,7 +83,7 @@ async function show(index) {
   place()
   if (!open.value) return
   menu.value.showPopover()
-  menu.value.focus({ preventScroll: true })
+  ;(filter.value || menu.value).focus({ preventScroll: true })
   scroll()
   document.addEventListener('pointerdown', outside, true)
   window.addEventListener('resize', place)
@@ -83,14 +91,15 @@ async function show(index) {
 }
 
 function choose(index) {
-  const option = props.options[index]
+  const option = choices.value[index]
   if (unavailable() || !option || option.disabled) return
   emit('update:modelValue', option.value)
   close(true)
 }
 
 function keydown(event) {
-  if (unavailable()) return
+  if (unavailable() || event.isComposing) return
+  if (event.target === filter.value && !['Tab', 'Enter', 'Escape', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
   if (event.key === 'Tab') {
     close(true)
     return
@@ -139,12 +148,12 @@ function keydown(event) {
 watch(() => props.disabled, value => { if (value) close() })
 watch(() => props.modelValue, () => {
   if (open.value) {
-    current.value = props.options.indexOf(selected.value)
+    current.value = choices.value.indexOf(selected.value)
     if (!enabled.value.includes(current.value)) current.value = enabled.value[0] ?? -1
     nextTick(scroll)
   }
 })
-watch(() => props.options, (options, previous) => {
+watch(choices, (options, previous) => {
   if (!open.value) return
   // Refreshing status text must not scroll a long list back to its active row.
   if (options !== previous && options.length === previous?.length && options.every((option, index) => {
@@ -180,7 +189,10 @@ onBeforeUnmount(() => {
     </button>
     <div v-if="open" :id="id" ref="menu" class="ui-select-menu" popover="manual" :style="menuStyle"
       role="listbox" :aria-label="label" :aria-activedescendant="current >= 0 ? id + '-' + current : undefined" tabindex="-1">
-      <div v-for="(option, index) in options" :id="id + '-' + index" :key="String(option.value)"
+      <div v-if="searchPlaceholder" class="ui-select-search">
+        <input ref="filter" v-model="query" type="search" autocomplete="off" :placeholder="searchPlaceholder" :aria-label="searchPlaceholder">
+      </div>
+      <div v-for="(option, index) in choices" :id="id + '-' + index" :key="String(option.value)"
         class="ui-select-option" role="option" :aria-selected="String(option.value) === String(modelValue)"
         :aria-disabled="Boolean(option.disabled)" :data-active="index === current"
         @pointermove="!option.disabled && (current = index)" @pointerdown.prevent
@@ -188,7 +200,7 @@ onBeforeUnmount(() => {
         <slot name="option" :option="option"><span>{{ option.label }}</span></slot>
         <b v-if="String(option.value) === String(modelValue)" aria-hidden="true">✓</b>
       </div>
-      <p v-if="!options.length">暂无选项</p>
+      <p v-if="!choices.length">暂无选项</p>
     </div>
   </div>
 </template>
@@ -205,6 +217,9 @@ onBeforeUnmount(() => {
 .ui-select-trigger[aria-expanded="true"] i { transform: translateY(2px) rotate(225deg); }
 .ui-select-trigger:disabled { background: var(--surface-subtle); color: var(--muted); cursor: not-allowed; }
 .ui-select-menu { position: fixed; inset: auto; margin: 0; box-sizing: border-box; overflow: auto; overscroll-behavior: contain; padding: 5px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); box-shadow: 0 8px 24px #1b372317; outline: none; font-family: inherit; }
+.ui-select-search { position:sticky; top:-5px; background:var(--surface); padding:4px 4px 8px; }
+.ui-select-search input { width:100%; height:36px; padding:0 10px; border:1px solid var(--border); border-radius:7px; font:inherit; }
+.ui-select-search + .ui-select-option, .ui-select-search ~ .ui-select-option { scroll-margin-top:48px; }
 .ui-select-menu::backdrop { background: transparent; pointer-events: none; }
 .ui-select-option { display: flex; justify-content: space-between; gap: 12px; min-height: 38px; padding: 8px 10px; border-radius: 6px; font-size: var(--workspace-body, 15px); line-height: 1.5; cursor: pointer; }
 .ui-select-option > span { min-width: 0; overflow-wrap: anywhere; }

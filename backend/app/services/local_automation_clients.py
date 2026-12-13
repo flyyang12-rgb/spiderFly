@@ -30,13 +30,17 @@ def accept(host_id, payload):
         if payload.get('format') != 1 or not isinstance(payload.get('machine'), str) or not 1 <= len(payload['machine']) <= 128:
             raise ValueError()
         sources, tasks = payload['sources'], payload['tasks']
-        if not isinstance(sources, list) or len(sources) != 3 or not isinstance(tasks, list) or len(tasks) > 1000:
+        if not isinstance(sources, list) or len(sources) not in (1, 3) or not isinstance(tasks, list) or len(tasks) > 1000:
             raise ValueError()
-        if {source['id'] for source in sources} != set(SOURCE_FAMILIES):
+        if {source['id'] for source in sources} != ({'codex'} if len(sources) == 1 else set(SOURCE_FAMILIES)):
             raise ValueError()
         for source in sources:
             if source['family'] != SOURCE_FAMILIES[source['id']]:
                 raise ValueError()
+        # Older Agents send all three readers. Drop retired sources before storage/review.
+        sources = [s for s in sources if s['id'] == 'codex']
+        tasks = [t for t in tasks if t['source_id'] not in ('deepseek-harness', 'qoder-cn')]
+        payload = {**payload, 'sources': sources, 'tasks': tasks}
         seen = set()
         for task in tasks:
             identity = (task['source_id'], task['id'])

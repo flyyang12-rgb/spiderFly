@@ -11,14 +11,14 @@
 
 ## 职责边界
 
-- 平台位于 `backend/app/` 和 `frontend/src/`，负责账号、任务、队列、环境、版本、AI 和通知。
+- 平台位于 `backend/app/` 和 `frontend/src/`，负责账号、任务、队列、环境、版本、AI 和站内提醒。
 - 业务直接编写普通 Python 脚本，示例位于 `examples/` 和 `sample_scripts/`。不得导入平台 app、配置或数据库。
 - 指令块、衍生运行库、兼容 wheel 和安装分支全部移除；不重新加入注册表、字符串调度或私有文件处理包。
 - 第三方依赖按实际用途声明；本次输入、产物和回执通过平台环境变量提供。
 - 当前发布代码仍由单台 Windows 宿主机串行执行任务。工作区已开始局域网 Agent 增量：`api/hosts.py`、`services/host_dispatch.py`、独立 `agent/` 与前端 `features/hosts/`；见 [实际能力](docs/功能地图/宿主机与远程运行.md)、[协议](docs/Agent协议_v1.md)、[需求](docs/多宿主机调度需求.md) 与 [任务拆分](docs/多宿主机调度任务拆分.md)。相邻 `kk-rpa-*` 项目仅作参考。不得把工作区验证描述为正式部署或两机验收。
 - 远程运行单独持有机器租约和冻结快照，不送入旧本机队列或旧自动修复。远程失败由独立维护队列生成未运行参考候选，管理员确认后才启用并向原宿主机新建运行。迁移完成前，Agent CLI 与旧主控使用相同机器锁，只在另一台电脑生产运行 Agent；测试专用锁和同机多身份合成验证不能成为生产绕过入口。
 
-本机定时任务的入口与接口面向所有已登录用户，包括超级管理员、管理员和普通成员。列表包含对应电脑用户目录中的本地计划，以及该电脑 Codex 当前登录账号的账号任务。账号任务按账号共享，本地计划按电脑区分。账号切换或退出后以本机最新登录状态为准。
+“我的自动化”面向所有已登录用户。云触发器关注、应用目录、连接和运行记录按当前 SpiderFly 账号隔离。个人触发器仅在主控本机按当前影刀账号读取，按两个账号分别关联项目和表名。禁止从历史反推触发器。先取当前触发器，再按需翻阅影刀运行日志取最近一次匹配结果，不能以页面打开或主控启动时间截断。Codex 本地计划按访问电脑区分，账号任务跟随该电脑当前 Codex 登录账号。保留账号切换和登出检查。不要在此页读取 Qoder 或 DeepSeek Harness 的计划。
 
 ## 平台模块入口
 
@@ -29,10 +29,10 @@
 | 执行与宿主机资源 | `runner.py`、`host_runtime.py`、`instance_lock.py` |
 | 上传、静态依赖与环境安装 | `environments.py`、`dependency_analysis.py`、`dependency_catalog.py`、`stdlib_312.json` |
 | Agent 业务环境事实 | 独立 `agent/spiderfly_agent/environment.py`/`worker.py` 核验；`agent_environment.py`/`services/host_dispatch.py` 验证并保存；复用原 journal/签名/补传 |
-| 结果与通知 | `execution_results.py`、`execution_artifacts.py`、`collection_progress.py`、`feishu.py`、`feishu_settings.py` |
+| 运行结果 | `execution_results.py`、`execution_artifacts.py`、`collection_progress.py` |
 | AI 对话与网页探索 | `ai_agent.py`、`ai_settings.py`、`ai_tools.py`、`ai_knowledge.py`、`ai_browser.py`、`ai_scraping.py` |
-| 本机 Harness 任务与会话 | `api/local_automations.py` 按当前访问电脑选择来源；`services/local_automation_clients.py` 接收 Agent 签名快照；`services/local_automation_sources.py`、`services/local_codex_account.py` 和 `services/local_automation_evidence.py` 在对应电脑读取；Agent 独立线程位于 `agent/spiderfly_agent/local_automations.py`；程序安装检测位于 `services/local_harness_installation.py`；频率标签位于 `services/local_automation_schedule.py`；语义判断位于 `services/local_automation_judge.py` 与 `services/local_automation_review.py`，复用现有 DeepSeek 配置；旧操作位于 `services/local_automations.py`；只读原计划，按当次要求和结果判断，不进入业务调度队列；见 [本机定时任务](docs/功能地图/本机定时任务.md) |
-| 本机 Harness 后台监测与结果 | `services/local_automation_monitor.py` 独立检查及飞书异常/恢复去重；`services/local_deepseek_results.py` 按消息与轮次只读 Harness v4 日志；不触发原任务 |
+| 我的自动化 | 先读[功能地图](docs/功能地图/本机定时任务.md)。影刀接口位于 api/my_automations.py，云端同步在 services/watch_sync.py 和 services/yingdao_read.py，个人触发器在 services/local_triggers.py，项目识别用 services/watch_projects.py。先预览再采用，不默认扫描。前端在 frontend/src/features/localAutomations/。 |
+| Codex 来源与结果 | api/local_automations.py、services/local_automation_clients.py、services/local_automation_sources.py、services/local_codex_account.py、services/local_automation_evidence.py。Agent 通过 agent/spiderfly_agent/local_automations.py 签名上报。services/local_automation_review.py 和 services/local_automation_judge.py 使用已有模型配置。services/local_automation_monitor.py 负责 Codex 后台检查。只读原计划，不进入业务调度队列。 |
 | 版本、修复与受限验证 | `task_versions.py`、`maintenance.py`、`maintenance_runtime.py`、`collection.py`；原生 DP：`dp_runtime.py`、`dp_probe.py` |
 
 受限环境实现位于 `backend/sandbox/`，知识位于 `backend/ai_knowledge/`。启动入口为 `start.bat`、`launcher/` 和 `scripts/`。Windows 登录守护见 [controller_guard.py](scripts/controller_guard.py) 和[运维说明](docs/部署与操作详解.md#日常启动与自动启动)。维护时用 `scripts/spiderfly-controller.ps1 Stop` 同时停守护，完成后用 `Start` 恢复。
@@ -80,7 +80,7 @@ DP 当前平台能力以 [runtime.md](backend/ai_knowledge/drissionpage/runtime.
 - 普通 Windows、drissionpage-v1、readonly-v1 和 collection-v1 的依赖与能力分开。不因为 Windows 能运行就扩大受限支持范围。
 - 浏览器探索会话不等于定时脚本的登录态。实际数量不足如实说明，网页内容不能授权访问新的私密资料；具体域名与探索约束见任务执行约定。
 - 普通任务的 Excel 保存和资源关闭由业务脚本负责；DP 专用执行器负责本次浏览器的开关。只关闭本次创建的资源，不接管用户桌面窗口。
-- 失败截图只在任务同时开启失败通知和附带截图时尝试；截图或通知失败不得覆盖原错误。任务归属 `tasks.created_by` 不随操作者改变。
+- 平台保留运行状态、日志、产物与站内提醒。飞书业务通知由 Python 脚本和影刀应用自行发送。平台不重复发送或为旧通知开关截屏。任务归属 `tasks.created_by` 不随操作者改变。
 - `/api/executions` 是近期快照；运行记录用 `/api/executions/history` 后端筛选与分页，不能只对前端已加载记录切片。
 
 ## 采集进度与版本提示
@@ -94,7 +94,7 @@ DP 当前平台能力以 [runtime.md](backend/ai_knowledge/drissionpage/runtime.
 
 ## 运行资料与隔离
 
-- 配置读取仓库根 `.env`。真实账号、上传文件、环境、数据库、日志、浏览器资料和密钥不得提交或输出到聊天、日志。用户于 2026-10-15 授权 DeepSeek 密钥在超级管理员配置页明文显示，2026-11-28 增加飞书 Webhook、签名密钥和 App Secret 明文回填，局域网登录同样支持；专用读取接口仅限超级管理员，其余配置接口、普通管理员、业务环境与对话仍不返回密钥。本地 DPAPI 保存规则保持。
+- 配置读取仓库根 `.env`。真实账号、上传文件、环境、数据库、日志、浏览器资料和密钥不得提交或输出到聊天、日志。用户于 2026-10-15 授权 DeepSeek 密钥在超级管理员配置页明文显示，局域网登录同样支持。专用读取接口仅限超级管理员，其余配置接口、普通管理员、业务环境与对话仍不返回密钥。本地 DPAPI 保存规则保持。
 - 默认任务入口为 `data/apps/<应用ID>/<原文件名>.py`；实际根目录可由配置指定。数据库和执行快照使用记录的绝对路径。
 - 修改仓库示例不会替换已上传任务，不直接改 `data/apps/` 绕过任务版本和审计流程。
 - 工作区任务前后清空；需要保留的结果放本次产物目录。不得借用用户业务资料或真实任务做临时测试。

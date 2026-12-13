@@ -51,9 +51,6 @@ class TaskPayload(BaseModel):
     target_host_id: int | None = Field(default=None, ge=1)
     enabled: bool = True
     timeout_seconds: int = Field(default=DEFAULT_TASK_TIMEOUT_SECONDS, ge=0, le=604800)
-    notify_on_success: bool = True
-    notify_on_failure: bool = True
-    failure_screenshot: bool = False
 
     @field_validator("name")
     @classmethod
@@ -84,9 +81,6 @@ class TaskPatch(BaseModel):
     target_host_id: int | None = Field(default=None, ge=1)
     enabled: bool | None = None
     timeout_seconds: int | None = Field(default=None, ge=0, le=604800)
-    notify_on_success: bool | None = None
-    notify_on_failure: bool | None = None
-    failure_screenshot: bool | None = None
     version: int | None = Field(default=None, ge=1)
 
     @field_validator("*", mode="before")

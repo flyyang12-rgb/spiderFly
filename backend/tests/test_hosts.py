@@ -21,7 +21,7 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import httpx
 from cryptography.hazmat.primitives import serialization
@@ -756,7 +756,7 @@ class HostApiTests(unittest.TestCase):
             "SELECT COUNT(*) AS count FROM remote_run_notice_reads WHERE run_id=?", (run["id"],),
         )["count"], 1)
 
-    def test_remote_failure_feishu_delivery_is_one_attempt_and_redacted(self):
+    def test_remote_failure_stays_local_even_when_legacy_switch_is_enabled(self):
         database.execute("UPDATE tasks SET notify_on_failure=1 WHERE id=?", (self.task_id,))
         host_id, run = self.leased()
         self.success(self.events(
@@ -764,67 +764,14 @@ class HostApiTests(unittest.TestCase):
             {"seq": 1, "kind": "finished", "status": "failed", "exit_code": 7,
              "text": "synthetic boom token=sk-super-secret-value"},
         ))
-        self.assertEqual(self.detail(run["id"])["notification_status"], "pending")
-        with patch("app.feishu.FeishuNotifier") as factory:
-            notifier = factory.return_value
-            notifier.configured = True
-            self.assertTrue(host_dispatch.notify_next())
-            self.assertFalse(host_dispatch.notify_next())
-        notifier.send_final_result.assert_called_once()
-        sent = notifier.send_final_result.call_args.kwargs
-        self.assertEqual(sent["status"], "failed")
-        self.assertIn(f"远程 #{run['id']}", sent["task_name"])
-        self.assertIn("合成 Windows 宿主机", sent["task_name"])
-        self.assertIn("synthetic boom", sent["error_summary"])
-        self.assertNotIn("sk-super-secret-value", sent["error_summary"])
-        self.assertEqual(sent["manual_action_url"], f"http://testserver/?remote_run={run['id']}")
         detail = self.detail(run["id"])
-        self.assertEqual(detail["notification_status"], "sent")
-        self.assertEqual(detail["notification_error"], "飞书通知已发送")
-
-    def test_remote_failure_notification_respects_switch_and_records_unconfigured(self):
-        host_id, disabled = self.leased()
-        self.success(self.events(
-            host_id, disabled["id"],
-            {"seq": 1, "kind": "finished", "status": "failed", "exit_code": 1, "text": "disabled"},
-        ))
-        self.assertEqual(self.detail(disabled["id"])["notification_status"], "disabled")
-        self.assertFalse(host_dispatch.notify_next())
-
-        database.execute("UPDATE tasks SET notify_on_failure=1 WHERE id=?", (self.task_id,))
-        queued = self.queue(host_id)
-        self.assertEqual(self.heartbeat(host_id)["run"]["id"], queued["id"])
-        self.success(self.agent(host_id, "POST", f"/api/agent/runs/{queued['id']}/claim"))
-        self.success(self.events(
-            host_id, queued["id"],
-            {"seq": 1, "kind": "finished", "status": "timed_out", "exit_code": None, "text": "timeout"},
-        ))
-        with patch("app.feishu.FeishuNotifier") as factory:
-            factory.return_value.configured = False
-            self.assertTrue(host_dispatch.notify_next())
-        factory.return_value.send_final_result.assert_not_called()
-        detail = self.detail(queued["id"])
-        self.assertEqual(detail["notification_status"], "skipped")
-        self.assertIn("未配置飞书", detail["notification_error"])
-
-    def test_remote_failure_notification_failure_is_not_retried(self):
-        database.execute("UPDATE tasks SET notify_on_failure=1 WHERE id=?", (self.task_id,))
-        host_id, run = self.leased()
-        self.success(self.events(
-            host_id, run["id"],
-            {"seq": 1, "kind": "finished", "status": "failed", "exit_code": 2, "text": "boom"},
-        ))
-        with patch("app.feishu.FeishuNotifier") as factory:
-            notifier = factory.return_value
-            notifier.configured = True
-            notifier.send_final_result.side_effect = RuntimeError("send failed token=sk-synthetic-secret-value")
-            self.assertTrue(host_dispatch.notify_next())
-            self.assertFalse(host_dispatch.notify_next())
-        notifier.send_final_result.assert_called_once()
-        detail = self.detail(run["id"])
-        self.assertEqual(detail["notification_status"], "failed")
-        self.assertIn("send failed", detail["notification_error"])
-        self.assertNotIn("sk-synthetic-secret-value", detail["notification_error"])
+        self.assertEqual(detail["status"], "failed")
+        self.assertNotIn("notification_status", detail)
+        self.assertNotIn("notification_error", detail)
+        self.assertNotIn("notify_on_failure", detail)
+        state = database.fetch_one("SELECT notify_on_failure,notification_status FROM remote_runs WHERE id=?", (run["id"],))
+        self.assertEqual(state, {"notify_on_failure": 0, "notification_status": "disabled"})
+        self.assertFalse(hasattr(host_dispatch, "notify_next"))
 
     def test_invalid_event_batch_rolls_back_earlier_entries(self):
         host_id, run = self.leased()
@@ -989,9 +936,14 @@ class HostApiTests(unittest.TestCase):
         other_id = self.register()
         prefix = f"/api/agent/runs/{run['id']}/artifacts/"
         self.assertIn(self.agent(other_id, "POST", prefix + "result.txt", raw=b"data").status_code, (403, 404))
-        for filename in ("..%5Coutside.txt", "nested%2Foutside.txt", "C%3Aoutside.txt", "%2E%2E"):
+        for filename in ("..%5Coutside.txt", "C%3Aoutside.txt", "name%3F.txt", "%2E%2E"):
             with self.subTest(filename=filename):
-                self.assertIn(self.agent(host_id, "POST", prefix + filename, raw=b"data").status_code, (400, 403, 404, 405, 422))
+                response = self.agent(host_id, "POST", prefix + filename, raw=b"data")
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["detail"], "产物文件名不安全")
+        # A decoded slash creates an extra route segment, so this never reaches the handler.
+        nested = self.agent(host_id, "POST", prefix + "nested%2Foutside.txt", raw=b"data")
+        self.assertIn(nested.status_code, (404, 405))  # The optional frontend adds a GET catch-all.
         self.assertEqual(self.detail(run["id"])["artifacts"], [])
         self.success(self.events(host_id, run["id"], {"seq": 1, "kind": "finished", "status": "succeeded", "exit_code": 0}))
         self.assertIn(self.agent(host_id, "POST", prefix + "late.txt", raw=b"data").status_code, (403, 409))
@@ -1005,6 +957,27 @@ class HostApiTests(unittest.TestCase):
         response = self.request("GET", artifact["download_url"])
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, content)
+
+    def test_artifact_signature_distinguishes_hash_from_literal_percent_escape(self):
+        host_id, run = self.leased()
+        prefix = f"/api/agent/runs/{run['id']}/artifacts/"
+        names = ("报表 #1.csv", "报表 %231.csv")
+        paths = [prefix + quote(name, safe="") for name in names]
+        content = b"synthetic"
+        # A signature for the literal percent sequence must not authenticate the other name.
+        headers = self.signed_headers(host_id, "POST", paths[1], content)
+        response = self.request("POST", paths[0], raw=content, headers=headers, user=None, origin=False)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.detail(run["id"])["artifacts"], [])
+
+        for path in paths:
+            self.success(self.agent(host_id, "POST", path, raw=content))
+        artifacts = self.detail(run["id"])["artifacts"]
+        self.assertCountEqual([item["name"] for item in artifacts], names)
+        for item in artifacts:
+            download = self.request("GET", item["download_url"])
+            self.assertEqual(download.status_code, 200)
+            self.assertEqual(download.content, content)
 
     def test_unicode_case_colliding_artifact_names_cannot_overwrite_windows_file(self):
         host_id, run = self.leased()

@@ -28,12 +28,9 @@ from app.main import app
 from app.api import local_automations as local_api
 from app.services import host_dispatch, local_automation_sources as sources, local_automations as actions
 from app.services import local_codex_account as account, local_automation_review as review
-from app.services import local_automation_monitor as monitor
 from tests import test_local_automations as fixtures
 from tests.test_local_automations import writable
-from tests.test_local_deepseek import add_deepseek
 from tests.test_local_codex_account import plan
-from tests.test_local_automation_judge import response as judge_response
 import uvicorn
 from playwright.sync_api import sync_playwright, expect
 
@@ -75,15 +72,15 @@ class LocalAutomationBrowserTests(unittest.TestCase):
 
     def setUp(self):
         self.stack = ExitStack()
+        # Isolated browser tests should never inspect the user's live desktop.
+        self.stack.enter_context(patch('app.api.my_automations.local_triggers.current',return_value=('mock', {})))
         self.addCleanup(self.stack.close)
+        database.execute("DELETE FROM automation_watches")
         self.fixture = fixtures.LocalAutomationTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.stack.enter_context(patch.object(review, 'DATA_DIR', self.fixture.root / 'review'))
         self.stack.enter_context(patch.object(review, '_failures', {}))
-        self.stack.enter_context(patch.object(monitor, 'DATA_DIR', self.fixture.root / 'monitor'))
-        self.stack.enter_context(patch.object(monitor, 'configured', return_value=True))
-        self.notifier = self.stack.enter_context(patch.object(monitor, 'FeishuNotifier'))
         self.fixture.add_task('codex', 'not-started', '每日晨报 · 尚未开始')
         for item in self.fixture.catalog:
             if item['family'] == 'deepseek':
@@ -106,9 +103,10 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.on('pageerror', lambda error: self.errors.append(str(error)))
         self.assertTrue(self.page.request.post(self.url + '/api/auth/login', data={'username': 'super_admin', 'password': self.password}).ok)
         self.page.goto(self.url)
-        self.page.get_by_role('button', name='本机定时任务', exact=True).click()
-        expect(self.page.locator('.local-task-card')).to_have_count(3)
+        self.page.get_by_role('button', name='我的自动化', exact=True).click()
+        expect(self.page.locator('.auto-row')).to_have_count(2)
         self.addCleanup(self.drain_reviews)
+        self.addCleanup(lambda: self.assertEqual(self.errors, []))
 
     def drain_reviews(self):
         self.context.close()
@@ -122,138 +120,6 @@ class LocalAutomationBrowserTests(unittest.TestCase):
     def refresh(self):
         self.page.get_by_role('button', name='刷新', exact=True).click()
 
-    def set_qoder_state(self, state):
-        with writable(self.fixture.src('qoder-cn')['db']) as conn:
-            conn.execute("UPDATE scheduled_task_run_logs SET status=?,error='',started_at=1796256000000,finished_at=1796256001000", (state,))
-
-    def test_card_has_status_and_direct_link_without_details_or_actions(self):
-        self.set_qoder_state('completed')
-        self.refresh()
-        card = self.page.get_by_role('article', name='日更', exact=True)
-        expect(card).to_contain_text('今日待确认')
-        expect(card.locator('.frequency-badge')).to_have_text('每日')
-        expect(card.locator('.run-time')).to_contain_text('运行时间')
-        expect(card.locator('.run-time time')).to_have_text('2026/12/03 08:00')
-        expect(card).not_to_contain_text('下一次')
-        badge = card.locator('.frequency-badge').bounding_box()
-        bounds = card.bounding_box()
-        self.assertGreater(badge['x'], bounds['x'] + bounds['width'] / 2)
-        expect(card.get_by_role('link')).to_have_attribute('href', 'qoder-cn://chat/open?sessionId=actual-session')
-        expect(self.page.locator('select,textarea,pre,.local-run-panel,.integration-note,.schedule-facts')).to_have_count(0)
-        expect(self.page.get_by_role('button', name='AI 解读', exact=True)).to_have_count(0)
-        expect(card).not_to_contain_text('合成任务说明')
-        self.queue.assert_not_called()
-        self.model.assert_not_called()
-        self.assertEqual(self.errors, [])
-        self.page.screenshot(path=str(STAGE / 'simple-desktop.png'), full_page=True)
-        for width in (390, 320):
-            self.page.set_viewport_size({'width': width, 'height': 844})
-            self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), width + 1)
-        self.page.screenshot(path=str(STAGE / 'simple-mobile.png'), full_page=True)
-
-    def test_codex_link_targets_its_original_run_and_pending_task_has_no_link(self):
-        card = self.page.get_by_role('article', name='项目 A', exact=True)
-        expect(card.get_by_role('link')).to_have_attribute('href', 'codex://threads/' + self.fixture.run_id)
-        pending = self.page.get_by_role('article', name='每日晨报 · 尚未开始', exact=True)
-        expect(pending).to_contain_text('今日未开始')
-        expect(pending.locator('.run-time')).to_contain_text('尚未运行')
-        expect(pending.get_by_role('link')).to_have_count(0)
-        expect(pending.get_by_role('button', name='暂无对话', exact=True)).to_be_disabled()
-
-    def test_three_software_filters_keep_project_tags_and_fifth_navigation(self):
-        self.assertEqual(self.page.locator('.source-filters button[aria-label]').evaluate_all('(nodes)=>nodes.map(node=>node.getAttribute("aria-label"))'), ['Codex', 'DeepSeek Harness', 'Qoder CN'])
-        self.assertEqual([text.strip() for text in self.page.get_by_role('navigation', name='主导航').get_by_role('button').all_text_contents()], ['工作台', '任务中心', '运行中心', '管理中心', '本机定时任务'])
-        self.page.get_by_role('button', name='Qoder CN', exact=True).click()
-        expect(self.page.locator('.local-task-card')).to_have_count(1)
-        expect(self.page.locator('.project-tag')).to_contain_text('日更')
-        self.page.get_by_role('button', name='Codex', exact=True).click()
-        expect(self.page.locator('.local-task-card')).to_have_count(2)
-        self.page.get_by_role('button', name='全部', exact=True).click()
-        expect(self.page.locator('.local-task-card')).to_have_count(3)
-
-    def test_uninstalled_labels_are_small_and_independent_of_task_files(self):
-        self.fixture.src('deepseek-harness')['db'].unlink()
-        self.refresh()
-        expect(self.page.locator('.installation-label')).to_have_count(0)
-        self.fixture.installations.return_value = {item['id']: 'not_installed' for item in self.fixture.catalog}
-        self.refresh()
-        expect(self.page.locator('.local-task-card')).to_have_count(0)
-        expect(self.page.locator('.installation-label')).to_have_count(3)
-        for name in ('Codex', 'DeepSeek Harness', 'Qoder CN'):
-            expect(self.page.get_by_role('button', name=name, exact=True)).to_contain_text('未安装')
-        expect(self.page.locator('.partial-label,.source-coverage')).to_have_count(0)
-        self.page.screenshot(path=str(STAGE / 'uninstalled-desktop.png'), full_page=True)
-        self.page.set_viewport_size({'width': 320, 'height': 844})
-        self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), 321)
-        self.page.screenshot(path=str(STAGE / 'uninstalled-mobile.png'), full_page=True)
-        self.fixture.installations.return_value['codex'] = 'unknown'
-        self.refresh()
-        expect(self.page.get_by_role('button', name='Codex', exact=True)).to_contain_text('待检测')
-
-    def test_deleted_task_and_its_open_dialog_disappear_on_refresh(self):
-        card = self.page.get_by_role('article', name='日更', exact=True)
-        card.get_by_role('button', name='查看状态：日更', exact=True).click()
-        dialog = self.page.get_by_role('dialog', name='日更', exact=True)
-        expect(dialog).to_be_visible()
-        with writable(self.fixture.src('qoder-cn')['db']) as conn:
-            conn.execute('UPDATE scheduled_tasks SET deleted_at=1796256100000')
-        self.page.clock.fast_forward(15000)
-        expect(card).to_have_count(0)
-        expect(dialog).not_to_be_visible()
-        with self.page.expect_request(lambda request: '/api/local-automations?refresh=true' in request.url):
-            self.refresh()
-        expect(self.page.locator('.local-task-card')).to_have_count(2)
-        self.assertEqual(self.errors, [])
-
-    def test_refresh_updates_failure_running_success_and_conversation(self):
-        card = self.page.get_by_role('article', name='日更', exact=True)
-        for state, label in [('failed', '今日异常'), ('running', '今日运行中'), ('completed', '今日待确认')]:
-            self.set_qoder_state(state)
-            self.refresh()
-            expect(card).to_contain_text(label)
-        with writable(self.fixture.src('qoder-cn')['db']) as conn:
-            conn.execute("UPDATE scheduled_task_run_logs SET execution_session_id='new-run-session'")
-        self.page.clock.fast_forward(15000)
-        expect(card.get_by_role('link')).to_have_attribute('href', 'qoder-cn://chat/open?sessionId=new-run-session')
-        self.assertEqual(self.errors, [])
-
-    def test_remote_browser_does_not_open_the_wrong_computers_harness(self):
-        with patch.object(local_api, 'viewer', return_value={'can_open_local_apps': False, 'data_scope': 'controller'}):
-            self.refresh()
-            expect(self.page.locator('.local-error')).to_contain_text('当前电脑的本机任务读取器')
-            expect(self.page.locator('.local-task-card')).to_have_count(0)
-
-    def test_source_failure_and_missing_plans_are_not_success(self):
-        with writable(self.fixture.src('qoder-cn')['db']) as conn:
-            conn.execute('DROP TABLE scheduled_tasks')
-        self.refresh()
-        self.page.get_by_role('button', name='Qoder CN', exact=True).click()
-        expect(self.page.locator('.local-error')).to_be_visible()
-        expect(self.page.locator('.local-empty')).to_have_text('暂时无法读取任务')
-        self.fixture.src('deepseek-harness')['db'].unlink()
-        self.refresh()
-        self.page.get_by_role('button', name='DeepSeek Harness', exact=True).click()
-        expect(self.page.locator('.local-empty')).to_have_text('尚未读到计划')
-
-    def test_codex_empty_local_database_preserves_partial_coverage(self):
-        with writable(self.fixture.src('codex')['db']) as conn:
-            conn.execute('DELETE FROM automation_runs')
-            conn.execute('DELETE FROM automations')
-        self.refresh()
-        self.page.get_by_role('button', name='Codex', exact=True).click()
-        expect(self.page.get_by_role('button', name='Codex', exact=True)).to_contain_text('部分接入')
-        expect(self.page.locator('.source-coverage')).to_contain_text('登录 Codex')
-        expect(self.page.locator('.local-empty')).to_have_text('暂无已接入的任务')
-
-    def test_deepseek_delivery_cannot_be_presented_as_completion(self):
-        add_deepseek(self.fixture, deliveries=1)
-        self.refresh()
-        self.page.get_by_role('button', name='DeepSeek Harness', exact=True).click()
-        expect(self.page.locator('.local-task-card')).to_contain_text('今日待确认')
-        expect(self.page.locator('.local-task-card')).not_to_contain_text('已完成')
-        expect(self.page.locator('.local-task-card a')).to_have_count(0)
-        expect(self.page.get_by_role('button', name='暂不可跳转', exact=True)).to_be_disabled()
-
     def test_every_role_can_open_and_read_local_automations(self):
         for role in ('operator', 'admin', 'super_admin'):
             with self.subTest(role=role):
@@ -261,25 +127,11 @@ class LocalAutomationBrowserTests(unittest.TestCase):
                 response = self.page.request.post(self.url + '/api/auth/login', data={'username': role, 'password': self.password})
                 self.assertTrue(response.ok)
                 self.page.reload()
-                button = self.page.get_by_role('button', name='本机定时任务', exact=True)
+                button = self.page.get_by_role('button', name='我的自动化', exact=True)
                 expect(button).to_have_count(1)
                 button.click()
-                expect(self.page.locator('.local-task-card')).to_have_count(3)
+                expect(self.page.locator('.auto-row')).to_have_count(2)
                 self.assertEqual(self.page.request.get(self.url + '/api/local-automations').status, 200)
-
-    def test_notification_switch_persists_without_sending_and_fits_mobile(self):
-        button = self.page.get_by_role('button', name='飞书通知 · 关', exact=True)
-        expect(button).to_have_attribute('aria-pressed', 'false')
-        button.click()
-        enabled = self.page.get_by_role('button', name='飞书通知 · 开', exact=True)
-        expect(enabled).to_have_attribute('aria-pressed', 'true')
-        self.refresh(); expect(enabled).to_have_attribute('aria-pressed', 'true')
-        self.page.set_viewport_size({'width': 320, 'height': 844})
-        self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), 321)
-        self.page.screenshot(path=str(STAGE / 'monitor-notifications-mobile.png'), full_page=True)
-        enabled.click()
-        expect(button).to_have_attribute('aria-pressed', 'false')
-        self.notifier.assert_not_called()
 
     def test_lan_http_keeps_local_conversation_links(self):
         lan = socket.gethostbyname(socket.gethostname())
@@ -288,8 +140,8 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         url = 'http://' + lan + ':' + str(self.sock.getsockname()[1])
         self.assertTrue(self.page.request.post(url + '/api/auth/login', data={'username': 'super_admin', 'password': self.password}).ok)
         self.page.goto(url)
-        self.page.get_by_role('button', name='本机定时任务', exact=True).click()
-        expect(self.page.get_by_role('article', name='日更', exact=True).get_by_role('link')).to_have_attribute('href', 'qoder-cn://chat/open?sessionId=actual-session')
+        self.page.get_by_role('button', name='我的自动化', exact=True).click()
+        expect(self.page.get_by_role('article', name='项目 A', exact=True).get_by_role('link')).to_have_attribute('href', 'codex://threads/' + self.fixture.run_id)
         self.assertEqual(self.errors, [])
 
     def test_device_snapshot_and_disconnection_clear_previous_computers_cards(self):
@@ -300,204 +152,319 @@ class LocalAutomationBrowserTests(unittest.TestCase):
             'viewer': {'can_open_local_apps': True, 'data_scope': 'viewer-device', 'host_id': 4}}
         self.page.route('**/api/local-automations**', lambda route: route.fulfill(status=200, json=value))
         self.refresh()
-        expect(self.page.locator('.source-machine')).to_have_text('test-device-a')
         expect(self.page.get_by_role('article', name='测试账号计划', exact=True)).to_be_visible()
         expect(self.page.get_by_role('article', name='项目 A', exact=True)).to_have_count(0)
         self.page.unroute('**/api/local-automations**')
         self.page.route('**/api/local-automations**', lambda route: route.fulfill(status=409, json={'detail': '当前电脑读取器未连接'}))
         self.refresh()
-        expect(self.page.locator('.local-error')).to_contain_text('当前电脑读取器未连接')
-        expect(self.page.locator('.local-task-card')).to_have_count(0)
+        expect(self.page.locator('.auto-note')).to_contain_text('当前电脑读取器未连接')
+        expect(self.page.locator('.auto-row')).to_have_count(0)
 
-    def test_current_account_tasks_are_labelled_and_visible_with_local_tasks(self):
-        value = account._task(plan())
-        value['name'] = '账号计划'
-        with patch.object(account, 'snapshot', return_value={'status': 'ready', 'tasks': [value], 'message': ''}) as read:
-            self.refresh()
-            self.page.get_by_role('button', name='Codex', exact=True).click()
-            card = self.page.get_by_role('article', name='账号计划', exact=True)
-            expect(card).to_be_visible()
-            expect(card.locator('.project-tag')).to_have_text('账号任务')
-            expect(self.page.locator('.local-task-card')).to_have_count(3)
-            expect(self.page.get_by_role('article', name='项目 A', exact=True)).to_be_visible()
-            self.assertGreaterEqual(read.call_count, 1)
 
-    def test_deepseek_results_show_only_health_and_network_errors_remain_unconfirmed(self):
-        self.set_qoder_state('completed')
-        original_run = sources._run
-        def with_frozen_instruction(row, source):
-            return original_run({**row, 'task_snapshot_json': '{"instruction":{"text":"合成任务说明"}}'}, source)
-        self.stack.enter_context(patch.object(sources, '_run', side_effect=with_frozen_instruction))
-        self.settings.return_value['key_configured'] = True
-        with patch.object(ai_settings, 'model_request', return_value=judge_response()) as judge:
-            self.refresh()
-            card = self.page.get_by_role('article', name='日更', exact=True)
-            self.page.wait_for_timeout(300)
-            self.refresh()
-            expect(card).to_contain_text('今日正常')
-            self.assertEqual(judge.call_count, 1)
-            card.get_by_role('button', name='查看状态：日更', exact=True).click()
-            dialog = self.page.get_by_role('dialog', name='日更', exact=True)
-            expect(dialog).to_contain_text('成功')
-            expect(dialog).to_contain_text('DeepSeek 判定')
-            expect(dialog).to_contain_text('已生成所需简报，内容符合任务要求。')
-            expect(dialog.locator('.status-run-time time')).to_have_text('2026/12/03 08:00')
-            expect(dialog.locator('.frequency-badge')).to_have_text('每日')
-            self.page.screenshot(path=str(STAGE / 'judgment-detail.png'), full_page=True)
-            dialog.get_by_role('button', name='关闭状态').click()
-            for index, values, expected in [(1, (True, False, True), '今日异常'), (2, (False, None, None), '今日待确认')]:
-                reason = '数据读取失败，未生成报表。' if index == 1 else '只有投递回执，尚无实际成果。'
-                judge.return_value = judge_response(*values, reason=reason)
-                with writable(self.fixture.src('qoder-cn')['db']) as conn:
-                    conn.execute('UPDATE scheduled_task_run_logs SET run_log_id=?', ('new-' + str(index),))
-                self.refresh()
-                self.page.wait_for_timeout(300)
-                self.refresh()
-                expect(card).to_contain_text(expected)
-                card.get_by_role('button', name='查看状态：日更', exact=True).click()
-                expect(dialog).to_contain_text(reason)
-                dialog.get_by_role('button', name='关闭状态').click()
-            judge.return_value = judge_response(reason='问题已修复，简报已完整生成。')
-            with writable(self.fixture.src('qoder-cn')['db']) as conn:
-                conn.execute("UPDATE scheduled_task_run_logs SET run_log_id='fixed-run'")
-            self.refresh()
-            self.page.wait_for_timeout(300)
-            self.refresh()
-            expect(card).to_contain_text('今日正常')
-            card.get_by_role('button', name='查看状态：日更', exact=True).click()
-            expect(dialog).to_contain_text('问题已修复，简报已完整生成。')
-            self.page.screenshot(path=str(STAGE / 'monitor-recovered-dialog.png'), full_page=True)
-            dialog.get_by_role('button', name='关闭状态').click()
-            judge.side_effect = ValueError('服务不可用')
-            with writable(self.fixture.src('qoder-cn')['db']) as conn:
-                conn.execute("UPDATE scheduled_task_run_logs SET run_log_id='network-failure'")
-            self.refresh()
-            self.page.wait_for_timeout(300)
-            self.refresh()
-            expect(card).to_contain_text('今日待确认')
-            expect(card).not_to_contain_text('合成结果')
-            expect(self.page.locator('pre,textarea')).to_have_count(0)
-
-    def test_status_opens_compact_dialog_updates_and_restores_focus(self):
-        self.set_qoder_state('completed')
+    def test_filters_details_and_conversation(self):
+        card = self.page.get_by_role('article', name='项目 A', exact=True)
+        expect(card.get_by_role('link')).to_have_attribute('href', 'codex://threads/' + self.fixture.run_id)
+        expect(self.page.get_by_text('Qoder CN',exact=True)).to_have_count(0)
+        expect(self.page.get_by_text('DeepSeek Harness',exact=True)).to_have_count(0)
+        expect(self.page.locator('.auto-row').last.get_by_role('link')).to_have_count(0)
+        search = self.page.get_by_placeholder('搜索应用名称')
+        search.fill('项目 A')
+        expect(self.page.locator('.auto-row')).to_have_count(1)
+        card.locator('.auto-status').click()
+        detail = self.page.get_by_role('dialog', name='项目 A')
+        expect(detail).to_be_visible()
+        expect(detail.get_by_text('重新判断')).to_be_disabled()
+        expect(detail.get_by_text('打开原对话')).to_have_attribute('href','codex://threads/' + self.fixture.run_id)
+        self.page.keyboard.press('Escape')
+        expect(detail).not_to_be_visible()
+        with writable(self.fixture.src('codex')['db']) as conn:
+            conn.execute("DELETE FROM automations WHERE id='same'")
         self.refresh()
-        card = self.page.get_by_role('article', name='日更', exact=True)
-        trigger = card.get_by_role('button', name='查看状态：日更', exact=True)
-        trigger.click()
-        dialog = self.page.get_by_role('dialog', name='日更', exact=True)
-        expect(dialog).to_be_visible()
-        expect(dialog).to_contain_text('待确认')
-        expect(dialog).to_contain_text('请先在管理配置中设置 DeepSeek')
-        expect(dialog.get_by_role('link', name='打开原对话 ↗')).to_have_attribute('href', 'qoder-cn://chat/open?sessionId=actual-session')
-        expect(dialog.locator('pre,textarea,input,select')).to_have_count(0)
-        expect(dialog).not_to_contain_text('合成任务说明')
-        expect(dialog).not_to_contain_text('合成结果')
-        close = dialog.get_by_role('button', name='关闭状态')
-        expect(close).to_be_focused()
-        self.page.keyboard.press('Shift+Tab')
-        expect(dialog.get_by_role('link')).to_be_focused()
-        self.page.keyboard.press('Tab')
-        expect(close).to_be_focused()
-        self.set_qoder_state('failed')
-        self.page.clock.fast_forward(15000)
-        expect(dialog).to_contain_text('失败')
-        expect(dialog).to_contain_text('原软件记录运行失败')
-        self.page.screenshot(path=str(STAGE / 'status-dialog.png'), full_page=True)
+        expect(card).to_have_count(0)
+
+    def test_management_keeps_members_and_ai_without_platform_notifications(self):
+        calls = []
+        self.page.on('request', lambda request: calls.append(request.url))
+        self.page.get_by_text('管理中心', exact=True).first.click()
+        self.page.get_by_role('button', name='管理配置', exact=True).click()
+        panel = self.page.locator('.service-settings-page')
+        expect(panel.locator('.members-panel')).to_be_visible()
+        expect(panel.locator('.ai-settings')).to_be_visible()
+        expect(panel).not_to_contain_text('飞书')
+        expect(panel).not_to_contain_text('Webhook')
+        expect(panel).not_to_contain_text('App Secret')
+        for width in (1320, 390):
+            self.page.set_viewport_size({'width':width, 'height':950})
+            self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), width)
+        self.assertFalse(any('/feishu' in url for url in calls))
+
+    def test_settings_only_connect_shadowbot_cloud(self):
+        self.page.get_by_role('button',name='自动化设置').click()
+        dialog = self.page.get_by_role('dialog', name='自动化设置')
+        expect(dialog.get_by_label('Access Key ID')).to_be_visible()
+        expect(dialog.get_by_label('Access Key Secret')).to_be_visible()
+        link = dialog.get_by_role('link', name='去影刀查看密钥')
+        target = 'https://console.yingdao.com/advanced-setting/api-key'
+        expect(link).to_have_attribute('href', target)
+        expect(link).to_have_attribute('target', '_blank')
+        expect(link).to_have_attribute('rel', 'noopener noreferrer')
+        self.context.route('https://console.yingdao.com/**', lambda route: route.fulfill(body='API Key 管理'))
+        dialog.get_by_label('Access Key ID').fill('test-id')
+        with self.page.expect_popup() as popup:
+            link.click()
+        expect(popup.value).to_have_url(target)
+        popup.value.close()
+        expect(dialog.get_by_label('Access Key ID')).to_have_value('test-id')
+        expect(dialog).not_to_contain_text('飞书')
+        expect(dialog.locator('.notify')).to_have_count(0)
         self.page.keyboard.press('Escape')
         expect(dialog).not_to_be_visible()
-        expect(trigger).to_be_focused()
-        card.get_by_role('button', name='日更', exact=True).click()
-        expect(dialog).to_be_visible()
-        close.click()
-        expect(dialog).not_to_be_visible()
-        self.page.set_viewport_size({'width': 320, 'height': 844})
-        trigger.click()
-        expect(dialog).to_be_visible()
-        self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), 321)
-        self.page.screenshot(path=str(STAGE / 'status-dialog-mobile.png'), full_page=True)
-        self.page.mouse.click(2, 2)
-        expect(dialog).not_to_be_visible()
-        self.assertEqual(self.errors, [])
 
+    def paste_reference(self, form, key):
+        link = form.get_by_label('应用链接')
+        link.evaluate("""(el, key) => {
+            const clipboardData = new DataTransfer()
+            clipboardData.setData('text/plain', 'https://example.test/app/' + key)
+            el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles:true, cancelable:true }))
+        }""",key)
+        expect(link).to_have_value('已识别应用')
+        expect(form.get_by_placeholder('应用 UUID')).to_have_count(0)
+        self.assertNotIn(key, form.inner_text())
 
-    def prepare_rejudge(self):
-        self.set_qoder_state('completed')
-        self.settings.return_value = {'model': 'test-model', 'key_configured': True}
-        original_run = sources._run
-        self.stack.enter_context(patch.object(sources, '_run', side_effect=lambda row, source: original_run(
-            {**row, 'task_snapshot_json': '{"instruction":{"text":"合成任务说明"}}'}, source)))
-        self.model.side_effect = None
-        self.model.return_value = judge_response(True, False, True, reason='文件没找到，这次没检查成。')
+    def test_draft_survives_settings_and_link_never_submits(self):
+        from urllib.parse import parse_qs, urlparse
+        path = r'D:\项目\订单 & 退款'
+        uid = 'a5b9f86d-c79d-477b-a30f-8ba2cdc34f43'
+        state = dict(connected=False, watches=[])
+        def connect(route):
+            state['connected'] = True
+            route.fulfill(json={'connected': True})
+        self.page.route('**/api/my-automations', lambda r: r.fulfill(json=state))
+        self.page.route('**/api/my-automations/projects', lambda r: r.fulfill(json=[]))
+        self.page.route('**/api/my-automations/connect', connect)
+        self.page.route('**/api/my-automations/apps', lambda r: r.fulfill(json=[dict(name='日报', id=uid)]))
+        self.page.get_by_role('button', name='新增关注', exact=True).first.click()
+        form = self.page.locator('#watch-edit')
+        name = form.locator('#watch-name')
+        form.get_by_role('button',name='手动添加').click()
+        project = form.locator('#watch-path')
+        tables = form.locator('#watch-tables')
+        name.fill('手动输入的名称')
+        self.paste_reference(form, uid)
+        project.fill('相对目录')
+        link = form.get_by_role('link', name='试打开')
+        expect(link).to_have_count(0)
+        project.fill(path)
+        tables.fill('订单、退款')
+        expect(link).to_be_visible()
+        parsed = urlparse(link.get_attribute('href'))
+        self.assertEqual((parsed.scheme, parsed.netloc, parse_qs(parsed.query)), ('codex','new',{'path':[path]}))
+        self.page.set_viewport_size({'width': 360, 'height': 800})
+        self.assertTrue(form.evaluate('el=>el.scrollWidth<=el.clientWidth+1'))
+        self.page.screenshot(path=str(STAGE / 'trial-360.png'), animations='disabled')
+        self.page.set_viewport_size({'width': 1440, 'height': 900})
+        self.page.screenshot(path=str(STAGE / 'trial.png'), animations='disabled')
+        for save in (False, True):
+            form.get_by_role('button',name='连接影刀').click()
+            expect(form).not_to_be_visible()
+            settings = self.page.locator('#connect-yd')
+            if save:
+                settings.get_by_label('Access Key ID').fill('fake-id')
+                settings.get_by_label('Access Key Secret').fill('fake-secret')
+                settings.get_by_role('button',name='连接影刀').click()
+                expect(form.get_by_text('从目录选择')).to_be_visible()
+            else:
+                self.page.keyboard.press('Escape')
+            expect(name).to_have_value('手动输入的名称')
+            expect(form.get_by_label('应用链接')).to_have_value('已识别应用')
+            expect(project).to_have_value(path)
+            expect(tables).to_have_value('订单、退款')
+        self.assertFalse(database.fetch_all('SELECT id FROM automation_watches'))
+        self.page.keyboard.press('Escape')
+        self.page.get_by_role('button',name='新增关注',exact=True).first.click()
+        expect(form.locator('#watch-tables')).to_have_value('')
+        expect(link).to_have_count(0)
+
+    def test_add_preview_edit_remove(self):
+        path = r'D:\项目\订单同步'
+        calls = []
+        self.page.route('**/api/my-automations/projects',lambda route:route.fulfill(json=[path]))
+        def preview(route):
+            calls.append(1)
+            route.fulfill(json={'tables':['订单', '退款'], 'source':'AGENTS.md', 'partial':False})
+        self.page.route('**/api/my-automations/recognize',preview)
+        self.page.get_by_text('新增关注',exact=True).first.click()
+        form = self.page.locator('#watch-edit')
+        form.get_by_role('button',name='手动添加').click()
+        form.get_by_placeholder('应用名称',exact=True).fill('订单同步')
+        self.paste_reference(form,'a5b9f86d-c79d-477b-a30f-8ba2cdc34f43')
+        form.locator('.ui-select button').first.click()
+        self.page.get_by_role('option',name=path).click()
+        box = form.locator('textarea')
+        box.fill('原表')
+        self.assertFalse(calls)
+        form.get_by_text('重新识别').click()
+        self.page.get_by_text('保留原文').click()
+        expect(box).to_have_value('原表')
+        form.get_by_text('重新识别').click()
+        expect(self.page.get_by_text('采用表名')).to_be_visible()
+        self.page.screenshot(path=str(STAGE/'preview.png'), animations='disabled')
+        self.page.get_by_text('采用表名').click()
+        expect(box).to_have_value('订单、退款')
+        self.page.get_by_role('button',name='保存',exact=True).click()
+        row = self.page.get_by_role('article', name='订单同步')
+        expect(row).to_be_visible()
+        expect(row.get_by_text('打开项目')).to_have_attribute('href','codex://new?path=D%3A%5C%E9%A1%B9%E7%9B%AE%5C%E8%AE%A2%E5%8D%95%E5%90%8C%E6%AD%A5')
+        row.locator('.auto-title').click()
+        self.page.get_by_text('编辑关注').click()
+        box.fill('单表')
+        self.page.get_by_role('button',name='保存',exact=True).click()
+        expect(row.get_by_text('单表')).to_be_visible()
+        row.locator('.auto-title').click()
+        self.page.get_by_text('取消关注').click()
+        self.page.get_by_text('确认移除').click()
+        expect(row).to_have_count(0)
+        self.assertEqual(len(calls),2)
+
+    def test_personal_directory_and_lan_independent(self):
+        uuid='a5b9f86d-c79d-477b-a30f-8ba2cdc34f43'
+        self.page.route('**/api/my-automations',lambda r:r.fulfill(json={'connected':True,'watches':[]}))
+        self.page.route('**/api/my-automations/apps', lambda r:r.fulfill(json=[dict(name='业务日报',id=uuid)]))
+        self.page.route('**/api/local-automations**', lambda r:r.fulfill(status=409,json={'detail':'读取器离线'}))
         self.refresh()
-        self.page.wait_for_timeout(250)
+        expect(self.page.get_by_text('读取器离线')).to_be_visible()
+        self.page.get_by_text('新增关注',exact=True).first.click()
+        form = self.page.locator('#watch-edit')
+        form.locator('.ui-select button').first.click()
+        form.get_by_placeholder('搜索应用名称').fill('日报')
+        self.page.get_by_role('option',name='业务日报',exact=True).click()
+        self.assertNotIn(uuid[:8], form.inner_text())
+        expect(self.page.get_by_role('button',name='保存',exact=True)).to_be_enabled()
+        self.page.screenshot(path=str(STAGE/'connected.png'),animations='disabled')
+        self.page.keyboard.press('Escape')
+        expect(form).not_to_be_visible()
+
+    def test_personal_switch_is_automatic_and_independent_of_cloud(self):
+        app='b7c3989c-eb10-4902-b486-c98015573052'
+        shared=dict(app_uuid=app, project='', name='订单每日采集', latest=None, failures=0, tables=[],
+                    plans=[dict(frequency='每月',enabled=False,name='SpiderFly 联调测试',rule='0 0 8 1 * ?')])
+        desktop=dict(watches=[dict(shared,origin='personal',id='personal-test',selection='scope')])
+        self.page.route('**/api/my-automations',lambda r:r.fulfill(json=dict(connected=True,personal_available=True,
+            watches=[dict(shared, origin='cloud',id=8)])))
+        self.page.route('**/api/my-automations/personal-apps',lambda r:r.fulfill(json=desktop))
         self.refresh()
-        card = self.page.get_by_role('article', name='日更', exact=True)
-        expect(card).to_contain_text('今日异常')
-        card.get_by_role('button', name='日更', exact=True).click()
-        return card, self.page.get_by_role('dialog', name='日更', exact=True)
+        self.page.get_by_role('button',name='影刀 2').click()
+        rows=self.page.locator('.auto-row')
+        expect(rows).to_have_count(2)
+        item=rows.filter(has_text='个人触发器')
+        expect(item).to_contain_text('已停用')
+        expect(rows.filter(has_text='云触发器')).to_have_count(1)
+        item.get_by_role('button', name='绑定项目', exact=True).click()
+        binding = self.page.get_by_role('dialog', name='关联项目')
+        expect(binding).to_contain_text('订单每日采集')
+        self.page.keyboard.press('Escape')
+        expect(binding).not_to_be_visible()
+        item.locator('.auto-title').click()
+        detail=self.page.get_by_role('dialog',name='订单每日采集')
+        expect(detail).to_contain_text('SpiderFly 联调测试')
+        expect(detail).to_contain_text('每月 1 日 08:00')
+        for hidden in [app,'UUID','0 0 8 1 * ?','最近同步','暂无运行记录']:
+            expect(detail).not_to_contain_text(hidden)
+        self.page.screenshot(path=str(STAGE/'personal-clean.png'),animations='disabled')
+        expect(detail.get_by_text('取消关注')).to_have_count(0)
+        detail.get_by_text('关联项目').click()
+        form=self.page.get_by_role('dialog',name='关联项目')
+        expect(form).to_be_visible()
+        expect(form).to_contain_text('个人触发器')
+        self.page.keyboard.press('Escape')
+        desktop['watches'][0]['latest']=dict(job_uuid='old',state='failed',started='2026-11-01T08:00:00+08:00')
+        self.refresh()
+        expect(item.locator('.run-badge')).to_have_text('失败')
+        expect(item).to_contain_text('已停用')
+        expect(item.locator('time')).to_have_attribute('datetime','2026-11-01T08:00:00+08:00')
+        desktop['watches']=[]
+        self.refresh()
+        expect(rows).to_have_count(1)
+        expect(item).to_have_count(0)
+        expect(rows.filter(has_text='云触发器')).to_have_count(1)
 
-    def test_manual_rejudge_updates_cached_failure_without_running_the_task(self):
-        card, dialog = self.prepare_rejudge()
-        button = dialog.get_by_role('button', name='重新判断', exact=True)
-        expect(button).to_be_enabled()
-        entered, release = threading.Event(), threading.Event()
-        def delayed(*args, **kwargs):
-            entered.set()
-            assert release.wait(10), 'Synthetic model was not released'
-            return judge_response(reason='检查完了，没有需要清理的旧分支。')
-        self.model.side_effect = delayed
-        requests = []
-        self.page.on('request', lambda req: requests.append(req.url) if req.method == 'POST' and req.url.endswith('/rejudge') else None)
-        try:
-            # Two immediate clicks still submit only one request.
-            button.evaluate('(button) => { button.click(); button.click() }')
-            self.assertTrue(entered.wait(3))
-            expect(dialog.get_by_role('button', name='判断中…', exact=True)).to_be_disabled()
-            self.page.clock.fast_forward(2000)
-            self.assertEqual(len(requests), 1)
-            self.assertEqual(self.model.call_count, 2)
-            release.set()
-            self.page.wait_for_timeout(250)
-            self.page.clock.fast_forward(2000)
-            expect(dialog).to_contain_text('检查完了，没有需要清理的旧分支。')
-            expect(card).to_contain_text('今日正常')
-            expect(button).to_be_enabled()
-            self.assertEqual(self.model.call_count, 2)
-            self.queue.assert_not_called()
-            self.notifier.assert_not_called()
-            self.page.screenshot(path=str(STAGE / 'manual-rejudge-success.png'), full_page=True)
-            self.page.set_viewport_size({'width': 320, 'height': 844})
-            self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), 321)
-            for control in (button, dialog.get_by_role('link')):
-                bounds = control.bounding_box()
-                self.assertGreaterEqual(bounds['x'], 0)
-                self.assertLessEqual(bounds['x'] + bounds['width'], 320)
-            self.page.screenshot(path=str(STAGE / 'manual-rejudge-mobile.png'), full_page=True)
-        finally:
-            release.set()
+    def test_personal_latest_returns_after_unavailable_without_false_all_clear(self):
+        row = dict(id='personal-test',origin='personal',name='个人计划',project='',tables=[],failures=0,
+                   plans=[dict(name='个人计划',enabled=True,frequency='每周')],
+                   latest=dict(job_uuid='old',state='failed',started='2026-12-01T08:00:00+08:00'))
+        self.page.route('**/api/my-automations',lambda r:r.fulfill(json=dict(connected=False,personal_available=True,watches=[])))
+        unavailable = False
+        def read(route):
+            if unavailable:
+                return route.fulfill(status=503,json={'detail':'读取中断'})
+            route.fulfill(json={'watches':[row]})
+        self.page.route('**/api/my-automations/personal-apps',read)
+        self.refresh()
+        item=self.page.locator('.auto-row').filter(has_text='个人触发器')
+        expect(item.locator('.run-badge')).to_have_text('失败')
+        self.page.locator('.auto-fail').click()
+        unavailable=True
+        self.refresh()
+        expect(self.page.get_by_text('个人触发器暂不可用',exact=True)).to_be_visible()
+        expect(item).to_have_count(0)
+        expect(self.page.get_by_text('暂无异常记录')).to_have_count(0)
+        unavailable=False
+        self.refresh()
+        expect(item.locator('.run-badge')).to_have_text('失败')
+        expect(self.page.get_by_text('个人触发器暂不可用',exact=True)).to_have_count(0)
 
-    def test_manual_rejudge_request_error_is_visible_only_in_its_own_dialog(self):
-        card, dialog = self.prepare_rejudge()
-        self.page.route('**/api/local-automations/qoder-cn/tasks/same/rejudge',
-                        lambda route: route.fulfill(status=503, json={'detail': '暂时连不上，请稍后再试'}))
-        dialog.get_by_role('button', name='重新判断', exact=True).click()
-        expect(dialog.get_by_role('alert')).to_contain_text('暂时连不上，请稍后再试')
-        expect(dialog.get_by_role('button', name='重新判断', exact=True)).to_be_enabled()
-        expect(card).to_contain_text('今日异常')
-        self.assertEqual(self.model.call_count, 1)
-        dialog.get_by_role('button', name='关闭状态').click()
-        self.page.get_by_role('article', name='项目 A', exact=True).get_by_role('button', name='项目 A', exact=True).click()
-        expect(self.page.get_by_role('dialog', name='项目 A', exact=True)).not_to_contain_text('暂时连不上')
-
-    def test_manual_rejudge_disabled_before_run_or_without_model_configuration(self):
-        self.page.get_by_role('article', name='每日晨报 · 尚未开始', exact=True).get_by_role('button', name='每日晨报 · 尚未开始', exact=True).click()
-        dialog = self.page.get_by_role('dialog', name='每日晨报 · 尚未开始', exact=True)
-        expect(dialog.get_by_role('button', name='重新判断', exact=True)).to_be_disabled()
-        dialog.get_by_role('button', name='关闭状态').click()
-        self.page.get_by_role('article', name='日更', exact=True).get_by_role('button', name='日更', exact=True).click()
-        expect(self.page.get_by_role('dialog', name='日更', exact=True).get_by_role('button', name='重新判断', exact=True)).to_be_disabled()
-        self.model.assert_not_called()
-
+    def test_mixed_layout_and_logs(self):
+        rows = []
+        for n, name in enumerate(['订单每日采集', '商品经营明细', '上架状态同步', '月末对账', '每周库存快照']):
+            run = dict(job_uuid='synthetic',state='failed' if n==1 else 'success',started=f'2026-12-03T0{9-n}:12:00+08:00', reason='报表下载超时' if n==1 else '',machine='工作站')
+            rows.append(dict(id=n+1,origin='personal' if n in (2,4) else 'cloud',app_uuid='example', project='D:\\项目\\'+name, name=name,latest=run,
+                             synced_at=run['started'],tables=[['订单明细','退款明细'],['商品经营日报'],[],['月度对账结果'],['商品库存快照']][n],
+                             plans=[dict(name=name,frequency=['每日','每日','不定时','每月','每周'][n])],failures=1 if n in [0,1] else 0))
+        self.page.route('**/api/my-automations',lambda r:r.fulfill(json={'connected':True,'watches':rows}))
+        self.page.route('**/api/my-automations/2/history*',lambda r:r.fulfill(json={'runs':[rows[1]['latest']],'more':False}))
+        self.page.route('**/api/my-automations/2/jobs/*/logs*',lambda r:r.fulfill(json={'logs':[dict(level='ERROR',text='模拟日志输出')],'more':False}))
+        self.refresh()
+        expect(self.page.locator('.auto-row')).to_have_count(7)
+        expect(self.page.locator('#automation-issues')).to_contain_text('2')
+        expect(self.page.locator('.trigger-heading')).to_have_text('触发器')
+        expect(self.page.locator('.auto-status').filter(has_text='今日失败')).to_have_count(0)
+        expect(self.page.locator('.auto-row').filter(has_text='商品经营明细').locator('.auto-status')).to_have_text('失败')
+        expect(self.page.locator('.auto-trigger')).to_have_count(7)
+        expect(self.page.locator('.auto-title .trigger-tag')).to_have_count(0)
+        expect(self.page.locator('.auto-trigger .personal')).to_have_count(2)
+        expect(self.page.locator('.auto-trigger .no-trigger')).to_have_count(2)
+        for width in (1440, 1195, 980, 390, 320):
+            self.page.set_viewport_size({'width':width,'height':900})
+            self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width+1)
+            self.assertTrue(self.page.locator('.auto-row').evaluate_all('rows => rows.every(e => e.scrollWidth<=e.clientWidth+1)'))
+            if width > 900:
+                self.assertTrue(self.page.locator('.auto-trigger').evaluate_all(
+                    'nodes => nodes.every(n => n.getBoundingClientRect().left === nodes[0].getBoundingClientRect().left)'))
+            self.page.screenshot(path=str(STAGE/f'mixed-{width}.png'))
+        self.page.set_viewport_size({'width':1440,'height':900})
+        self.page.get_by_role('button',name='每周',exact=True).click()
+        expect(self.page.locator('.auto-row')).to_have_count(1)
+        self.page.locator('.auto-fail').click()
+        expect(self.page.locator('.auto-row')).to_have_count(2)
+        self.page.get_by_text('商品经营明细',exact=True).click()
+        self.page.get_by_text('查看日志',exact=True).click()
+        expect(self.page.locator('.log pre')).to_contain_text('模拟日志输出')
+        for hidden in ['UUID','synthetic','example']:
+            expect(self.page.get_by_role('dialog')).not_to_contain_text(hidden)
+        self.page.screenshot(path=str(STAGE/'detail.png'))
+        self.page.keyboard.press('Escape')
+        rows[1]['project']=''
+        self.refresh()
+        expect(self.page.get_by_role('button',name='复制异常',exact=True)).to_be_visible()
+        self.page.evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:async s=>window.copied=s}})")
+        self.page.get_by_role('button',name='复制异常',exact=True).click()
+        self.page.wait_for_function("window.copied && window.copied.includes('模拟日志输出')")
+        self.assertIn('商品经营明细',self.page.evaluate('window.copied'))
+        self.assertNotIn('synthetic', self.page.evaluate('window.copied'))
+        self.page.get_by_role('button', name='管理中心', exact=True).click()
+        expect(self.page.locator('#automation-issues')).to_contain_text('2')
+        self.page.get_by_role('button', name='退出登录', exact=True).click()
+        expect(self.page.locator('#automation-issues')).to_have_count(0)
 
 if __name__ == '__main__':
     unittest.main()

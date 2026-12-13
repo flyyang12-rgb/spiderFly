@@ -7,7 +7,7 @@ import { request } from '../lib/api'
 export function createWorkspaceDataState() {
   const view = ref('overview')
   const runtimeTab = ref('active')
-  const managementTab = ref('services')
+  const managementTab = ref(managementTabs[0].id)
   const createObjectOpen = ref(false)
   const tasksLoaded = ref(false)
   const tasksLoadError = ref('')
@@ -87,7 +87,7 @@ export function useWorkspaceData({
   const navItems = computed(() => [
     ...baseNavItems,
     ...(isAdmin.value ? adminNavItems : []),
-    { id: 'local-automations', label: '本机定时任务', mark: 'L' },
+    { id: 'local-automations', label: '我的自动化', mark: 'L' },
   ])
 
   const pageTitle = computed(
@@ -248,9 +248,7 @@ export function useWorkspaceData({
         // The opt-in snapshot also changes when only an Agent reports progress.
         const snapshot = hasExecutions ? JSON.stringify(payload) : undefined
         const outsideWindow = hasExecutions && executionHistory.value.some(row =>
-          (['pending', 'running', 'preparing', 'stopping', 'uncertain'].includes(row.status)
-            || (['pending', 'sending'].includes(row.notification_status)
-              && (row.kind !== 'remote' || ['failed', 'timeout'].includes(row.status)))) &&
+          ['pending', 'running', 'preparing', 'stopping', 'uncertain'].includes(row.status) &&
           (row.kind === 'remote' || !recent.some(item => item.id === row.id)))
         if (!periodic || !hasExecutions || snapshot !== historySnapshot || outsideWindow || executionHistoryError.value) {
           await loadExecutionHistory({ quiet: periodic || historySnapshot !== undefined || executionHistory.value.length > 0 })

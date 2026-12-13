@@ -7,63 +7,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 from app import execution_results, runner
-from app.execution_results import ResolvedOutcome
-from app.runner import _notification_summary
-
-
-class NotificationSummaryTests(unittest.TestCase):
-    def test_technical_error_takes_priority_over_script_message(self) -> None:
-        outcome = ResolvedOutcome(
-            status="failed",
-            error_message="进程退出码 3",
-            result_source="result_json",
-            business_outcome="failure",
-            result_code="PAGE_REJECTED",
-            result_message="页面拒绝了操作",
-        )
-
-        self.assertEqual(_notification_summary(outcome), "进程退出码 3")
-
-    def test_script_message_is_used_when_no_error_is_present(self) -> None:
-        outcome = ResolvedOutcome(
-            status="success",
-            error_message="",
-            result_source="result_json",
-            business_outcome="success",
-            result_code="OK",
-            result_message="处理完成",
-        )
-
-        self.assertEqual(_notification_summary(outcome), "处理完成")
-
-    def test_manual_fields_are_forwarded_to_the_notifier(self) -> None:
-        notifier = MagicMock()
-        notifier.configured = True
-        task = {"name": "账号检查", "notify_on_failure": 1}
-        with (
-            patch.object(runner, "FeishuNotifier", return_value=notifier),
-            patch.object(runner, "execute"),
-        ):
-            asyncio.run(
-                runner._send_notification(
-                    12,
-                    task,
-                    "failed",
-                    1500,
-                    "登录失效",
-                    "LOGIN_EXPIRED",
-                    "https://example.com/login",
-                    "ACCOUNT_RELOGIN",
-                )
-            )
-
-        kwargs = notifier.send_final_result.call_args.kwargs
-        self.assertEqual(kwargs["result_code"], "LOGIN_EXPIRED")
-        self.assertEqual(kwargs["manual_action_url"], "https://example.com/login")
-        self.assertEqual(kwargs["manual_code"], "ACCOUNT_RELOGIN")
 
 
 class RunnerCompatibilityTests(unittest.TestCase):
@@ -110,7 +56,6 @@ print(template.name + ':' + template.read_text(encoding='utf-8'))
                 patch.object(runner, "fetch_one", return_value=task),
                 patch.object(runner, "append_execution_output", append_output),
                 patch.object(runner, "execute"),
-                patch.object(runner, "_send_notification", new=AsyncMock()),
             ):
                 asyncio.run(runner.run_execution(39))
 
@@ -151,7 +96,6 @@ print(template.name + ':' + template.read_text(encoding='utf-8'))
                 patch.object(runner, "fetch_one", return_value=task),
                 patch.object(runner, "append_execution_output"),
                 patch.object(runner, "execute", execute),
-                patch.object(runner, "_send_notification", new=AsyncMock()),
             ):
                 asyncio.run(runner.run_execution(40))
 
@@ -201,7 +145,6 @@ print(json.dumps({'cwd': os.getcwd(), 'environment': {key: os.environ[key] for k
                 patch.object(runner, "fetch_one", return_value=task),
                 patch.object(runner, "append_execution_output", append_output),
                 patch.object(runner, "execute", execute),
-                patch.object(runner, "_send_notification", new=AsyncMock()),
                 patch.dict(
                     os.environ,
                     {
@@ -263,7 +206,7 @@ print(json.dumps({'cwd': os.getcwd(), 'environment': {key: os.environ[key] for k
             self.assertEqual(finalize_params[0], "success")
             self.assertEqual(finalize_params[5], "legacy")
 
-    def test_manual_result_flows_from_script_to_database_and_notification(self) -> None:
+    def test_manual_result_flows_from_script_to_database_without_platform_delivery(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             apps_root = root / "apps"
@@ -300,7 +243,6 @@ Path(os.environ['SPIDERFLY_RESULT_FILE']).write_text(json.dumps({
                 "notify_on_failure": 1,
             }
             execute = MagicMock()
-            notification = AsyncMock()
             with (
                 patch.object(runner, "RPA_APPS_DIR", apps_root),
                 patch.object(runner, "RPA_ENVS_DIR", interpreter.parents[1]),
@@ -309,7 +251,6 @@ Path(os.environ['SPIDERFLY_RESULT_FILE']).write_text(json.dumps({
                 patch.object(runner, "fetch_one", return_value=task),
                 patch.object(runner, "append_execution_output"),
                 patch.object(runner, "execute", execute),
-                patch.object(runner, "_send_notification", new=notification),
             ):
                 asyncio.run(runner.run_execution(42))
 
@@ -329,13 +270,7 @@ Path(os.environ['SPIDERFLY_RESULT_FILE']).write_text(json.dumps({
                 "https://example.com/login",
                 "ACCOUNT_RELOGIN",
             ))
-            notify_args = notification.await_args.args
-            self.assertEqual(notify_args[2], "failed")
-            self.assertEqual(notify_args[5:], (
-                "LOGIN_EXPIRED",
-                "https://example.com/login",
-                "ACCOUNT_RELOGIN",
-            ))
+            self.assertFalse(hasattr(runner, "_send_notification"))
 
 
 if __name__ == "__main__":

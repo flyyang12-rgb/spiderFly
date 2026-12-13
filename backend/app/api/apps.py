@@ -191,9 +191,6 @@ async def create_app(
     trigger_config: Annotated[str, Form()] = "{}",
     target_host_id: Annotated[int | None, Form()] = None,
     enabled: Annotated[bool, Form()] = True,
-    notify_on_success: Annotated[bool, Form()] = True,
-    notify_on_failure: Annotated[bool, Form()] = True,
-    failure_screenshot: Annotated[bool, Form()] = False,
     warn_duplicates: Annotated[bool, Form()] = False,
     request_id: Annotated[str | None, Form(min_length=16, max_length=100, pattern=r'^[a-zA-Z0-9_-]+$')] = None,
     dependency_decisions: Annotated[str, Form(max_length=60000)] = '[]',
@@ -234,7 +231,6 @@ async def create_app(
             filename = project["entry"].rsplit("/", 1)[-1]
             content = project["source"]
             requirements_text = project["analysis"]["requirements"]
-            notify_on_success = notify_on_failure = failure_screenshot = False
         else:
             filename = script.filename or "main.py"
             content = await script.read(MAX_SCRIPT_BYTES + 1)
@@ -276,9 +272,6 @@ async def create_app(
             next_run_at=next_run_at,
             target_host_id=target_host_id,
             enabled=enabled,
-            notify_on_success=notify_on_success,
-            notify_on_failure=notify_on_failure,
-            failure_screenshot=failure_screenshot,
             request_id=request_id,
             dependency_decisions=decisions,
             project=project, project_content=project_content,

@@ -32,7 +32,7 @@ METHOD
 sha256(raw_request_body)
 ```
 
-只接受服务器时间前后 90 秒，nonce 在该窗口内不可复用。所有请求签署实际传输的原始字节。路径使用 URL 解码后的 Unicode 路径，不含主机和查询参数；本协议机器接口不使用查询参数。空 GET body 的哈希是空字节 SHA-256。
+只接受服务器时间前后 90 秒，nonce 在该窗口内不可复用。所有请求签署实际传输的原始字节。[Agent](../agent/spiderfly_agent/api.py) 对请求路径做一次 URL 解码后签名。[主控](../backend/app/api/hosts.py) 使用 ASGI 提供的已解码 Unicode 路径验签，不重新拼装 URL 或再次解码。路径不含主机和查询参数，机器接口不使用查询参数。空 GET body 的哈希是空字节 SHA-256。
 
 ## 心跳、领取与状态
 

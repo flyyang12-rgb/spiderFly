@@ -215,7 +215,7 @@ def create_task(arguments, thread_id, turn_id, messages, aborted=None):
         environments.create_managed_task_bundle(
             arguments['name'], filename, content, requirements, owner['id'],
             description=description, trigger_type=trigger, trigger_config=encoded, next_run_at=next_run,
-            target_host_id=target_host_id, enabled=True, notify_on_success=False, notify_on_failure=False,
+            target_host_id=target_host_id, enabled=True,
             request_id=f'ai_create_thread_{thread_id}_{source_kind}_{source_id}', on_created=on_created,
             project=project, project_content=project_content)
     except sqlite3.IntegrityError as exc:

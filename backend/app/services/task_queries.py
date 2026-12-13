@@ -105,9 +105,10 @@ def _public_task(task: dict, *, hosts: dict | None = None) -> dict:
         ('ready' if item['runtime_ready'] else 'failed' if item.get('environment_status') == 'failed' else 'preparing'))
     if item.get('target_host_id') is None and not item.get('first_environment_ready', 1):
         item['next_run_at'] = None
-    for key in ("enabled", "notify_on_success", "notify_on_failure", "failure_screenshot", "archived"):
+    for key in ("enabled", "archived"):
         item[key] = bool(item.get(key))
-    for key in ("script_path", "python_path", "app_script_path", "app_env_path"):
+    for key in ("script_path", "python_path", "app_script_path", "app_env_path",
+                "notify_on_success", "notify_on_failure", "failure_screenshot"):
         item.pop(key, None)
     item["target_host_name"] = ""
     if hosts is not None and item.get("target_host_id"):

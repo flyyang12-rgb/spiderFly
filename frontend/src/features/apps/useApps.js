@@ -5,7 +5,7 @@ import { emptyPlan, planBody, validatePlan, creationRequestId } from '../../lib/
 function emptyForm() {
   return { name: '', name_from_file: false, description: '', requirements_text: '', requirements_filename: '', script: null, project_entry: '', project_entries: [], project_loading: false,
     dependency_decisions: [], dependency_status: '',
-    enabled: true, notify_on_success: true, notify_on_failure: true, failure_screenshot: false,
+    enabled: true,
     ...emptyPlan(), target_host_id: '' }
 }
 
@@ -13,7 +13,7 @@ export function hasTaskDraft(form) {
   const defaults = emptyForm()
   // Ignore transient analysis state and panels the user only expanded.
   return Boolean(form.script || form.name.trim() || form.description.trim() || form.requirements_text.trim()
-    || ['target_host_id', 'trigger_type', 'enabled', 'notify_on_success', 'notify_on_failure', 'failure_screenshot']
+    || ['target_host_id', 'trigger_type', 'enabled']
       .some(key => form[key] !== defaults[key]))
 }
 
@@ -145,7 +145,7 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, tasks, task
     Object.assign(appForm, { name: (String(draft.name || '') + (draft.task_id ? ' · AI试运行' : '')).slice(0, 100),
       description: String(draft.description || '').slice(0, 500), requirements_text: draft.requirements || '',
       requirements_filename: 'AI 生成的 requirements.txt', script: new File([draft.source || ''], 'main.py', { type: 'text/x-python' }),
-      trigger_type: 'manual', target_host_id: '', enabled: true, notify_on_success: false, notify_on_failure: false, failure_screenshot: false })
+      trigger_type: 'manual', target_host_id: '', enabled: true })
     aiSourceThread.value = draft.task_id ? null : draft.thread_id
     uploadKey.value += 1
     aiOpen.value = false
@@ -184,7 +184,7 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, tasks, task
     form.append('trigger_type', plan.trigger_type)
     form.append('trigger_config', JSON.stringify(plan.trigger_config))
     if (appForm.target_host_id) form.append('target_host_id', appForm.target_host_id)
-    for (const key of ['enabled', 'notify_on_success', 'notify_on_failure', 'failure_screenshot']) form.append(key, String(appForm[key]))
+    form.append('enabled', String(appForm.enabled))
     form.append(project ? 'project_archive' : 'script', appForm.script)
     if (project) form.append('project_entry', appForm.project_entry)
     form.append('request_id', creationRequestId())

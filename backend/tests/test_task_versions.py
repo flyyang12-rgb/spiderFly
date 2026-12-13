@@ -184,14 +184,12 @@ class VersionTests(unittest.TestCase):
         self.assertIn('broken',db.fetch_one('SELECT log FROM task_version_updates')['log'])
         self.assertEqual(db.fetch_one('SELECT enabled FROM tasks')['enabled'],1)
 
-    def test_notification_one_attempt_and_failure_not_marked_delivered(self):
-        from app.feishu import FeishuNotifier
-        self.submit_version(requirements='unknown-package==1.0');asyncio.run(v.run_next())
+    def test_update_failure_does_not_enqueue_platform_delivery(self):
         db.execute('UPDATE tasks SET notify_on_failure=1')
-        with patch.object(FeishuNotifier,'send_maintenance_result',side_effect=ValueError('send failed')) as send,patch('app.feishu.FeishuSettings.from_env') as settings:
-            settings.return_value.webhook_url='synthetic-url'
-            self.assertTrue(v.notify_next());self.assertFalse(v.notify_next());send.assert_called_once()
-        self.assertEqual(db.fetch_one('SELECT status FROM maintenance_delivery')['status'],'failed')
+        self.submit_version(requirements='unknown-package==1.0')
+        asyncio.run(v.run_next())
+        self.assertFalse(hasattr(v, 'notify_next'))
+        self.assertIsNone(db.fetch_one("SELECT name FROM sqlite_master WHERE name='maintenance_delivery'"))
 
     def test_requirements_source_and_unspecified_do_not_invent_contract(self):
         value=v.inferred('CITY="杭州"\nprint("hello")')

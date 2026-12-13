@@ -1,0 +1,250 @@
+"""Offline tests. Never talk to a real Yingdao tenant or use a developer project."""
+from contextlib import ExitStack
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from threading import Event
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from app import database as db, main
+from app.security import ready_user
+from app.services import watch_projects as projects, watch_sync as sync, yingdao_read as yd
+from app.services import local_automation_sources as sources, local_automation_clients as clients
+
+
+class Watches(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(TemporaryDirectory()))
+        stack.enter_context(patch.object(db, 'DATA_DIR', self.root))
+        stack.enter_context(patch.object(db, 'DB_PATH', self.root / 'example.db'))
+        stack.enter_context(patch.object(sync, '_clients', {}))
+        stack.enter_context(patch.object(sync, '_wake'))
+        stack.enter_context(patch.object(sync, '_stop', Event()))
+        stack.enter_context(patch.object(sync.ai_settings, '_crypt', side_effect=lambda value, decrypt: value))
+        stack.enter_context(patch.object(yd, '_pace'))
+        self.api = stack.enter_context(patch.object(yd.Client, '_request', return_value={'data': {'accessToken':'synthetic'}}))
+        db.init_db()
+        db.init_db()
+        for i in (1, 2):
+            db.execute("INSERT INTO users (username,display_name,password_hash,created_at,updated_at) VALUES(?,?,'-','-','-')", (str(i),str(i)))
+        self.me = {'id':1, 'role':'operator'}
+        stack.enter_context(patch.dict(main.app.dependency_overrides, {ready_user:lambda: self.me}))
+        self.client = TestClient(main.app, headers={'Origin':'http://testserver'})
+        self.addCleanup(self.client.close)
+        self.app = str(uuid4())
+        self.job = str(uuid4())
+        self.form = dict(app_uuid=self.app, name='订单同步', tables=['订单','订单','退款'], project=r'D:\项目\订单同步')
+        self.base = '/api/my-automations'
+        self.post = lambda path, data: self.client.post(self.base + path, json=data)
+
+    def test_access_is_user_scoped_and_cancel_does_not_call_yingdao(self):
+        self.assertEqual(self.client.post(self.base+'/watches', json=self.form, headers={'Origin':'http://other'}).status_code, 403)
+        self.assertEqual(self.post('/watches', self.form).status_code, 200)
+        self.assertEqual(self.post('/watches', self.form).status_code, 409)
+        self.assertEqual(self.post('/watches', dict(self.form, revision=1)).status_code, 200)
+        self.assertEqual(self.post('/watches', dict(self.form, revision=1)).status_code, 409)
+        self.assertEqual(self.client.get(self.base).json()['watches'][0]['tables'], ['订单','退款'])
+        self.assertEqual(self.post('/recognize', {'project':self.form['project']}).status_code, 403)
+        self.me['id'] = 2
+        self.assertEqual(self.client.get(self.base).json()['watches'], [])
+        self.assertEqual(self.post('/watches', self.form).status_code, 200)
+        self.assertEqual(self.client.get(self.base+'/1/history').status_code, 404)
+        self.assertEqual(self.client.get(self.base+'/1/jobs/'+self.job+'/logs').status_code, 404)
+        self.assertEqual(self.post('/1/remove', {}).status_code, 404)
+        self.me['id'] = 1
+        self.assertEqual(self.post('/1/remove', {}).status_code, 200)
+        self.assertEqual(len(sync.watch_rows(2)),1)
+        self.api.assert_not_called()
+
+    def test_sync_pagination_history_and_redaction(self):
+        self.post('/watches',self.form)
+        self.assertTrue(self.post('/connect',dict(key='synthetic-key', secret='never-echo')).json()['connected'])
+        row = db.fetch_one('SELECT w.*, a.revision AS key_revision FROM automation_watches w JOIN personal_yingdao a USING(owner)')
+        new = dict(robotUuid=self.app, jobUuid=str(uuid4()), status='finish', startTime=str(datetime.now(yd.CN).date())+' 13:00:00')
+        old = dict(new, jobUuid=self.job, status='error', startTime=new['startTime'].replace('13:', '08:'), remark='token=never-echo')
+        self.api.side_effect = [{'data':{'dataList':[new], 'hasData':True, 'nextId':35}},
+                                {'data':{'dataList':[old, new], 'hasData':False}},
+                                {'data':[dict(scheduleUuid='a', robotList=[{'robotUuid':self.app}], cronInterface={'type':'week'}),
+                                          dict(scheduleUuid='b', robotList=[{'robotUuid':self.app}], cronInterface={'type':'day'})]},
+                                {'data':{'logs':[{'level':'ERROR','content':'password=never-echo'}]}}]
+        sync.sync_one(row)
+        sync.sync_plans(1, [row])
+        self.assertEqual(self.api.call_args_list[2].args[1]['cursorId'], 35)
+        data = self.client.get(self.base).json()
+        self.assertNotIn('never-echo',str(data))
+        watch = data['watches'][0]
+        self.assertEqual(watch['latest']['state'],'success')
+        self.assertEqual(watch['failures'],1)
+        self.assertEqual(len(watch['plans']),2)
+        self.assertEqual(len(self.client.get(self.base+'/1/history').json()['runs']),2)
+        self.assertEqual(self.client.get(self.base+'/1/jobs/'+str(uuid4())+'/logs').status_code,404)
+        logs = self.client.get(self.base+'/1/jobs/'+self.job+'/logs').json()
+        self.assertNotIn('never-echo',str(logs))
+        self.assertEqual(logs['logs'][0]['level'],'ERROR')
+        self.api.side_effect = yd.Unavailable('暂时不可用')
+        sync.sync_one(row)
+        self.assertTrue(sync.watch_rows(1)[0]['sync_error'])
+        self.assertEqual(self.post('/disconnect',{}).status_code,200)
+        self.assertIsNone(sync.watch_rows(1)[0]['latest'])
+
+    def test_document_first_and_code_only_on_missing(self):
+        file = self.root / 'AGENTS.md'
+        (self.root / 'code').mkdir()
+        code = self.root / 'code' / 'main.py'
+        code.write_text('raise Exception("never run")\nq="INSERT INTO other(a) values (1)"',encoding='utf-8')
+        key = str(self.root)
+        with patch.object(projects, 'projects', return_value=[key]):
+            file.write_text('涉及表：订单、退款、订单\n通知：运营',encoding='utf-8')
+            self.assertEqual(projects.recognize(key)['tables'],['订单','退款'])
+            file.write_text('## 关联数据表\n- sales\n- 待确认',encoding='utf-8')
+            self.assertEqual(projects.recognize(key)['tables'],['sales','other'])
+            file.write_text('涉及表：不涉及',encoding='utf-8')
+            self.assertFalse(projects.recognize(key)['tables'])
+            self.assertIsNone(projects.recognize(str(self.root.parent)))
+
+    def test_only_codex_and_legacy_client(self):
+        self.assertEqual([item['id'] for item in sources.source_catalog()], ['codex'])
+        with patch.object(clients,'_host',return_value={'machine_id':'test'}),patch.object(clients,'_snapshots',{}):
+            both = [{'id':k,'family':v} for k,v in clients.SOURCE_FAMILIES.items()]
+            clients.accept(8,dict(format=1,machine='test',sources=both,tasks=[{'source_id':'qoder-cn'}]))
+            self.assertEqual(clients.snapshot(8)['tasks'],[])
+            self.assertEqual(len(clients.snapshot(8)['sources']),1)
+            clients.accept(8,dict(format=1,machine='test',sources=both[:1],tasks=[]))
+            self.assertEqual(len(clients.snapshot(8)['sources']),1)
+
+    def test_personal_uses_current_login_and_restores_latest_without_cloud(self):
+        from app.api import my_automations as api
+        from app.services import local_triggers as local
+        from datetime import timedelta
+        self.assertEqual(self.client.get(self.base+'/personal-apps').status_code, 403)
+        self.post('/watches',self.form)
+        future = datetime.now(yd.CN)+timedelta(minutes=5)
+        status = dict(taskId=self.job,appId=self.app,appName='订单同步',sourceName='每天采集',
+                      createTime=future.isoformat(),statusName='faulted',error='password=do-not-expose')
+        old_job = str(uuid4())
+        events = [dict(status,taskId=old_job,createTime=(future-timedelta(days=2)).isoformat()),
+                  dict(status,sourceName='API'),dict(status,sourceName='订单同步'),dict(status,sourceName='手动运行')]
+        scope = {'loggedIn':True,'userId':'fixture'}
+        plans = [dict(appId=self.app,appName=None,id='plan',name='每天采集',details={'cron':'0 0 8 * * ?'}, enabled=True),
+                 dict(appId=self.app,appName=None,id='weekly',name='每周汇总',cron='0 9 * * 2')]
+        def cli(*args):
+            if args==('auth','current'): return scope
+            if args==('console','trigger','list'): return dict(items=plans)
+            if args[:2]==('console','app'): return dict(items=[dict(appId=self.app,appName='订单同步')])
+            if args[:3]==('console','task','history'):
+                self.assertEqual(args[3:5],('--page','1'))
+                return dict(items=events if scope['userId']=='fixture' else [])
+            if args[:3]==('console','task','logs'):
+                self.assertEqual(args[4],self.job)
+                return dict(lines=[dict(level='error',message='token=do-not-expose')],taskId=self.job,nextCursor=9,hasMore=True)
+            raise AssertionError(args)
+        with patch.object(api,'viewer',return_value={'can_open_local_apps':True}),patch.object(local,'_query',side_effect=cli) as call, patch.object(local,'_visible_jobs',{}),patch.object(local,'_titles',{}):
+            current=lambda:self.client.get(self.base+'/personal-apps').json()['watches']
+            personal,=current()
+            self.assertEqual(personal['name'],'订单同步')
+            self.assertEqual([p['frequency'] for p in personal['plans']],['每日','每周'])
+            form=dict(self.form,origin='personal',selection=personal['selection'])
+            self.assertEqual(self.post('/watches',dict(form,app_uuid=str(uuid4()))).status_code,409)
+            self.assertEqual(self.post('/watches',form).status_code,200)
+            self.assertEqual(self.post('/watches',form).status_code,409)
+            self.assertEqual(personal['latest']['job_uuid'],old_job)
+            self.assertEqual(personal['latest']['state'],'failed')
+            with patch.object(local,'recent',side_effect=yd.Unavailable('temporarily unavailable')):
+                self.assertEqual(self.client.get(self.base+'/personal-apps').status_code,503)
+            self.assertEqual(current()[0]['latest']['job_uuid'],old_job)
+            events.append(status)
+            self.assertEqual(self.post('/disconnect',{}).status_code,200)
+            personal,=current()
+            self.assertEqual(personal['latest']['state'],'failed')
+            self.assertEqual(personal['latest']['job_uuid'],self.job)
+            self.assertEqual(personal['tables'],['订单','退款'])
+            self.assertNotIn('do-not-expose',str(personal))
+            self.assertEqual(sync.watch_rows(1)[0]['origin'],'cloud')
+            self.assertIsNone(sync.watch_rows(1)[0]['latest'])
+            url=self.base+'/'+personal['id']+'/jobs/'+self.job+'/logs'
+            logs=self.client.get(url).json()
+            self.assertNotIn('do-not-expose',str(logs))
+            self.assertEqual(logs['cursor'],9)
+            self.me['id']=2
+            self.assertEqual(current()[0]['tables'],[])
+            self.me['id']=1
+            scope['userId']='someone-else'
+            self.assertEqual(self.client.get(url).status_code,503)
+            self.assertEqual(self.post('/watches',form).status_code,503)
+            other,=current()
+            self.assertNotEqual(other['id'],personal['id'])
+            self.assertFalse(other['project'])
+            self.assertIsNone(other['latest'])
+            scope['userId']='fixture'
+            restored,=current()
+            self.assertEqual(restored['tables'],['订单','退款'])
+            self.assertEqual(restored['latest']['job_uuid'],self.job)
+            plans.clear()
+            self.assertEqual(self.client.get(url).status_code,503)
+            call.reset_mock()
+            self.assertEqual(current(),[])
+            self.assertFalse(any(c.args[:3]==('console','task','history') for c in call.call_args_list))
+            self.assertFalse(db.fetch_all('SELECT * FROM automation_jobs'))
+            self.api.assert_not_called()
+
+    def test_existing_plan_name_can_equal_app_but_old_deleted_and_manual_runs_do_not_match(self):
+        from app.services import local_triggers as local
+        plan = dict(appId=self.app, appName='订单', name='订单', id='on', enabled=True,
+                    createTime='2026-12-01T00:00:00')
+        plans = [plan, dict(plan, name='已停用计划', id='off', enabled=False)]
+        record = dict(appId=self.app, taskId=self.job, appName='订单', sourceName='订单',
+                      createTime='2026-12-06T18:39:00', statusName='faulted')
+        events = [dict(record,appId=str(uuid4())), dict(record,sourceType='manual'),
+                  dict(record,sourceName='手动运行'), dict(record,sourceType='api'),
+                  dict(record,triggerId='off'), dict(record,sourceName='已停用计划'),
+                  dict(record,triggerId='deleted'), dict(record,sourceName='已经删除',sourceType='schedule'),
+                  dict(record,createTime='2026-11-01T18:39:00')]
+        def read():
+            apps = local._plans(plans)
+            with patch.object(local, '_identity'), patch.object(local, '_query', return_value=dict(items=events)):
+                return local.recent('synthetic', apps).get(self.app)
+        self.assertIsNone(read())
+        events.append(record)
+        self.assertEqual(read()['state'],'failed')
+        events.append(dict(record,taskId=str(uuid4()),sourceName='「计划」 订单',
+                           createTime='2026-12-06T18:51:00',statusName='completed'))
+        self.assertEqual(read()['state'],'success')
+        plans.append(dict(plan,id='other'))
+        self.assertIsNone(read())
+        events.append(dict(record,triggerId='on'))
+        self.assertEqual(read()['state'],'failed')
+        plans[:] = [dict(plan,enabled=False)]
+        self.assertEqual(read()['state'],'success')
+
+    def test_personal_latest_beyond_page_one_and_identity_change_during_paging(self):
+        from app.services import local_triggers as local
+        other = str(uuid4())
+        apps = local._plans([dict(appId=app,name='定时',id=app) for app in (self.app,other)])
+        def event(app):
+            return dict(appId=app,taskId=str(uuid4()),sourceName='定时',
+                        createTime='2026-12-06T18:39:00',statusName='completed')
+        pages = [dict(page=1, items=[event(other) for _ in range(100)]),
+                 dict(page=2, items=[event(self.app) for _ in range(100)])]
+        with patch.object(local,'_query',side_effect=pages) as query,patch.object(local,'_identity') as identity:
+            found = local.recent('scope',apps)
+            self.assertEqual(set(found),{other,self.app})
+            self.assertEqual(found[self.app]['job_uuid'],pages[1]['items'][0]['taskId'])
+            self.assertEqual([call.args[4] for call in query.call_args_list],['1','2'])
+            self.assertEqual(identity.call_count,2)
+        with patch.object(local,'_query',side_effect=pages),patch.object(local,'_identity',side_effect=['scope',yd.Unavailable()]):
+            with self.assertRaises(yd.Unavailable):
+                local.recent('scope',apps)
+        with patch.object(local,'_query',return_value=pages[0]) as query,patch.object(local,'_identity'):
+            with self.assertRaises(yd.Unavailable):
+                local.recent('scope',apps)
+            self.assertEqual(query.call_count,2)
+
+    def test_cadences(self):
+        for cron, expected in [('0 7,9 * * *','每日'), ('0 9 * * 1-5','每周'), ('0 9 1 * *','每月')]:
+            self.assertEqual(yd.cadence({'type':'cron','cronExpress':cron}),expected)
+        self.assertEqual(yd.cadence({'type':'once'}),'不定时')

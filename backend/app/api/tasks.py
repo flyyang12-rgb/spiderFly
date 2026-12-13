@@ -115,9 +115,7 @@ def create_task(
                     payload.target_host_id,
                     next_run_at,
                     payload.timeout_seconds,
-                    int(payload.notify_on_success),
-                    int(payload.notify_on_failure),
-                    int(payload.failure_screenshot),
+                    0, 0, 0,  # Compatibility columns in existing task databases.
                     user["id"],
                     user["id"],
                     now,

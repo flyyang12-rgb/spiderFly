@@ -131,10 +131,6 @@ onBeforeUnmount(()=>{alive=false})
     <details v-if="item.log"><summary>运行日志</summary><pre>{{item.log}}</pre></details>
    </article>
    </VersionFold>
-   <VersionFold v-if="state.deliveries?.length" label="群通知记录" :count="state.deliveries.length">
-    <template #icon><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 3 8H3c1-2 3-3 3-8M10 21h4" /></template>
-    <p v-for="item in state.deliveries" :key="item.event_key">{{ item.note || item.status }}</p>
-   </VersionFold>
   </template>
   <DependencyDetails :app-id="appId" :remote="remote" />
  </ProgramPanel>

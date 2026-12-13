@@ -57,30 +57,30 @@ class InstallationTests(unittest.TestCase):
         self.binary('local/com.qodercn.app.stable/main.sqlite')
         self.assertEqual(set(install.snapshot().values()), {'not_installed'})
 
-    def test_path_cli_and_default_qoder_launcher_are_detected(self):
+    def test_only_codex_cli_is_detected(self):
         codex = self.binary('bin/codex.exe')
         self.which.side_effect = lambda command: str(codex) if command == 'codex' else None
         self.binary('local/Qoder CN/Qoder CN Launcher/Qoder CN Launcher.exe')
         result = install.snapshot()
         self.assertEqual(result['codex'], 'installed')
-        self.assertEqual(result['qoder-cn'], 'installed')
-        self.assertEqual(result['deepseek-harness'], 'not_installed')
+        self.assertNotIn('qoder-cn', result)
+        self.assertNotIn('deepseek-harness', result)
 
-    def test_custom_deepseek_install_and_msix_codex_are_detected(self):
+    def test_msix_codex_ignores_deepseek(self):
         binary = self.binary('custom/DeepSeek Harness.exe')
         self.registry.add(r'Software\Microsoft\Windows\CurrentVersion\Uninstall\deepseek', {'DisplayName': 'DeepSeek Harness', 'InstallLocation': str(binary.parent), 'DisplayIcon': str(binary) + ',0'}, 'machine')
         codex = self.binary('package/app/Codex.exe')
         self.registry.add(r'Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\OpenAI.Codex_test', {'PackageRootFolder': str(codex.parent.parent)})
         result = install.snapshot()
         self.assertEqual(result['codex'], 'installed')
-        self.assertEqual(result['deepseek-harness'], 'installed')
+        self.assertNotIn('deepseek-harness', result)
 
     def test_protocol_paths_with_spaces_are_read_but_never_executed(self):
-        binary = self.binary('custom Qoder/Qoder CN Launcher.exe')
-        self.registry.add(r'Software\Classes\qoder-cn\shell\open\command', {'': f'"{binary}" "%1"'})
-        self.assertEqual(install.snapshot()['qoder-cn'], 'installed')
+        binary = self.binary('custom Codex/Codex.exe')
+        self.registry.add(r'Software\Classes\codex\shell\open\command', {'': f'"{binary}" "%1"'})
+        self.assertEqual(install.snapshot()['codex'], 'installed')
         binary.unlink()
-        self.assertEqual(install.snapshot()['qoder-cn'], 'not_installed')
+        self.assertEqual(install.snapshot()['codex'], 'not_installed')
 
     def test_international_qoder_and_runtime_only_codex_do_not_match(self):
         binary = self.binary('global/Qoder.exe')

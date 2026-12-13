@@ -21,15 +21,8 @@ class SourceError(ValueError):
 def source_catalog() -> list[dict]:
     home = Path.home()
     codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
-    deepseek = Path(os.environ.get("DSH_HOME") or home / ".dsh")
-    roaming = Path(os.environ.get("APPDATA") or home / "AppData/Roaming")
-    return [
-        dict(id="codex", label="Codex", family="codex", root=codex, db=codex / "sqlite/codex.db", scheme="codex"),
-        dict(id="deepseek-harness", label="DeepSeek Harness", family="deepseek", root=deepseek,
-             db=deepseek / "storages/schedule.json", scheme=""),
-        dict(id="qoder-cn", label="Qoder CN", family="qoder", root=roaming / "com.qodercn.app.stable",
-             db=roaming / "com.qodercn.app.stable/main.sqlite", scheme="qoder-cn"),
-    ]
+    return [dict(id="codex", label="Codex", family="codex", root=codex,
+                 db=codex / "sqlite/codex.db", scheme="codex")]
 
 
 def source_by_id(source_id: str) -> dict:

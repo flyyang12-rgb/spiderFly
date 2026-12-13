@@ -17,7 +17,6 @@ from app import main, database, security, ai_settings
 from app.api import local_automations as local_api
 from app.services import local_automation_sources as sources, local_automations as actions
 from app.services import local_codex_account
-from app.services import local_automation_monitor as monitor
 
 
 @contextmanager
@@ -254,8 +253,6 @@ class LocalAutomationApiTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.stack.enter_context(patch.object(monitor, 'DATA_DIR', root / 'monitor'))
-        self.stack.enter_context(patch.object(monitor, 'configured', return_value=True))
         for name, path in {"DATA_DIR": root, "DB_PATH": root / "test.db", "RPA_APPS_DIR": root / "apps", "RPA_ENVS_DIR": root / "envs"}.items():
             self.stack.enter_context(patch.object(database, name, path))
         database.init_db()
@@ -369,16 +366,12 @@ class LocalAutomationApiTests(unittest.TestCase):
             self.assertEqual(self.request("POST", path=path, body=body, headers={"Origin": "http://localhost"}).status_code, 200)
             self.assertEqual(queue.call_count, 1)
 
-    def test_notification_settings_allow_signed_in_roles_and_validate_origin_and_boolean(self):
-        args = dict(path='/monitor', headers={'Origin': 'http://localhost'}, body={'notifications_enabled': True})
-        self.assertEqual(self.request('POST', role=None, **args).status_code, 401)
-        self.assertEqual(self.request('POST', **{**args, 'headers': {}}).status_code, 403)
-        self.assertEqual(self.request('POST', **{**args, 'body': {'notifications_enabled': 'true'}}).status_code, 422)
+    def test_retired_monitor_settings_are_unavailable_for_all_roles(self):
         for role in ('super_admin', 'admin', 'operator'):
-            response = self.request('POST', role=role, **args)
-            self.assertEqual(response.status_code, 200, response.text)
-            self.assertTrue(response.json()['notifications_enabled'])
-            self.assertTrue(self.request(role=role).json()['monitor']['notifications_enabled'])
+            response = self.request('POST', role=role, path='/monitor', headers={'Origin': 'http://localhost'},
+                                    body={'notifications_enabled': True})
+            self.assertIn(response.status_code, (404,405))
+            self.assertNotIn('monitor', self.request(role=role).json())
 
 
 if __name__ == "__main__":

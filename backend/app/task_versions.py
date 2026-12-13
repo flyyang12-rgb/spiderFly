@@ -19,7 +19,6 @@ CANDIDATE_ORIGINS = {'manual_candidate', 'ai_candidate'}
 
 
 def init_tables(conn):
-    new_delivery=not conn.execute("SELECT 1 FROM sqlite_master WHERE name='maintenance_delivery'").fetchone()
     conn.executescript('''
     CREATE TABLE IF NOT EXISTS task_description_snapshots (
       version_id INTEGER PRIMARY KEY REFERENCES task_code_versions(id) ON DELETE CASCADE,
@@ -40,15 +39,8 @@ def init_tables(conn):
       created_at TEXT NOT NULL, ended_at TEXT,
       FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE,
       FOREIGN KEY(version_id) REFERENCES task_code_versions(id) ON DELETE CASCADE);
-    CREATE TABLE IF NOT EXISTS maintenance_delivery (
-      event_key TEXT PRIMARY KEY, task_id INTEGER NOT NULL, status TEXT NOT NULL,
-      note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
-      FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE);
     ''')
-    if new_delivery:
-        conn.execute("INSERT OR IGNORE INTO maintenance_delivery(event_key,task_id,status,created_at) SELECT 'maintenance:'||id,task_id,'historical',? FROM maintenance_jobs WHERE ended_at IS NOT NULL",(utc_now(),))
     conn.execute("UPDATE task_version_updates SET status='interrupted',note='服务重启，验证中断，当前版本保留',elapsed_seconds=MAX(elapsed_seconds,reserved_seconds),reserved_seconds=0,ended_at=? WHERE status IN ('testing','repairing')",(utc_now(),))
-    conn.execute("UPDATE maintenance_delivery SET status='unknown',note='服务重启，发送结果未确认，不自动重发' WHERE status='sending'")
 
 
 def inferred(source, description=''):
@@ -382,7 +374,6 @@ def view(task_id:int,user:dict=Depends(admin_user)):
                 LEFT JOIN task_version_details d ON d.version_id=v.id
                 LEFT JOIN task_version_updates u ON u.id=(SELECT newest.id FROM task_version_updates newest WHERE newest.version_id=v.id ORDER BY newest.id DESC LIMIT 1)
                 WHERE v.task_id=? ORDER BY v.sequence DESC''',(task_id,)),
-            'deliveries':fetch_all('SELECT event_key,status,note FROM maintenance_delivery WHERE task_id=? ORDER BY created_at DESC LIMIT 10',(task_id,)),
             'updates':fetch_all('''SELECT u.id,u.version_id,u.status,u.note,u.log,u.created_at,v.sequence
                 FROM task_version_updates u JOIN task_code_versions v ON v.id=u.version_id
                 WHERE u.task_id=? ORDER BY u.id DESC LIMIT 20''',(task_id,))}
@@ -455,40 +446,6 @@ def stop_update(update_id:int,user:dict=Depends(admin_user)):
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_maintenance_jobs'").fetchone():
             conn.execute("UPDATE remote_maintenance_jobs SET status='cancelled',note='管理员暂不使用该候选版本',ended_at=? WHERE update_id=? AND status='candidate'",(utc_now(),update_id))
     return {'stopped':True}
-
-
-def notify_next():
-    """At most one send attempt; uncertain delivery never loops or claims success."""
-    with transaction() as conn:
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='maintenance_delivery'").fetchone(): return False
-        row=conn.execute("""SELECT 'maintenance:'||j.id AS key,j.task_id,j.note,t.name,t.notify_on_failure,
-            e.status AS rerun_status FROM maintenance_jobs j JOIN tasks t ON t.id=j.task_id
-            LEFT JOIN executions e ON e.id=j.rerun_execution_id
-            WHERE j.ended_at IS NOT NULL AND (j.status IN ('failed','review','budget','interrupted')
-              OR (j.status='activated' AND e.status IN ('failed','timeout')))
-              AND NOT EXISTS(SELECT 1 FROM maintenance_delivery d WHERE d.event_key='maintenance:'||j.id)
-            ORDER BY j.id LIMIT 1""").fetchone()
-        if not row:
-            row=conn.execute("""SELECT 'update:'||j.id AS key,j.task_id,j.note,t.name,t.notify_on_failure,
-                NULL AS rerun_status FROM task_version_updates j JOIN tasks t ON t.id=j.task_id
-                WHERE j.status IN ('failed','interrupted') AND j.ended_at IS NOT NULL
-                AND NOT EXISTS(SELECT 1 FROM maintenance_delivery d WHERE d.event_key='update:'||j.id)
-                ORDER BY j.id LIMIT 1""").fetchone()
-        if not row:return False
-        job=dict(row)
-        conn.execute('INSERT INTO maintenance_delivery(event_key,task_id,status,created_at) VALUES(?,?,?,?)',(job['key'],job['task_id'],'sending' if job['notify_on_failure'] else 'disabled',utc_now()))
-    if not job['notify_on_failure']:return True
-    from .feishu import FeishuNotifier
-    try:
-        notifier=FeishuNotifier()
-        if not notifier.settings.webhook_url: raise ValueError('未配置群通知，维护结果已保留在平台')
-        text=('修复后重跑失败；' if job['rerun_status'] else '维护未通过；')+job['note']
-        notifier.send_maintenance_result(job['name'],text)
-        status,note='sent','群通知已发送'
-    except Exception as error:
-        status,note='failed',ai_settings.redact(str(error))[:1000]
-    execute('UPDATE maintenance_delivery SET status=?,note=? WHERE event_key=?',(status,note,job['key']))
-    return True
 
 
 @router.post('/tasks/{task_id}/drafts/{draft_id}')

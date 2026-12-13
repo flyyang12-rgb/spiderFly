@@ -4,12 +4,11 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..security import ready_user, write_audit
 from ..services import local_automations as actions, local_automation_sources as sources
 from ..services import local_automation_review as review
-from ..services import local_automation_monitor as monitor
 from ..services import local_automation_clients as clients, host_dispatch
 from . import host_presence
 
@@ -36,7 +35,7 @@ def local_user(request: Request, response: Response, user=Depends(ready_user)):
             raise HTTPException(409, '尚未识别当前电脑的本机任务读取器，请在这台电脑连接 Agent 后刷新')
         host_id = device['host_id']
         path = request.url.path.removeprefix('/api/local-automations')
-        if path not in ('', '/monitor') and not path.endswith('/rejudge'):
+        if path != '' and not path.endswith('/rejudge'):
             raise HTTPException(409, '完整运行与回复请在这台电脑的原软件中查看')
     request.state.local_automation_host = host_id
     return user
@@ -80,26 +79,7 @@ def overview(request: Request, refresh: bool = False):
         data = read(review.overview, refresh)
     else:
         data = read(review.overview, data=clients.snapshot(host_id))
-    with monitor.for_host(host_id):
-        return {**data, 'viewer': {'can_open_local_apps': True, 'data_scope': 'viewer-device', 'host_id': host_id},
-                'monitor': read(monitor.status)}
-
-
-class MonitorSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    notifications_enabled: StrictBool
-
-
-@router.post("/monitor")
-def save_monitor(body: MonitorSettings, request: Request, user=Depends(local_user)):
-    try:
-        with monitor.for_host(request.state.local_automation_host):
-            result = monitor.save_settings(body.notifications_enabled)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from None
-    write_audit(request, user, "local_automation_notifications", target_type="local_automation",
-                summary="开启本机任务异常与恢复通知" if body.notifications_enabled else "关闭本机任务通知")
-    return result
+    return {**data, 'viewer': {'can_open_local_apps': True, 'data_scope': 'viewer-device', 'host_id': host_id}}
 
 
 @router.get("/{source_id}/tasks/{task_id}/runs")

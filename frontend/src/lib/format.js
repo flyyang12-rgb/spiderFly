@@ -83,20 +83,6 @@ export function envStatusLabel(status) {
   )
 }
 
-export function notificationLabel(status) {
-  return (
-    {
-      pending: '等待发送',
-      sent: '已发送',
-      skipped: '未配置',
-      disabled: '已关闭',
-      failed: '发送失败',
-    }[status] ||
-    status ||
-    '—'
-  )
-}
-
 export function roleLabel(role) {
   return { super_admin: '超级管理员', admin: '管理员', operator: '普通成员' }[role] || role
 }
@@ -131,7 +117,7 @@ export function auditActionLabel(action) {
   return map[action] || action || '系统操作'
 }
 
-export function formatDuration(value) {
+export function formatDuration(value, unit = '秒') {
   if (value == null) return '—'
   const seconds = Math.max(0, Number(value) || 0) / 1000
   const display =
@@ -141,7 +127,7 @@ export function formatDuration(value) {
           .toFixed(2)
           .replace(/\.00$/, '')
           .replace(/(\.\d)0$/, '$1')
-  return display + '秒'
+  return display + unit
 }
 
 export function formatFileSize(value) {
@@ -165,17 +151,29 @@ export function timestampOf(value) {
   return Number.isFinite(timestamp) ? timestamp : 0
 }
 
+const shanghaiCalendar = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+})
+
 export function shanghaiDateKey(value) {
   const timestamp = timestampOf(value)
   if (!timestamp) return ''
-  const parts = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date(timestamp))
+  const parts = shanghaiCalendar.formatToParts(new Date(timestamp))
   const values = Object.fromEntries(parts.map((part) => [part.type, part.value]))
   return `${values.year}-${values.month}-${values.day}`
+}
+
+const clockWithSeconds = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit',
+})
+
+export function compactTime(value, { showToday = true, now = Date.now() } = {}) {
+  const date = shanghaiDateKey(value)
+  if (!date) return '—'
+  const day = date === shanghaiDateKey(now) ? (showToday ? '今天' : '')
+    : date === shanghaiDateKey(now - 86400000) ? '昨天' : date
+  const clock = clockWithSeconds.format(new Date(value))
+  return day ? day + ' ' + clock : clock
 }
 
 export function formatClock(value) {

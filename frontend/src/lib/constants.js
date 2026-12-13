@@ -12,8 +12,8 @@ export const runtimeTabs = [
 ]
 
 export const managementTabs = [
-  { id: 'services', label: '管理配置' },
   { id: 'hosts', label: '宿主机' },
+  { id: 'services', label: '管理配置' },
   { id: 'audit', label: '操作审计' },
 ]
 

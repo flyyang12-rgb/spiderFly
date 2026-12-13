@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
 import http.client
 import json
 import logging
@@ -94,18 +93,6 @@ def retire_if_idle(process, database):
 
 def notify(message):
     LOG.info(message)
-    if os.getenv("SPIDERFLY_GUARD_NOTIFY", "").lower() not in {"1", "true", "yes"}:
-        return
-    try:
-        from app.feishu import FeishuNotifier
-        notifier = FeishuNotifier()
-        if not notifier.configured:
-            LOG.warning("主控通知未配置飞书接收方")
-            return
-        stamp = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
-        notifier.send_maintenance_result("SpiderFly 主控", f"{message}\n{stamp}（北京时间）")
-    except Exception as exc:
-        LOG.warning("主控通知未确认，不重复投递 (%s)", type(exc).__name__)
 
 
 class Guard:

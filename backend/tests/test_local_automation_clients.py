@@ -86,15 +86,11 @@ class DeviceSnapshots(unittest.TestCase):
             clients.accept(4, broken)
         self.assertEqual(clients.snapshot(4)['tasks'][0]['name'], '测试账号计划')
 
-    def test_notification_settings_belong_to_each_computer(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(monitor, 'DATA_DIR', Path(directory)), \
-                patch.object(monitor, 'configured', return_value=True):
-            with monitor.for_host(4):
-                monitor.save_settings(True)
-                self.assertTrue(monitor.status()['notifications_enabled'])
-            with monitor.for_host(5):
-                self.assertFalse(monitor.status()['notifications_enabled'])
-            self.assertFalse(monitor.status()['notifications_enabled'])
+    def test_background_review_uses_the_reporting_computer(self):
+        with patch.object(clients, "snapshot", return_value={"tasks":[]}) as snapshot, patch.object(monitor.review, "assess") as assess:
+            monitor.check_client_once(4)
+            snapshot.assert_called_once_with(4)
+            assess.assert_called_once_with(data={"tasks":[]})
 
     def test_signed_installation_contains_importable_shared_readers(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey

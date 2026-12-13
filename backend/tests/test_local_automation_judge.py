@@ -36,6 +36,8 @@ class JudgeTests(unittest.TestCase):
         self.stack.enter_context(patch.object(review, "_pending", set()))
         self.stack.enter_context(patch.object(review, "_failures", {}))
         self.stack.enter_context(patch.object(review, "_stopping", False))
+        # Legacy run fixtures still exercise cached verdicts without enabling retired readers.
+        self.stack.enter_context(patch.object(review.sources, "source_catalog", return_value=[{"id": "qoder-cn"}, {"id": "codex"}]))
         self.pool = MagicMock()
         self.stack.enter_context(patch.object(review, "_pool", self.pool))
 

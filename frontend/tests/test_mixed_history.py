@@ -16,7 +16,7 @@ def seed_records(password):
     with database.connection() as conn:
         # Both tables now contain #1. These two runs are next to each other.
         conn.execute("""UPDATE executions SET created_at='2026-12-12T09:09:55+08:00',
-            started_at='2026-12-12T09:09:55+08:00', ended_at='2026-12-12T09:09:57+08:00' WHERE id=1""")
+            started_at='2026-12-12T09:09:55+08:00', ended_at='2026-12-12T09:11:07+08:00', duration_ms=72000 WHERE id=1""")
         conn.execute("UPDATE remote_runs SET notification_status='disabled', trigger_source='schedule'")
         for i in range(12):
             conn.execute("""INSERT INTO remote_runs(host_id, task_id, task_name, request_id, script, requirements,
@@ -52,6 +52,7 @@ def check(browser, url, password, member=False):
     expect(rows.nth(0)).to_contain_text('合成任务')
     expect(rows.nth(0)).to_contain_text('QA-PC')
     expect(rows.nth(1)).to_contain_text('主控部署机')
+    expect(rows.nth(1).locator('.history-duration')).to_have_text('72s')
     for i in (0, 1):
         expect(rows.nth(i).locator('.history-task small')).to_have_text('#1')
 
@@ -107,12 +108,16 @@ def check(browser, url, password, member=False):
     menu.get_by_role('option', name='异常', exact=True).click()
     page.get_by_placeholder('输入任务名称').fill('合成')
     page.get_by_placeholder('输入发起人').fill('系统调度')
+    choose('提交日期', '自定义')
     for label in ('开始日期', '结束日期'):
         page.get_by_label(label).fill('2026-12-12')
     click('查询')
     expect(count).to_have_text('1 条运行记录')
+    expect(rows.first.locator('.history-duration')).to_have_css('white-space', 'nowrap')
     expect(rows.first).to_contain_text('合成任务')
     click('清空筛选')
+    expect(page.get_by_role('combobox', name='提交日期')).to_contain_text('全部日期')
+    expect(page.get_by_label('开始日期')).to_have_count(0)
     expect(count).to_have_text('773 条运行记录')
     expect(page.get_by_role('combobox', name='执行电脑')).to_contain_text('全部电脑')
 
@@ -145,7 +150,7 @@ def check(browser, url, password, member=False):
     click('刷新')
     expect(rows.first).to_contain_text('失败')
 
-    for width in (1920, 1704, 1366, 1101, 960, 720, 390, 320):
+    for width in (1920, 1704, 1366, 1195, 1101, 960, 720, 390, 320):
         page.set_viewport_size({'width': width, 'height': 920})
         page.wait_for_timeout(120)
         if width <= 720 and not page.get_by_placeholder('输入任务名称').is_visible():
@@ -158,8 +163,7 @@ def check(browser, url, password, member=False):
                 filters.scrollWidth-filters.clientWidth, panel.scrollWidth-panel.clientWidth]
         }""")
         assert max(overflows[:2]) <= 1, (width, overflows)
-        if width >= 1600:
-            assert overflows[2] <= 1, (width, overflows)
+        assert overflows[2] <= 1, (width, overflows)
         if width in (390, 1366):
             page.screenshot(path=case / f'width-{width}.png')
     assert not errors, errors

@@ -1,4 +1,5 @@
 <script setup>
+import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import { offline } from '../../lib/connection.js'
 import { useWorkspaceContext } from '../../workspace/context'
 
@@ -23,13 +24,12 @@ const {
           {{ runningExecution ? '1 项运行中' : '空闲' }} · {{ queuedExecutions.length }} 项排队
         </p>
       </div>
-      <button
-        class="button secondary compact"
-        type="button"
-        @click="loadAll({ quiet: true, includeAdmin: false })"
-       :disabled="offline">
-        刷新
-      </button>
+      <Teleport to="#center-tools">
+        <div class="center-actions">
+          <button class="center-icon" type="button" aria-label="刷新" title="刷新队列" :disabled="offline"
+            @click="loadAll({ quiet: true, includeAdmin: false })"><WorkspaceIcon name="refresh" /></button>
+        </div>
+      </Teleport>
     </header>
     <div v-if="orderedActiveExecutions.length" class="queue-list">
       <button

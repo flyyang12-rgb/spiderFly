@@ -191,7 +191,7 @@ class MaintenanceTests(unittest.TestCase):
         self.assertIn('修复后运行通过',self.job()['note'])
         eid=self.job()['rerun_execution_id']
         task={'id':self.task_id,'maintenance_snapshot':db.fetch_one('SELECT maintenance_snapshot FROM executions WHERE id=?',(eid,))['maintenance_snapshot']}
-        with patch.object(runtime,'execute_source',new=AsyncMock(return_value=good)),patch.object(runner,'_send_notification',new=AsyncMock()):
+        with patch.object(runtime,'execute_source',new=AsyncMock(return_value=good)):
             asyncio.run(m.run_managed_execution(eid,task,runner.ExecutionControl()))
         self.assertEqual(db.fetch_one('SELECT status FROM executions WHERE id=?',(eid,))['status'],'success')
 
@@ -274,7 +274,7 @@ class MaintenanceTests(unittest.TestCase):
         eid=self.job()['rerun_execution_id']
         task={'id':self.task_id,'maintenance_snapshot':db.fetch_one('SELECT maintenance_snapshot FROM executions WHERE id=?',(eid,))['maintenance_snapshot']}
         control=runner.ExecutionControl()
-        with patch.object(runtime,'execute_source',new=AsyncMock(return_value={'exit_code':0,'log':'actual execution','files':{'rows.csv':b'name,value\na,2\nb,4\n'},'result':''})),patch.object(runner,'_send_notification',new=AsyncMock()):
+        with patch.object(runtime,'execute_source',new=AsyncMock(return_value={'exit_code':0,'log':'actual execution','files':{'rows.csv':b'name,value\na,2\nb,4\n'},'result':''})):
             asyncio.run(m.run_managed_execution(eid,task,control))
         self.assertEqual(db.fetch_one('SELECT result_code FROM executions WHERE id=?',(eid,))['result_code'],'ACCEPTANCE_PASSED')
 
@@ -382,7 +382,7 @@ class MaintenanceTests(unittest.TestCase):
             finally:
                 worker.cancel()
                 await asyncio.gather(worker,return_exceptions=True)
-        with patch.object(execution_queue,'_host_waiting_reason',return_value=''),patch.object(runner,'_send_notification',new=AsyncMock()):
+        with patch.object(execution_queue,'_host_waiting_reason',return_value=''):
             asyncio.run(drive())
         job=self.job(); eid=job['rerun_execution_id']
         self.assertEqual(job['status'],'activated',job['note'])

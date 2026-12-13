@@ -312,7 +312,7 @@ class CronMaintenanceTests(unittest.TestCase):
             return {'exit_code': 0, 'log': 'simulated runtime output',
                     'files': {'rows.csv': b'name,value\na,2\nb,4\n'}, 'result': ''}
         with patch.object(maintenance_runtime, 'execute_source', new=AsyncMock(side_effect=simulated_profile)), \
-             patch.object(runner, 'WORK_DIR', work), patch.object(runner, '_send_notification', new=AsyncMock()):
+             patch.object(runner, 'WORK_DIR', work):
             asyncio.run(m.run_managed_execution(rerun_id, task, runner.ExecutionControl()))
         return execution_id, rerun_id, work
 
@@ -358,7 +358,7 @@ class CronMaintenanceTests(unittest.TestCase):
             finally:
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
-        with patch.object(execution_queue, '_host_waiting_reason', return_value=''), patch.object(runner, '_send_notification', new=AsyncMock()):
+        with patch.object(execution_queue, '_host_waiting_reason', return_value=''):
             asyncio.run(drive())
         record = self.round()
         self.assertEqual(record['execution_id'], execution_id)

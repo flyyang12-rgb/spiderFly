@@ -6,7 +6,6 @@ import logging
 import os
 import subprocess
 import time
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,7 +24,6 @@ from .execution_results import (
     create_execution_workspace,
     resolve_execution_outcome,
 )
-from .feishu import FeishuNotifier, capture_active_window_jpeg
 from .host_runtime import cleanup_after_run, prepare_work_directory
 from . import native_process
 
@@ -33,7 +31,6 @@ from . import native_process
 FINAL_STATUSES = {"success", "failed", "timeout", "cancelled"}
 PROCESS_TERMINATION_SECONDS = 8
 STREAM_DRAIN_SECONDS = 5
-FAILURE_SCREENSHOT_SETTLE_SECONDS = 2
 logger = logging.getLogger(__name__)
 
 
@@ -140,114 +137,6 @@ async def _consume_stream(
     tail = decoder.decode(b"", final=True)
     if tail:
         await asyncio.to_thread(append_execution_output, execution_id, field, tail)
-
-
-def _notification_enabled(task: dict[str, Any], status: str) -> bool:
-    if status == "success":
-        return bool(task.get("notify_on_success"))
-    return bool(task.get("notify_on_failure"))
-
-
-def _failure_screenshot_enabled(task: dict[str, Any]) -> bool:
-    return bool(task.get("notify_on_failure") and task.get("failure_screenshot"))
-
-
-def _notification_summary(outcome: ResolvedOutcome) -> str:
-    """Never hide a process/runtime failure behind a script-authored message."""
-    return outcome.error_message or outcome.result_message
-
-
-async def _capture_failure_image(
-    execution_id: int, task: dict[str, Any], workspace: ExecutionWorkspace | None,
-) -> tuple[bytes | None, str]:
-    if not _failure_screenshot_enabled(task):
-        return None, ""
-    try:
-        image = await asyncio.to_thread(capture_active_window_jpeg)
-    except Exception:
-        image = None
-    note = ""
-    if image is None:
-        note = "未能获取前台窗口截图，请查看错误日志。"
-    elif workspace is not None:
-        try:
-            destination = workspace.artifacts_dir / f"failure-{uuid.uuid4().hex}.jpg"
-            # A new filename never overwrites a script's output or follows its file symlink.
-            def save() -> None:
-                if workspace.artifacts_dir.is_symlink() or workspace.artifacts_dir.resolve().parent != workspace.root.resolve():
-                    raise OSError("产物目录无效")
-                with destination.open("xb") as stream:
-                    stream.write(image)
-            await asyncio.to_thread(save)
-        except Exception:
-            note = "截图未能保存到本次文件，仍尝试附图通知。"
-    if note:
-        await asyncio.to_thread(append_execution_output, execution_id, "stderr", f"截图提示：{note}\n")
-    return image, note
-
-
-async def _wait_for_failure_screenshot_view() -> None:
-    """Let the active UI consume the finalized execution state before capture."""
-    await asyncio.sleep(FAILURE_SCREENSHOT_SETTLE_SECONDS)
-
-
-async def _send_notification(
-    execution_id: int,
-    task: dict[str, Any],
-    status: str,
-    duration_ms: int,
-    error_summary: str,
-    result_code: str = "",
-    manual_action_url: str = "",
-    manual_code: str = "",
-    image_bytes: bytes | None = None,
-    screenshot_note: str = "",
-) -> None:
-    if not _notification_enabled(task, status):
-        await asyncio.to_thread(
-            execute,
-            "UPDATE executions SET notification_status = 'disabled' WHERE id = ?",
-            (execution_id,),
-        )
-        return
-
-    notifier = FeishuNotifier()
-    if not notifier.configured:
-        await asyncio.to_thread(
-            execute,
-            """
-            UPDATE executions
-            SET notification_status = 'skipped', notification_error = '未配置飞书群 Webhook 或应用收件人'
-            WHERE id = ?
-            """,
-            (execution_id,),
-        )
-        return
-
-    try:
-        await asyncio.to_thread(
-            notifier.send_final_result,
-            task_name=task["name"],
-            status=status,
-            duration_ms=duration_ms,
-            error_summary=error_summary,
-            result_code=result_code,
-            manual_action_url=manual_action_url,
-            manual_code=manual_code,
-            image_bytes=image_bytes,
-            screenshot_note=screenshot_note,
-        )
-        await asyncio.to_thread(
-            execute,
-            "UPDATE executions SET notification_status = 'sent', notification_error = '' WHERE id = ?",
-            (execution_id,),
-        )
-    except Exception as exc:
-        await asyncio.to_thread(
-            execute,
-            "UPDATE executions SET notification_status = 'failed', notification_error = ? WHERE id = ?",
-            (str(exc)[:1000], execution_id),
-        )
 
 
 def _runtime_environment(
@@ -409,7 +298,7 @@ async def _finalize(
         execute,
         """
         UPDATE executions
-        SET status = ?, ended_at = ?, duration_ms = ?, exit_code = ?, error_message = ?,
+        SET status = ?, ended_at = ?, duration_ms = ?, exit_code = ?, error_message = ?, notification_status = 'disabled',
             result_source = ?, business_outcome = ?, result_code = ?, result_message = ?,
             retryable = ?, manual_action_url = ?, manual_code = ?
         WHERE id = ?
@@ -469,8 +358,6 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
     if not task:
         return
     project = await asyncio.to_thread(_project_snapshot, execution_id)
-    if project:
-        task.update(notify_on_success=False, notify_on_failure=False, failure_screenshot=False)
     if not project and task.get('maintenance_snapshot'):
         import json
         snapshot = json.loads(task['maintenance_snapshot'])
@@ -496,10 +383,6 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
     workspace: ExecutionWorkspace | None = None
     public_work_dir: Path | None = None
     staged_template: Path | None = None
-    failure_image: bytes | None = None
-    screenshot_note = ""
-    screenshot_attempted = False
-    finalized_outcome: ResolvedOutcome | None = None
     try:
         _check_stop(control)
         workspace = await asyncio.to_thread(create_execution_workspace, execution_id)
@@ -567,8 +450,6 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
             else:
                 await _wait_for_process(process, control, timeout)
         except asyncio.TimeoutError:
-            failure_image, screenshot_note = await _capture_failure_image(execution_id, task, workspace)
-            screenshot_attempted = True
             if settlement_id is not None:
                 await _finish_owned_job(execution_id, owned_job, process)
                 owned_finished = True
@@ -659,20 +540,7 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
                 await finishing
                 shutdown_requested = True
 
-    # Resolve business failures as well as nonzero exits before cleaning the UI/workspace.
     duration_ms = int((time.monotonic() - started) * 1000)
-    if status != "cancelled" and not screenshot_attempted:
-        before_cleanup = await asyncio.to_thread(
-            resolve_execution_outcome, process_status=status, exit_code=exit_code,
-            legacy_error=error_message, result_file=workspace.result_file if workspace else None,
-        )
-        if before_cleanup.status in {"failed", "timeout"} and _failure_screenshot_enabled(task):
-            await _finalize(execution_id, task_id, before_cleanup, duration_ms, exit_code)
-            finalized_outcome = before_cleanup
-            await _wait_for_failure_screenshot_view()
-            failure_image, screenshot_note = await _capture_failure_image(execution_id, task, workspace)
-            screenshot_attempted = True
-
     cleanup_error = await _cleanup_public_work_directory(execution_id, settlement_id=settlement_id)
     if cleanup_error:
         if status == "success":
@@ -699,29 +567,7 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
             "stderr",
             f"{outcome.result_message}\n",
         )
-    if (
-        outcome.status in {"failed", "timeout"}
-        and not screenshot_attempted
-        and _failure_screenshot_enabled(task)
-    ):
-        await _finalize(execution_id, task_id, outcome, duration_ms, exit_code)
-        finalized_outcome = outcome
-        await _wait_for_failure_screenshot_view()
-        failure_image, screenshot_note = await _capture_failure_image(execution_id, task, workspace)
-    if finalized_outcome != outcome:
-        await _finalize(execution_id, task_id, outcome, duration_ms, exit_code)
-    await _send_notification(
-        execution_id,
-        task,
-        outcome.status,
-        duration_ms,
-        _notification_summary(outcome),
-        outcome.result_code,
-        outcome.manual_action_url,
-        outcome.manual_code,
-        image_bytes=failure_image,
-        screenshot_note=screenshot_note,
-    )
+    await _finalize(execution_id, task_id, outcome, duration_ms, exit_code)
 
     if shutdown_requested:
         raise asyncio.CancelledError

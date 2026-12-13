@@ -9,11 +9,9 @@ import PlanFields from '../schedule/PlanFields.vue'
 const props = defineProps({
   form: { type: Object, required: true }, hosts: { type: Array, default: () => [] },
   hostsLoading: Boolean, disabled: Boolean, showTarget: { type: Boolean, default: true },
-  showNotifications: { type: Boolean, default: true },
   project: Boolean, creating: Boolean, identity: { type: [String, Number], default: '' },
 })
 const emit = defineEmits(['unauthorized'])
-const notificationSummary = computed(() => [props.form.notify_on_success && '成功', props.form.notify_on_failure && '失败'].filter(Boolean).join('、') || '未开启')
 
 const { runningExecution, settings, tasksLoaded } = useWorkspaceContext()
 const stateLabels = { ...hostStateLabels, idle: '空闲', non_dispatch: '暂不可调度', uncertain: '待确认', unknown: '状态未知' }
@@ -88,14 +86,6 @@ const computerHint = computed(() => {
         <span>{{ creating ? '创建后启用' : '启用任务' }}</span>
         <button class="switch-row" type="button" role="switch" :aria-label="creating ? '创建后启用' : '启用任务'" :aria-checked="form.enabled" :disabled="disabled" @click="form.enabled = !form.enabled"><i :class="{ active: form.enabled }"><b></b></i><span>{{ form.enabled ? '已启用' : '已停用' }}</span></button>
       </div>
-      <details v-if="showNotifications" class="editor-disclosure notification-disclosure">
-        <summary><span>飞书通知</span><small>{{ notificationSummary }}</small></summary>
-        <div class="notification-options">
-          <label><input v-model="form.notify_on_success" type="checkbox" :disabled="disabled" />成功时通知</label>
-          <label><input v-model="form.notify_on_failure" type="checkbox" :disabled="disabled" />失败时通知</label>
-          <label :class="{ disabled: !form.notify_on_failure }"><input v-model="form.failure_screenshot" type="checkbox" :disabled="disabled || !form.notify_on_failure" />失败附带截图</label>
-        </div>
-      </details>
     </component>
     <p v-if="!creating" class="editor-footnote">最长运行 10 分钟，排队不计时。</p>
   </section>
@@ -105,10 +95,6 @@ const computerHint = computed(() => {
 .task-run-settings { gap: 10px; padding: 16px 18px; }
 .editor-enable-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--border); padding-top: 10px; font-size: var(--workspace-body); }
 .editor-enable-row .switch-row { height: 28px; font-size: var(--workspace-body); }
-.notification-disclosure { border-top: 1px solid var(--border); padding-top: 10px; }
-.notification-options { display: flex; flex-wrap: wrap; gap: 12px 16px; border: 0; background: transparent; padding: 12px 0 0; }
-.notification-options label { font-size: var(--workspace-body); white-space: normal; }
-.notification-options input { width: 15px; height: 15px; margin: 0; }
 .create-settings, .program-target, .run-options { display: grid; gap: 12px; min-width: 0; }
 .create-settings { gap: 20px; }
 .program-target { padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; }

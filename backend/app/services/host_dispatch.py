@@ -102,8 +102,8 @@ def init_tables() -> None:
                 error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
                 started_at TEXT, finished_at TEXT,
                 collection_progress TEXT NOT NULL DEFAULT '{}',
-                notify_on_failure INTEGER NOT NULL DEFAULT 1,
-                notification_status TEXT NOT NULL DEFAULT 'pending',
+                notify_on_failure INTEGER NOT NULL DEFAULT 0,
+                notification_status TEXT NOT NULL DEFAULT 'disabled',
                 notification_error TEXT NOT NULL DEFAULT '',
                 controller_url TEXT NOT NULL DEFAULT ''
             )""",
@@ -172,14 +172,9 @@ def init_tables() -> None:
         if "collection_progress" not in columns:
             conn.execute("ALTER TABLE remote_runs ADD COLUMN collection_progress TEXT NOT NULL DEFAULT '{}'")
         if "notify_on_failure" not in columns:
-            conn.execute("ALTER TABLE remote_runs ADD COLUMN notify_on_failure INTEGER NOT NULL DEFAULT 1")
-            conn.execute(
-                """UPDATE remote_runs SET notify_on_failure=COALESCE(
-                    (SELECT notify_on_failure FROM tasks WHERE tasks.id=remote_runs.task_id),1
-                )"""
-            )
+            conn.execute("ALTER TABLE remote_runs ADD COLUMN notify_on_failure INTEGER NOT NULL DEFAULT 0")
         if "notification_status" not in columns:
-            conn.execute("ALTER TABLE remote_runs ADD COLUMN notification_status TEXT NOT NULL DEFAULT 'pending'")
+            conn.execute("ALTER TABLE remote_runs ADD COLUMN notification_status TEXT NOT NULL DEFAULT 'disabled'")
             conn.execute(
                 """UPDATE remote_runs SET notification_status='historical'
                    WHERE status IN ('succeeded','failed','cancelled','timed_out')"""
@@ -188,12 +183,6 @@ def init_tables() -> None:
             conn.execute("ALTER TABLE remote_runs ADD COLUMN notification_error TEXT NOT NULL DEFAULT ''")
         if "controller_url" not in columns:
             conn.execute("ALTER TABLE remote_runs ADD COLUMN controller_url TEXT NOT NULL DEFAULT ''")
-        conn.execute(
-            """UPDATE remote_runs
-               SET notification_status='unknown',
-                   notification_error='服务重启，发送结果未确认，不自动重发'
-               WHERE notification_status='sending'"""
-        )
         from .. import remote_maintenance
         remote_maintenance.init_tables(conn)
 
@@ -503,7 +492,8 @@ def _run_row(conn, run_id: int, host_id: int | None = None) -> dict:
 
 
 def public_run(conn, run: dict) -> dict:
-    item = {key: value for key, value in run.items() if key not in {"script", "requirements", "request_id"}}
+    private = {"script", "requirements", "request_id", "notify_on_failure", "notification_status", "notification_error"}
+    item = {key: value for key, value in run.items() if key not in private}
     item["collection_progress"] = progress_view(item.get("collection_progress"))
     host = host_row(conn, run["host_id"], include_deleted=True)
     item["host_name"] = host["name"]
@@ -600,12 +590,12 @@ def create_run_in_transaction(conn, host_id: int, task_id: int, request_id: str,
             """INSERT INTO remote_runs(host_id,task_id,task_name,requested_by,request_id,
                trigger_source,scheduled_for,
                code_version_id,version_sequence,script,requirements,package_hash,timeout_seconds,
-               notify_on_failure,controller_url,created_at,project_digest,project_entry)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               notify_on_failure,notification_status,controller_url,created_at,project_digest,project_entry)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,'disabled',?,?,?,?)""",
             (host_id, task_id, task["name"], actor["id"], request_id,
              trigger_source, scheduled_for,
              version_id, sequence, script, requirements, digest,
-             task["timeout_seconds"], int(bool(task["notify_on_failure"])), controller_url[:2000],
+             task["timeout_seconds"], controller_url[:2000],
              database.utc_now(), project["digest"] if project else None, project["entry"] if project else None),
     )
     _audit(conn, actor, "remote_run_create", host_id, f"分发任务 {task_id}，远程运行 {cursor.lastrowid}")
@@ -881,10 +871,7 @@ def accept_events(host_id: int, run_id: int, events: list[dict]) -> dict:
                 if event['status'] == 'succeeded' and run.get('environment_report_required') and run['started_at'] is None:
                     raise HTTPException(409, '未完成环境校验并开始业务，不能提交成功')
                 run.update(status=event["status"], finished_at=database.utc_now(), exit_code=event["exit_code"], error=event["text"][:2000])
-                run["notification_status"] = (
-                    "pending" if event["status"] in {"failed", "timed_out"} and run["notify_on_failure"]
-                    else "disabled"
-                )
+                run["notification_status"] = "disabled"
                 conn.execute("UPDATE agent_hosts SET active_run_id=NULL WHERE id=? AND active_run_id=?", (host_id, run_id))
                 _audit(conn, None, "remote_run_finished", host_id, f"远程运行 {run_id}：{run['status']}")
             if kind == "stdout":
@@ -903,66 +890,6 @@ def accept_events(host_id: int, run_id: int, events: list[dict]) -> dict:
                 from .. import remote_maintenance
                 remote_maintenance.enqueue_failure(conn, run)
         return {"ack_seq": run["ack_seq"], "stop_requested": bool(run["stop_requested"])}
-
-
-def _duration_ms(run: dict) -> int:
-    try:
-        started = datetime.fromisoformat(run["started_at"] or run["created_at"])
-        finished = datetime.fromisoformat(run["finished_at"])
-        return max(0, int((finished - started).total_seconds() * 1000))
-    except (TypeError, ValueError):
-        return 0
-
-
-def notify_next() -> bool:
-    """Attempt one durable remote failure notification without automatic retries."""
-    with database.transaction() as conn:
-        if not conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_runs'"
-        ).fetchone():
-            return False
-        row = conn.execute(
-            """SELECT r.*,h.name AS host_name
-               FROM remote_runs r JOIN agent_hosts h ON h.id=r.host_id
-               WHERE r.status IN ('failed','timed_out') AND r.notification_status='pending'
-               ORDER BY r.id LIMIT 1"""
-        ).fetchone()
-        if not row:
-            return False
-        run = dict(row)
-        conn.execute(
-            "UPDATE remote_runs SET notification_status='sending',notification_error='' WHERE id=?",
-            (run["id"],),
-        )
-
-    from .. import ai_settings
-    from ..feishu import FeishuNotifier
-
-    try:
-        notifier = FeishuNotifier()
-        if not notifier.configured:
-            status, note = "skipped", "未配置飞书群 Webhook 或应用收件人"
-        else:
-            version = f"v{run['version_sequence']}" if run.get("version_sequence") else "版本未知"
-            notifier.send_final_result(
-                task_name=f"{run['task_name']}｜{run['host_name']}｜远程 #{run['id']}｜{version}",
-                status="failed",
-                duration_ms=_duration_ms(run),
-                error_summary=ai_settings.redact(run["error"] or "远程任务异常结束")[:1000],
-                result_code="REMOTE_TIMEOUT" if run["status"] == "timed_out" else "REMOTE_FAILED",
-                manual_action_url=(
-                    f"{run['controller_url'].rstrip('/')}/?remote_run={run['id']}"
-                    if run.get("controller_url") else ""
-                ),
-            )
-            status, note = "sent", "飞书通知已发送"
-    except Exception as error:
-        status, note = "failed", ai_settings.redact(str(error))[:1000]
-    database.execute(
-        "UPDATE remote_runs SET notification_status=?,notification_error=? WHERE id=?",
-        (status, note, run["id"]),
-    )
-    return True
 
 
 def list_runs() -> list[dict]:

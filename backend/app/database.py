@@ -210,6 +210,37 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS personal_yingdao (
+                owner INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                credentials BLOB NOT NULL,
+                revision TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS automation_watches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                app_uuid TEXT NOT NULL, name TEXT NOT NULL, project TEXT NOT NULL,
+                tables_json TEXT NOT NULL, plans_json TEXT NOT NULL DEFAULT '[]',
+                revision INTEGER NOT NULL DEFAULT 1, synced_at TEXT,
+                sync_error TEXT NOT NULL DEFAULT '', plan_error TEXT NOT NULL DEFAULT '',
+                UNIQUE(owner, app_uuid)
+            );
+            CREATE TABLE IF NOT EXISTS automation_jobs (
+                watch_id INTEGER NOT NULL REFERENCES automation_watches(id) ON DELETE CASCADE,
+                job_uuid TEXT NOT NULL, started TEXT, triggered TEXT, ended TEXT,
+                state TEXT NOT NULL, reason TEXT NOT NULL, machine TEXT NOT NULL,
+                PRIMARY KEY(watch_id, job_uuid)
+            );
+            CREATE INDEX IF NOT EXISTS automation_jobs_recent ON automation_jobs(watch_id, started DESC);
+            CREATE TABLE IF NOT EXISTS personal_trigger_links (
+                owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                local_scope TEXT NOT NULL,
+                app_uuid TEXT NOT NULL,
+                project TEXT NOT NULL,
+                tables_json TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY(owner, local_scope, app_uuid)
+            );
+
             CREATE TABLE IF NOT EXISTS rpa_apps (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL UNIQUE,
@@ -249,8 +280,8 @@ def init_db() -> None:
                 next_run_at TEXT,
                 last_triggered_at TEXT,
                 timeout_seconds INTEGER NOT NULL DEFAULT 600,
-                notify_on_success INTEGER NOT NULL DEFAULT 1,
-                notify_on_failure INTEGER NOT NULL DEFAULT 1,
+                notify_on_success INTEGER NOT NULL DEFAULT 0,
+                notify_on_failure INTEGER NOT NULL DEFAULT 0,
                 failure_screenshot INTEGER NOT NULL DEFAULT 0,
                 last_status TEXT NOT NULL DEFAULT 'idle',
                 last_run_at TEXT,
@@ -287,7 +318,7 @@ def init_db() -> None:
                 retryable INTEGER,
                 manual_action_url TEXT NOT NULL DEFAULT '',
                 manual_code TEXT NOT NULL DEFAULT '',
-                notification_status TEXT NOT NULL DEFAULT 'pending',
+                notification_status TEXT NOT NULL DEFAULT 'disabled',
                 notification_error TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE,

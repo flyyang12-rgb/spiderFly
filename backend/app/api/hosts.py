@@ -128,9 +128,12 @@ async def limited_body(request: Request, limit: int) -> bytes:
 
 async def signed(request: Request, limit: int = 2 * 1024 * 1024, *, allow_inactive: bool = False) -> tuple[int, bytes]:
     body = await limited_body(request, limit)
-    if allow_inactive:
-        return service.authenticate(request.headers, request.method, request.url.path, body, allow_inactive=True), body
-    return service.authenticate(request.headers, request.method, request.url.path, body), body
+    # Agent v1 signs the once-decoded path. Rebuilding a URL re-escapes some
+    # filename characters, while ASGI's path is exactly what routing sees.
+    host_id = service.authenticate(
+        request.headers, request.method, request.scope["path"], body, allow_inactive=allow_inactive
+    )
+    return host_id, body
 
 
 def parse(model, body: bytes) -> dict:

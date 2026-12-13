@@ -20,7 +20,7 @@ class ProjectReleaseTests(unittest.TestCase):
         project["analysis"] = pp.analyze_dependencies(old, "main.py")
         created = env.create_managed_task_bundle("project", "main.py", project["source"], "",
             self.actor["id"], trigger_type="daily", trigger_config='{"time":"07:00"}',
-            project=project, project_content=old, notify_on_success=False, notify_on_failure=False)
+            project=project, project_content=old)
         self.task = created["task_id"]
         self.app = created["id"]
         self.old = project["digest"]

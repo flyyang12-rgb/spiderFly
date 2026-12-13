@@ -1,8 +1,9 @@
 <script setup>
 import { offline } from '../../lib/connection.js'
+import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import UiSelect from '../../components/UiSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
-import { formatFileSize, formatTime } from '../../lib/format'
+import { formatFileSize, formatTime, compactTime } from '../../lib/format'
 import { useWorkspaceContext } from '../../workspace/context'
 import { activeRunStates, hostStateLabels, runStatusLabels, useHosts } from './useHosts'
 import EnvironmentDetails from './EnvironmentDetails.vue'
@@ -231,24 +232,30 @@ async function copyCode() {
     <template v-else>
       <section class="host-panel host-computers" aria-labelledby="host-list-heading">
         <h2 id="host-list-heading" class="sr-only">宿主机列表</h2>
-        <div class="host-status-bar" role="group" aria-label="宿主机状态">
-          <button v-for="option in statusOptions" :key="option.value" type="button" :aria-pressed="statusFilter === option.value" @click="statusFilter = option.value">
-            {{ option.label }} <span>{{ statusCounts[option.value] }}</span>
-          </button>
-        </div>
-        <div class="machine-tools">
-          <div class="machine-search">
-            <input v-model="hostQuery" type="search" aria-label="搜索电脑名称" placeholder="搜索电脑名称" />
-            <UiSelect id="host-filter" v-model="hostFilter" label="接入范围" :options="[{value:'current',label:'当前接入'},{value:'pending',label:'待批准'},{value:'approved',label:'已批准'},{value:'all',label:'全部登记'}]" />
+        <Teleport to="#center-tools">
+          <div class="center-actions host-toolbar">
+            <button class="center-icon" type="button" aria-label="刷新" title="刷新宿主机" :disabled="offline || refreshing" @click="refresh()"><WorkspaceIcon name="refresh" /></button>
+            <button class="button secondary compact" type="button" :aria-expanded="finderOpen" aria-controls="agent-finder" @click="finderOpen = !finderOpen">查找接入程序</button>
+            <button class="button compact" :class="connectOpen ? 'secondary' : 'primary'" type="button" :aria-expanded="connectOpen" aria-controls="host-enrollment-panel" @click="connectOpen = !connectOpen">
+              <WorkspaceIcon v-if="!connectOpen" name="add" />{{ connectOpen ? '收起接入' : '接入新电脑' }}
+            </button>
           </div>
-          <div class="host-toolbar">
-            <button class="host-button" type="button" :disabled="offline || refreshing" @click="refresh()">{{ refreshing ? '刷新中…' : '刷新' }}</button>
-            <button class="host-button" type="button" :aria-expanded="finderOpen" aria-controls="agent-finder" @click="finderOpen = !finderOpen">查找接入程序</button>
-            <button class="host-button" :class="{ primary: !connectOpen }" type="button" :aria-expanded="connectOpen" aria-controls="host-enrollment-panel" @click="connectOpen = !connectOpen">{{ connectOpen ? '收起接入' : '接入新电脑' }}</button>
+        </Teleport>
+        <div class="machine-tools">
+          <div class="host-status-bar" role="group" aria-label="宿主机状态">
+            <button v-for="option in statusOptions" :key="option.value" type="button" :aria-pressed="statusFilter === option.value" @click="statusFilter = option.value">
+              {{ option.label }} <span>{{ statusCounts[option.value] }}</span>
+            </button>
+          </div>
+          <div class="machine-search">
+            <UiSelect id="host-filter" v-model="hostFilter" label="接入范围" :options="[{value:'current',label:'当前接入'},{value:'pending',label:'待批准'},{value:'approved',label:'已批准'},{value:'all',label:'全部登记'}]" />
+            <label class="center-query">
+              <WorkspaceIcon name="search" /><input v-model="hostQuery" type="search" aria-label="搜索电脑名称" placeholder="搜索电脑名称" />
+            </label>
           </div>
         </div>
         <div class="host-summary">
-          <span v-if="viewer?.kind === 'controller'" class="host-viewer">当前电脑 · 主控部署机</span>
+          <span v-if="viewer?.kind === 'controller'" class="controller-label"><WorkspaceIcon name="desktop" />当前电脑 · 主控部署机</span>
           <span v-else-if="currentHost && !visibleHosts.includes(currentHost)">当前电脑 · {{ currentHost.name }}（不在当前筛选内）</span>
           <span v-else-if="viewer?.kind === 'shared'">多台电脑共用连接地址，无法识别当前电脑</span>
           <span v-else-if="viewer?.kind === 'unknown'" title="请确认这台电脑的 Agent 在线，且浏览器直连同一主控。">未识别到当前电脑</span>
@@ -293,16 +300,16 @@ async function copyCode() {
         <div v-else class="host-list">
           <article v-for="host in visibleHosts" :key="host.id" class="host-card" :class="{ expanded: expandedHosts.has(host.id) }">
             <div class="machine-heading">
-              <div class="host-name-line"><h3>{{ host.name }}</h3><span v-if="host.id === currentHost?.id" class="host-viewer">当前电脑</span></div>
+              <div class="host-name-line"><WorkspaceIcon name="desktop" /><h3>{{ host.name }}</h3><span v-if="host.id === currentHost?.id" class="host-viewer">当前电脑</span></div>
               <span class="host-badge" :class="tone(host.state)"><i aria-hidden="true"></i>{{ host.state === 'idle' ? '空闲' : host.state === 'stopping' ? '运行中' : hostStateLabels[host.state] || host.state }}</span>
             </div>
             <dl class="machine-stats">
               <div><dt>当前任务</dt><dd><button v-if="host.active_run_id" class="host-task-link" type="button" @click="showRun(host.active_run_id)">{{ host.active_task_name || '运行 #' + host.active_run_id }}</button><template v-else>—</template></dd></div>
               <div><dt>Agent 版本</dt><dd>{{ host.agent_version || '未知' }}</dd></div>
-              <div><dt>最近心跳</dt><dd>{{ host.last_seen_at ? formatTime(host.last_seen_at) : '—' }}</dd></div>
+              <div><dt>最近心跳</dt><dd :title="formatTime(host.last_seen_at)">{{ compactTime(host.last_seen_at) }}</dd></div>
             </dl>
             <div class="machine-footer">
-              <span class="host-card-hint">{{ hostHint(host) || (host.state === 'offline' ? '' : host.online ? '在线' : '离线') }}</span>
+              <span class="host-card-hint">{{ hostHint(host) || (host.online && host.state !== 'offline' ? '在线' : '离线') }}</span>
               <button class="host-button quiet host-details-toggle" type="button" :aria-expanded="expandedHosts.has(host.id)" :aria-controls="`host-machine-${host.id}`" :aria-label="`${host.name}：${expandedHosts.has(host.id) ? '收起' : '查看'}详情`" @click="toggleHostDetails(host.id)">{{ expandedHosts.has(host.id) ? '收起' : '详情' }}</button>
             </div>
             <div v-show="expandedHosts.has(host.id)" :id="`host-machine-${host.id}`" class="host-machine-info">
@@ -424,10 +431,14 @@ async function copyCode() {
 .host-feedback { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 16px; border: 1px solid var(--host-border); border-radius: 8px; overflow-wrap: anywhere; }
 .host-feedback.success { background: #edf8f0; border-color: #bddfc9; color: #176b35; }
 .host-feedback.error { background: #fff4f0; border-color: #efd0c6; color: #a53721; }
-.host-panel { min-width: 0; padding: 20px; border: 1px solid var(--host-border); border-radius: 12px; background: #fff; }
-.host-toolbar { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.host-panel { min-width: 0; }
+.host-toolbar .button.secondary { background: white; border-color: var(--border); }
+.host-toolbar .button[aria-expanded="true"] { background: var(--brand-soft); color: var(--brand-strong); }
+.host-toolbar .button.primary { background: var(--brand); border-color: var(--brand); }
+.controller-label { display: inline-flex; align-items: center; gap: 6px; }
+.controller-label .workspace-icon { width: 16px; height: 16px; }
 .host-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; padding-bottom: 16px; color: var(--host-muted); font-size: var(--workspace-caption); }
-.host-connect { display: grid; gap: 12px; margin-bottom: 16px; padding: 16px; border-radius: 8px; background: var(--host-soft); }
+.host-connect { display: grid; gap: 12px; margin-bottom: 16px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: white; }
 .host-connect .host-guide { margin-top: 0; }
 .host-found-paths { margin: 4px 0 0; padding-left: 20px; max-height: 160px; overflow: auto; overflow-wrap: anywhere; }
 .host-guide { margin-top: 16px; color: var(--host-muted); font-size: var(--workspace-caption); }
@@ -453,32 +464,33 @@ async function copyCode() {
 .hosts-page input:hover, .hosts-page select:hover { border-color: #b8c2b8; }
 .hosts-page input:focus, .hosts-page select:focus { border-color: var(--host-green); }
 .host-inline-warning { padding: 10px 12px; border: 1px solid #e7dca8; border-radius: 8px; background: #fffbeb; color: #715912; font-size: var(--workspace-caption); overflow-wrap: anywhere; }
-.host-status-bar { display: flex; gap: clamp(8px, 2.5vw, 32px); border-bottom: 1px solid var(--host-border); }
-.host-status-bar button { display: flex; gap: 6px; align-items: center; padding: 6px 2px 13px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--host-muted); font: inherit; cursor: pointer; white-space: nowrap; }
-.host-status-bar button[aria-pressed="true"] { color: var(--host-green); border-bottom-color: currentColor; font-weight: 650; }
-.host-status-bar button span { font-size: var(--workspace-caption); font-variant-numeric: tabular-nums; }
+.host-status-bar { display: flex; gap: 4px; flex-wrap: wrap; }
+.host-status-bar button { display: flex; gap: 5px; align-items: center; padding: 6px 14px; border: 0; border-radius: 8px; background: transparent; color: var(--host-muted); font-size: 14px; cursor: pointer; white-space: nowrap; }
+.host-status-bar button:hover { background: #edf0ed; color: var(--ink); }
+.host-status-bar button[aria-pressed="true"] { background: #e3f3e8; color: var(--brand-strong); font-weight: 600; }
+.host-status-bar button span { font-variant-numeric: tabular-nums; }
 .machine-tools, .machine-search, .machine-heading, .machine-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.machine-tools { flex-wrap: wrap; padding: 16px 0; }
-.machine-search { flex-wrap: wrap; gap: 8px; }
-.machine-search input { width: 196px; }
-.machine-search .ui-select { width: auto; }
+.machine-tools { --workspace-body: 14px; --field-height: 38px; flex-wrap: wrap; margin-bottom: 20px; }
+.machine-search { gap: 10px; max-width: 100%; }
+.machine-search .ui-select { width: 116px; flex: none; }
 .host-summary:empty { display: none; }
-.host-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 265px), 1fr)); align-items: stretch; gap: 14px; }
-.host-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--host-border); border-radius: 10px; padding: 16px 16px 8px; }
+.host-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr)); align-items: stretch; gap: 18px; }
+.host-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: 13px; padding: 20px 20px 9px; background: white; }
+.host-name-line .workspace-icon { width: 20px; height: 20px; color: #517862; }
 .host-card.expanded { grid-column: 1 / -1; }
 .machine-heading { align-items: flex-start; }
 .machine-heading h3 { overflow-wrap: anywhere; }
-.host-card .machine-stats { display: grid; gap: 8px; margin: 14px 0 12px; }
+.host-card .machine-stats { display: grid; gap: 12px; margin: 24px 0 20px; }
 .machine-stats > div { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: baseline; gap: 8px; }
-.machine-stats dt, .machine-stats dd { font-size: var(--workspace-caption); margin: 0; }
+.machine-stats dt, .machine-stats dd { font-size: 14px; margin: 0; }
 .machine-stats dt { color: var(--host-muted); }
 .machine-stats dd { overflow-wrap: anywhere; }
 .machine-footer { margin-top: auto; border-top: 1px solid var(--host-border); padding-top: 6px; }
-.machine-footer .host-button { margin-left: auto; min-height: 32px; padding: 3px 4px; }
+.machine-footer .host-button { margin-left: auto; min-height: 32px; font-size: 14px; padding: 3px 4px; }
 .host-details-toggle::after { content: ''; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
 .host-details-toggle[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
-.host-task-link { max-width: 100%; padding: 0; border: 0; background: transparent; color: var(--host-green); font: inherit; font-size: var(--workspace-body); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
-.host-task-link:hover { text-decoration: underline; }
+.host-task-link { max-width: 100%; padding: 0; border: 0; background: transparent; color: var(--ink); font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.host-task-link:hover { color: var(--brand-strong); text-decoration: underline; }
 .host-name-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .host-viewer { display: inline-flex; align-items: center; padding: 1px 7px; border: 1px solid #c4d8dc; border-radius: 6px; background: #eff6f7; color: #365c66; font-size: var(--workspace-caption); font-weight: 550; line-height: 18px; white-space: nowrap; }
 .host-card-hint:empty { display: none; }
@@ -488,6 +500,12 @@ async function copyCode() {
 .host-badge.danger { background: #fff0ea; color: #a53721; }
 .host-badge.warning { background: #fcf6db; color: #775e16; }
 .host-badge.info { background: #eaf2f4; color: #365f6b; }
+.machine-heading .host-badge { background: none; padding-inline: 0; color: var(--muted); font-size: 14px; font-weight: 500; }
+.machine-heading .host-badge i { width: 7px; height: 7px; opacity: .85; }
+.machine-heading .host-badge.good { color: var(--state-success); }
+.machine-heading .host-badge.info { color: var(--state-running); }
+.machine-heading .host-badge.danger { color: var(--state-failed); }
+.machine-heading .host-badge.warning { color: var(--state-warning); }
 .host-card-hint { color: var(--host-muted); font-size: var(--workspace-caption); overflow-wrap: anywhere; }
 .host-facts, .host-run-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .host-facts div, .host-run-facts div { min-width: 0; }
@@ -525,20 +543,20 @@ async function copyCode() {
 .host-artifacts strong { font-size: var(--workspace-caption); overflow-wrap: anywhere; }
 .host-artifacts span { color: var(--host-muted); font-size: var(--workspace-caption); }
 @media (max-width: 720px) {
-  .host-panel { padding: 16px; }
-  .host-toolbar { justify-content: flex-start; }
+  .machine-search { width: 100%; }
+  .machine-search .center-query { flex: 1; }
+  .host-status-bar button { padding-inline: 9px; }
   .host-button, .hosts-page select { min-height: 44px; }
   .host-facts, .host-run-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .host-maintenance { align-items: flex-start; flex-direction: column; }
   .host-maintenance-actions { width: 100%; justify-content: flex-start; }
 }
-@media (max-width: 540px) {
-  .host-toolbar { justify-content: flex-start; gap: 6px; }
-}
 @media (max-width: 400px) {
-  .host-panel { padding: 12px; }
+  .host-status-bar button { padding-inline: 6px; font-size: 13px; }
   .host-summary { gap: 6px 12px; }
-  .machine-search input { width: min(54vw, 196px); }
+  .machine-search { gap: 6px; }
+  .machine-search .ui-select { width: 107px; }
+  .host-card { padding-inline: 14px; }
   .host-button { padding: 7px 10px; }
   .host-enrollment, .host-connect { padding: 12px; }
   .host-detail-summary { flex-wrap: wrap; }

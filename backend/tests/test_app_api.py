@@ -86,15 +86,14 @@ class ManagedAppApiTests(unittest.TestCase):
         with patch.object(security, "write_audit"):
             return tasks_api.create_task(payload, request=object(), user=user)
 
-    def test_screenshot_setting_roundtrip_and_legacy_default(self):
+    def test_retired_notification_settings_not_exposed_and_legacy_database_opens(self):
         with self.fixture() as item, patch.object(security, "write_audit"):
             task = self.create_task(item["app_id"], item["user"])
-            self.assertIs(task["failure_screenshot"], False)
-            task = tasks_api.update_task(task["id"], TaskPatch(failure_screenshot=True), object(), item["user"])
-            self.assertIs(task["failure_screenshot"], True)
-            task = tasks_api.update_task(task["id"], TaskPatch(notify_on_failure=False), object(), item["user"])
-            self.assertIs(task["failure_screenshot"], True)
-            self.assertIs(task["notify_on_failure"], False)
+            self.assertFalse({"notify_on_success", "notify_on_failure", "failure_screenshot"} & task.keys())
+            database.execute("UPDATE tasks SET failure_screenshot=1,notify_on_failure=1 WHERE id=?", (task["id"],))
+            updated = tasks_api.update_task(task["id"], TaskPatch(description="new"), object(), item["user"])
+            self.assertNotIn("failure_screenshot", updated)
+            self.assertNotIn("notify_on_failure", updated)
             database.init_db()
             self.assertEqual(database.fetch_one("SELECT failure_screenshot FROM tasks WHERE id = ?", (task["id"],))["failure_screenshot"], 1)
             with database.connection() as conn:
@@ -144,7 +143,7 @@ class ManagedAppApiTests(unittest.TestCase):
             self.assertEqual(created["task"]["trigger_type"], "manual")
             self.assertTrue(created["task"]["enabled"])
             self.assertFalse(created["task"]["runtime_ready"])
-            self.assertIs(created["task"]["failure_screenshot"], False)
+            self.assertNotIn("failure_screenshot", created["task"])
             stored = database.fetch_one(
                 "SELECT app_id, python_path, trigger_type FROM tasks WHERE id = ?",
                 (created["task"]["id"],),
@@ -185,9 +184,6 @@ class ManagedAppApiTests(unittest.TestCase):
                         trigger_type="daily",
                         trigger_config=json.dumps({"time": "09:05"}),
                         enabled=True,
-                        notify_on_success=False,
-                        notify_on_failure=True,
-                        failure_screenshot=True,
                         user=item["user"],
                     )
                 )
@@ -199,9 +195,7 @@ class ManagedAppApiTests(unittest.TestCase):
             self.assertIsNone(task["next_run_at"])
             self.assertEqual(task['first_environment_ready'],0)
             self.assertTrue(task["enabled"])
-            self.assertFalse(task["notify_on_success"])
-            self.assertTrue(task["notify_on_failure"])
-            self.assertIs(task["failure_screenshot"], True)
+            self.assertFalse({"notify_on_success", "notify_on_failure", "failure_screenshot"} & task.keys())
 
     def test_upload_saves_complete_weekly_task_settings(self) -> None:
         with self.fixture() as item:
@@ -223,8 +217,6 @@ class ManagedAppApiTests(unittest.TestCase):
                             {"time": "18:30", "weekdays": [5, 1, 5]}
                         ),
                         enabled=False,
-                        notify_on_success=True,
-                        notify_on_failure=False,
                         user=item["user"],
                     )
                 )
@@ -237,8 +229,7 @@ class ManagedAppApiTests(unittest.TestCase):
             )
             self.assertIsNone(task["next_run_at"])
             self.assertFalse(task["enabled"])
-            self.assertTrue(task["notify_on_success"])
-            self.assertFalse(task["notify_on_failure"])
+            self.assertNotIn("notify_on_success", task)
 
     def test_invalid_upload_schedule_leaves_no_program_task_or_files(self) -> None:
         with self.fixture() as item:
@@ -268,8 +259,6 @@ class ManagedAppApiTests(unittest.TestCase):
                             {"time": "09:00", "weekdays": []}
                         ),
                         enabled=True,
-                        notify_on_success=True,
-                        notify_on_failure=True,
                         user=item["user"],
                     )
                 )

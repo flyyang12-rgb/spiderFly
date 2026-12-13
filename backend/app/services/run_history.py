@@ -109,12 +109,11 @@ def remote_history_revision(*, admin: bool) -> str:
         # Deleting a host must invalidate its filter even if all its runs predate the latest 100.
         hosts = _history_hosts(conn, admin=admin)
         rows = conn.execute("""
-            SELECT r.id, r.status, r.started_at, r.finished_at, r.host_id,
-                   CASE WHEN ? THEN r.notification_status END
+            SELECT r.id, r.status, r.started_at, r.finished_at, r.host_id
             FROM remote_runs r JOIN agent_hosts h ON h.id=r.host_id AND h.deleted_at IS NULL
             WHERE ? OR r.started_at IS NOT NULL
             ORDER BY r.id DESC LIMIT 100
-        """, (admin, admin))
+        """, (admin,))
         return hashlib.sha256(repr((hosts, [tuple(row) for row in rows])).encode()).hexdigest()
 
 
@@ -124,7 +123,7 @@ _LOCAL_HISTORY = """
     SELECT 'local' AS kind, e.id, e.task_id, t.name AS task_name, t.app_name,
            NULL AS host_id, '主控部署机' AS host_name, e.status, e.trigger_source,
            e.requested_by, COALESCE(u.display_name, u.username, '系统调度') AS requested_by_name,
-           e.created_at, e.started_at, e.ended_at, e.duration_ms, e.exit_code, e.notification_status
+           e.created_at, e.started_at, e.ended_at, e.duration_ms, e.exit_code
     FROM executions e JOIN tasks t ON t.id=e.task_id
     LEFT JOIN users u ON u.id=e.requested_by
 """
@@ -139,7 +138,7 @@ _REMOTE_HISTORY = """
            r.created_at, r.started_at, r.finished_at,
            CASE WHEN r.finished_at IS NOT NULL AND r.started_at IS NOT NULL THEN
                MAX(0, CAST(ROUND((julianday(r.finished_at)-julianday(r.started_at))*86400000) AS INTEGER)) END,
-           CASE WHEN :admin THEN r.exit_code END, CASE WHEN :admin THEN r.notification_status END
+           CASE WHEN :admin THEN r.exit_code END
     FROM remote_runs r JOIN agent_hosts h ON h.id=r.host_id AND h.deleted_at IS NULL
     LEFT JOIN users u ON u.id=r.requested_by
     WHERE (:admin OR r.started_at IS NOT NULL)
@@ -202,7 +201,7 @@ def execution_history_page(*, admin, host, task_name, status, requester, start, 
         details = {}
         if ids:
             details = {row["id"]: dict(row) for row in conn.execute(f"""
-                SELECT e.id,e.error_message,e.notification_error,
+                SELECT e.id,e.error_message,
                        CASE WHEN e.status='pending' THEN
                            (SELECT COUNT(*) FROM executions q WHERE q.status='pending' AND q.id<=e.id)
                        END AS queue_position

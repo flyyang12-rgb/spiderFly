@@ -33,7 +33,6 @@ class ForceStopTests(unittest.TestCase):
         self.stack.enter_context(patch.object(runner, "RPA_ENVS_DIR", Path(sys.executable).resolve().parents[1]))
         self.stack.enter_context(patch.object(runner, "WORK_DIR", self.work))
         database.execute("UPDATE rpa_apps SET template_path='', template_filename='' WHERE id=?", (self.item["app_id"],))
-        self.notify = self.stack.enter_context(patch.object(runner, "_send_notification", new=AsyncMock()))
         self.addCleanup(runner._execution_controls.clear)
 
     def execution(self, status="running", script=None):
@@ -81,7 +80,7 @@ class ForceStopTests(unittest.TestCase):
         record = database.fetch_one("SELECT * FROM executions WHERE id=?", (execution_id,))
         self.assertEqual((record["status"], record["result_code"]), ("cancelled", "FORCE_STOPPED"))
         self.assertNotIn(execution_id, runner._execution_controls)
-        self.notify.assert_awaited_once()
+        self.assertFalse(hasattr(runner, "_send_notification"))
 
     def test_completed_wait_rejects_late_stop(self):
         async def scenario():
@@ -129,7 +128,7 @@ class ForceStopTests(unittest.TestCase):
                 try:
                     await wait_until(lambda: ready.exists() and 'before-stop' in database.fetch_one("SELECT stdout FROM executions WHERE id=?", (first,))["stdout"])
                     self.assertTrue((await executions_api.force_stop_execution(first, request, self.user))["stop_requested"])
-                    await wait_until(lambda: database.fetch_one("SELECT status FROM executions WHERE id=?", (second,))["status"] == "success" and self.notify.await_count == 2)
+                    await wait_until(lambda: database.fetch_one("SELECT status FROM executions WHERE id=?", (second,))["status"] == "success")
                 finally:
                     worker.cancel()
                     await asyncio.gather(worker, return_exceptions=True)
@@ -140,8 +139,7 @@ class ForceStopTests(unittest.TestCase):
         self.assertIn("before-stop", first_record["stdout"])
         self.assertIn("next-task-completed", database.fetch_one("SELECT stdout FROM executions WHERE id=?", (second,))["stdout"])
         self.assertEqual(list(self.work.iterdir()), [])
-        self.assertEqual(self.notify.await_count, 2)
-        self.assertEqual(self.notify.await_args_list[0].args[2], "cancelled")
+        self.assertEqual(first_record["notification_status"], "disabled")
         for pid in json.loads(ready.read_text()):
             kernel = ctypes.WinDLL("kernel32", use_last_error=True)
             kernel.OpenProcess.restype = ctypes.c_void_p

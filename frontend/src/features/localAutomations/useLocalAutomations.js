@@ -68,13 +68,11 @@ export function conversationLink(task, viewer) {
   if (!session) return { url: null, label: '暂无对话', hint: '原软件尚未提供本任务的运行会话' }
   if (typeof session !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(session)) return { url: null, label: '暂不可跳转', hint: '原软件未提供可识别的会话编号' }
   if (task.source_id === 'codex' && task.family === 'codex') return { url: `codex://threads/${session}` }
-  if (task.source_id === 'qoder-cn' && task.family === 'qoder') return { url: `qoder-cn://chat/open?sessionId=${encodeURIComponent(session)}` }
   return { url: null, label: '暂不可跳转', hint: '请在原软件中查看此任务' }
 }
 
 export function useLocalAutomations(onSessionExpired) {
   const snapshot = ref(null), error = ref(''), refreshing = ref(false)
-  const notificationBusy = ref(false), notificationError = ref('')
   const rejudgeBusy = ref(null), rejudgeError = ref(null)
   let disposed = false, generation = 0, controller, rejudgeController
   const poll = useVisibleTimer(() => refresh())
@@ -127,22 +125,7 @@ export function useLocalAutomations(onSessionExpired) {
       if (!disposed) { rejudgeBusy.value = null; scheduleRefresh() }
     }
   }
-  async function saveNotifications(enabled) {
-    if (notificationBusy.value) return
-    notificationBusy.value = true
-    notificationError.value = ''
-    try {
-      const value = await request('/local-automations/monitor', { method: 'POST', body: JSON.stringify({ notifications_enabled: enabled }) })
-      if (disposed) return
-      if (snapshot.value) snapshot.value = { ...snapshot.value, monitor: value }
-      await refresh()
-    } catch (failure) {
-      if (disposed) return
-      if (failure.status === 401) onSessionExpired?.()
-      notificationError.value = failure.message
-    } finally { if (!disposed) notificationBusy.value = false }
-  }
   onMounted(() => refresh(true))
   onUnmounted(() => { disposed = true; generation++; controller?.abort(); rejudgeController?.abort() })
-  return { snapshot, error, refreshing, refresh, notificationBusy, notificationError, saveNotifications, rejudgeBusy, rejudgeError, rejudge }
+  return { snapshot, error, refreshing, refresh, rejudgeBusy, rejudgeError, rejudge }
 }

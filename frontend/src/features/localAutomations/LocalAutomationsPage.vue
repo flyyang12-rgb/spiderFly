@@ -1,154 +1,200 @@
 <script setup>
+import { computed, ref, watch, onUnmounted } from 'vue'
 import { offline } from '../../lib/connection.js'
-import { computed, ref, watch } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
+import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
+import UiDialog from '../../components/UiDialog.vue'
 import HarnessIcon from './HarnessIcon.vue'
-import { actualRunTime, conversationLink, rejudgeState, runResult, taskKey, todayPlan, useLocalAutomations } from './useLocalAutomations'
+import AutomationDetail from './AutomationDetail.vue'
+import WatchEditor from './WatchEditor.vue'
+import AutomationSettings from './AutomationSettings.vue'
+import { taskKey, useLocalAutomations } from './useLocalAutomations'
+import { codexRow, watchRow, useWatches, timeText, contextText, runLogs, post, copyText } from './watches'
+import './automations.css'
 
-const { handleSessionExpired } = useWorkspaceContext()
-const { snapshot, error, refreshing, refresh, notificationBusy, notificationError, saveNotifications, rejudgeBusy, rejudgeError, rejudge } = useLocalAutomations(handleSessionExpired)
-const software = ref('all')
-const selectedKey = ref(null), statusDialog = ref(null)
-const sources = computed(() => snapshot.value?.sources || [])
-const relevantSources = computed(() => sources.value.filter(source => software.value === 'all' || source.id === software.value))
-const failedSources = computed(() => relevantSources.value.filter(source => source.status === 'unavailable'))
-const partialSource = computed(() => relevantSources.value.find(source => source.coverage === 'local_only'))
-const cards = computed(() => (snapshot.value?.tasks || [])
-  .filter(task => software.value === 'all' || task.source_id === software.value)
-  .map(task => ({ task, state: todayPlan(task), link: conversationLink(task, snapshot.value.viewer), runTime: actualRunTime(task) })))
-const selected = computed(() => cards.value.find(card => taskKey(card.task) === selectedKey.value))
-const result = computed(() => selected.value && runResult(selected.value.task))
-const rejudgeButton = computed(() => selected.value && rejudgeState(selected.value.task, rejudgeBusy.value))
-watch(selected, card => {
-  if (card && !statusDialog.value?.open) statusDialog.value?.showModal()
-  if (!card) statusDialog.value?.close()
-}, { flush: 'post' })
-function closeStatus() { statusDialog.value?.close() }
-function keepDialogFocus(event) {
-  const controls = [...statusDialog.value.querySelectorAll('button:not(:disabled), a[href]')]
-  const first = controls[0], last = controls.at(-1)
-  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
-  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
-}
-const emptyText = computed(() => {
-  if (failedSources.value.length) return '暂时无法读取任务'
-  if (partialSource.value) return '暂无已接入的任务'
-  if (relevantSources.value.some(source => source.status === 'not_found')) return '尚未读到计划'
-  return '暂无任务'
+const emit = defineEmits(['issue-count'])
+const { handleSessionExpired, showToast } = useWorkspaceContext()
+const { snapshot, error, refreshing, refresh, rejudgeBusy, rejudgeError, rejudge } = useLocalAutomations(handleSessionExpired)
+const { watches, connected, personalError, readingDesktop, error: watchError, loaded, load } = useWatches(handleSessionExpired)
+const sources = [{ id: 'all', name: '全部' }, { id: 'yingdao', name: '影刀' }, { id: 'codex', name: 'Codex' }]
+const periods = ['全部周期', '每日', '每周', '每月', '不定时']
+const software = ref('all'), frequency = ref('全部周期'), errorsOnly = ref(false), search = ref(''), newest = ref(true)
+const selectedKey = ref(''), editing = ref(null), modal = ref(''), copying = ref(false), fallback = ref(null)
+let disposed = false
+onUnmounted(() => { disposed = true })
+const codexStatus = computed(() => snapshot.value?.sources.find(s => s.id === 'codex'))
+const codexMessage = computed(() => {
+  if (error.value) return error.value
+  const info = codexStatus.value
+  if (info?.status === 'unavailable') return info.message
+  if (software.value !== 'codex') return ''
+  if (info?.installation === 'not_installed') return '当前电脑未安装 Codex'
+  if (info?.coverage === 'local_only') return info.coverage_message
+  return ''
 })
+const rows = computed(() => [
+  ...watches.value.map(w => watchRow(w, connected.value)),
+  ...(snapshot.value?.tasks || []).filter(t => t.source_id === 'codex').map(t => codexRow(t, snapshot.value.viewer)),
+])
+const exception = r => r.state.kind === 'failed' || r.failures > 0
+watch(() => rows.value.filter(exception).length, count => emit('issue-count', count), { immediate: true })
+const relevant = computed(() => rows.value.filter(r => software.value === 'all' || r.source === software.value))
+const failed = computed(() => relevant.value.filter(exception))
+const personalUnavailable = computed(() => software.value !== 'codex' && !!personalError.value)
+const visible = computed(() => {
+  const query = search.value.trim().toLowerCase()
+  return (errorsOnly.value ? failed.value : relevant.value).filter(row =>
+    (errorsOnly.value || frequency.value === '全部周期' || row.periods.includes(frequency.value)) &&
+    row.name.toLowerCase().includes(query)).sort((a,b) => {
+      if (!a.time || !b.time) return Number(!!b.time) - Number(!!a.time)
+      return (newest.value ? -1 : 1) * (Date.parse(a.time) - Date.parse(b.time))
+    })
+})
+const selected = computed(() => rows.value.find(r => r.key === selectedKey.value))
+watch(selected, value => { if (!value) selectedKey.value = '' })
+watch(watches, rows => {
+  if (editing.value?.origin === 'personal' && !rows.some(item => item.id === editing.value.id)) {
+    close()
+    showToast('error', '影刀账号或触发器已变更，请重新选择')
+  }
+})
+function setPeriod(value) {
+  frequency.value = value
+  errorsOnly.value = false
+}
+function edit(w = null) {
+  selectedKey.value = ''
+  editing.value = w
+  modal.value = 'editor'
+}
+function close() {
+  if (modal.value === 'connect') { modal.value = 'editor'; return }
+  modal.value = ''
+  editing.value = null
+}
+async function updated() {
+  const created = modal.value === 'editor' && !editing.value
+  close()
+  if (created) { setPeriod('全部周期'); software.value = 'yingdao'; search.value = '' }
+  await load()
+}
+async function remove(w) {
+  try {
+    await post('/' + w.id + '/remove')
+    selectedKey.value = ''
+    await load()
+  } catch(e) {
+    if (e.status === 401) handleSessionExpired()
+    else showToast('error', e.message)
+  }
+}
+async function openFailure(row, run = row.watch.latest) {
+  if (copying.value) return
+  copying.value = true
+  let logs = []
+  try {
+    try { logs = (await runLogs(row.watch.id, run.job_uuid)).logs }
+    catch (e) { if (e.status === 401) { handleSessionExpired(); return } }
+    if (disposed || !rows.value.some(item => item.key === row.key)) return
+    const text = contextText(row.watch, run, logs)
+    const url = row.link.url
+    const copied = await copyText(text)
+    if (disposed) return
+    selectedKey.value = ''
+    if (!copied) { fallback.value = { text, url }; return }
+    showToast('success', logs.length ? '已复制异常信息' : '已复制运行摘要，未取得详细日志')
+    if (url) window.location.href = url
+  } finally { copying.value = false }
+}
 </script>
 
 <template>
-  <section class="local-automations" aria-label="本机定时任务">
-    <header class="local-heading">
-      <span v-if="snapshot" class="source-machine" :title="snapshot.monitor?.running ? '后台每 30 秒检查，关闭网页仍会继续；电脑和 SpiderFly 需保持运行' : '数据来自运行 SpiderFly 的电脑'">{{ snapshot.machine }}</span>
-      <button v-if="snapshot?.monitor" class="local-button notification-toggle" :class="{ enabled: snapshot.monitor.notifications_enabled }" :aria-pressed="snapshot.monitor.notifications_enabled" :disabled="offline || (notificationBusy || (!snapshot.monitor.feishu_configured && !snapshot.monitor.notifications_enabled))" :title="snapshot.monitor.feishu_configured ? '仅通知异常和恢复；开启后不补发历史消息' : '请先在管理配置中设置飞书通知'" @click="saveNotifications(!snapshot.monitor.notifications_enabled)">飞书通知 · {{ snapshot.monitor.notifications_enabled ? '开' : '关' }}</button>
-      <button class="local-button refresh-button" :disabled="offline || refreshing" @click="refresh(true)">{{ refreshing ? '刷新中…' : '刷新' }}</button>
-    </header>
-    <p v-if="error" class="local-error" role="alert">{{ error }}{{ snapshot ? '；当前显示上次记录。' : '' }}</p>
-    <p v-if="notificationError || snapshot?.monitor?.notification_hint || snapshot?.monitor?.error" class="local-error" role="status">{{ notificationError || snapshot?.monitor?.notification_hint || snapshot?.monitor?.error }}</p>
-    <template v-if="snapshot">
-      <div class="source-filters" aria-label="软件来源">
-        <button :class="{ chosen: software === 'all' }" :aria-pressed="software === 'all'" @click="software = 'all'">全部</button>
-        <button v-for="source in sources" :key="source.id" :class="{ chosen: software === source.id }" :aria-label="source.label" :aria-pressed="software === source.id" @click="software = source.id">
-          <HarnessIcon :family="source.family" />{{ source.label }}
-          <span v-if="source.installation === 'not_installed'" class="installation-label">未安装</span>
-          <span v-else-if="source.installation === 'unknown'" class="installation-label" title="暂时无法确认此电脑的软件安装状态">待检测</span>
-          <span v-else-if="source.coverage === 'local_only'" class="partial-label" :title="source.coverage_message">部分接入</span>
+  <section class="my-automations" aria-label="我的自动化">
+    <div class="center-header">
+      <nav class="center-tabs" aria-label="任务来源">
+        <button v-for="s in sources" :key="s.id" :class="{ active: software === s.id }" :aria-pressed="software === s.id"
+          @click="software=s.id">{{ s.name }} <span>{{ s.id === 'all' ? rows.length : rows.filter(r=>r.source===s.id).length }}</span></button>
+      </nav>
+      <div class="center-actions">
+        <button class="center-icon" aria-label="刷新" title="刷新列表" :disabled="offline || refreshing || readingDesktop" @click="refresh(true);load()">
+          <WorkspaceIcon name="refresh" />
         </button>
+        <button class="center-icon" aria-label="自动化设置" title="影刀云触发器连接" @click="modal='settings'">
+          <WorkspaceIcon name="settings" />
+        </button>
+        <button class="button primary compact" :disabled="offline" @click="edit()"><WorkspaceIcon name="add" />新增关注</button>
       </div>
-      <p v-if="software === 'codex' && partialSource" class="source-coverage">{{ partialSource.coverage_message }}</p>
-      <p v-for="source in failedSources" :key="source.id" class="local-error" role="alert">{{ source.label }}：{{ source.message }}</p>
-      <div class="local-task-list">
-        <article v-for="{ task, state, link, runTime } in cards" :key="taskKey(task)" class="local-task-card" :aria-label="task.name">
-          <div class="task-card-header">
-            <div class="task-card-top"><HarnessIcon :family="task.family" /><span class="harness-name">{{ task.source_label }}</span><span v-for="project in task.projects" :key="project.id" class="project-tag" :title="project.path">{{ project.name }}</span></div>
-            <span class="frequency-badge" aria-label="运行频率">{{ task.frequency || '频率未知' }}</span>
-          </div>
-          <h3><button class="task-title" aria-haspopup="dialog" @click="selectedKey = taskKey(task)">{{ task.name }}</button></h3>
-          <div class="run-time" :class="{ 'no-run-time': !runTime.datetime }"><span>{{ runTime.label }}</span><time v-if="runTime.datetime" :datetime="runTime.datetime">{{ runTime.value }}</time><strong v-else>{{ runTime.value }}</strong></div>
-          <div class="task-card-bottom">
-            <button class="state-pill status-button" :class="state.kind" :title="state.hint" :aria-label="'查看状态：' + task.name" aria-haspopup="dialog" @click="selectedKey = taskKey(task)">{{ state.label }} <span aria-hidden="true">›</span></button>
-            <a v-if="link.url" class="local-button open-conversation" :href="link.url" :target="link.external ? '_blank' : undefined" rel="noopener noreferrer" :aria-label="'打开原对话：' + task.name">打开原对话 <span aria-hidden="true">↗</span></a>
-            <button v-else class="local-button open-conversation" disabled :title="link.hint">{{ link.label }}</button>
-          </div>
-        </article>
-        <p v-if="!cards.length" class="local-empty">{{ emptyText }}</p>
+    </div>
+    <div class="auto-toolbar">
+      <div class="auto-periods" aria-label="执行周期">
+        <button v-for="p in periods" :key="p" :aria-pressed="!errorsOnly && frequency === p" @click="setPeriod(p)">{{ p }}</button>
+        <button class="auto-fail" :aria-pressed="errorsOnly" title="最近失败或今天存在失败记录，跨周期查看" @click="errorsOnly=!errorsOnly">异常 <b>{{ personalUnavailable && !failed.length ? '—' : failed.length }}</b></button>
       </div>
-    </template>
-    <p v-else-if="!error" class="local-empty">正在读取任务…</p>
-    <Teleport to="body">
-      <dialog ref="statusDialog" class="local-status-dialog" aria-labelledby="local-status-title" aria-describedby="local-status-hint" @close="selectedKey = null" @click.self="closeStatus" @keydown.tab="keepDialogFocus">
-        <template v-if="selected">
-          <header class="status-heading"><h2 id="local-status-title">{{ selected.task.name }}</h2><button class="local-button status-close" aria-label="关闭状态" autofocus @click="closeStatus">×</button></header>
-          <div class="task-card-header">
-            <div class="task-card-top"><HarnessIcon :family="selected.task.family" /><span class="harness-name">{{ selected.task.source_label }}</span><span v-for="project in selected.task.projects" :key="project.id" class="project-tag">{{ project.name }}</span></div>
-            <span class="frequency-badge" aria-label="运行频率">{{ selected.task.frequency || '频率未知' }}</span>
-          </div>
-          <div class="run-time status-run-time" :class="{ 'no-run-time': !selected.runTime.datetime }"><span>{{ selected.runTime.label }}</span><time v-if="selected.runTime.datetime" :datetime="selected.runTime.datetime">{{ selected.runTime.value }}</time><strong v-else>{{ selected.runTime.value }}</strong></div>
-          <div class="status-result"><div class="status-verdict"><span class="state-pill" :class="result.kind">{{ result.label }}</span><span class="verdict-source">{{ result.provider ? result.provider + ' 判定' : '原软件记录' }}</span></div><p id="local-status-hint">{{ error ? '最新状态暂未刷新，请稍后重试' : result.hint }}</p></div>
-          <p v-if="rejudgeError?.key === selectedKey" class="local-error" role="alert">{{ rejudgeError.message }}</p>
-          <footer class="status-footer"><button class="local-button" :disabled="offline || rejudgeButton.disabled" :title="rejudgeButton.hint" :aria-busy="Boolean(rejudgeBusy === selectedKey || selected.task.evaluation?.judging)" @click="rejudge(selected.task)">{{ rejudgeButton.label }}</button><a v-if="selected.link.url" class="local-button" :href="selected.link.url" :target="selected.link.external ? '_blank' : undefined" rel="noopener noreferrer">打开原对话 ↗</a><span v-else class="status-link-hint">{{ selected.link.hint }}</span></footer>
-        </template>
-      </dialog>
-    </Teleport>
+      <label class="center-query">
+        <WorkspaceIcon name="search" />
+        <input v-model="search" type="search" placeholder="搜索应用名称" aria-label="搜索应用名称">
+      </label>
+    </div>
+    <p v-if="software!=='codex' && watchError" class="auto-note" role="alert">{{ watchError }}</p>
+    <p v-else-if="software!=='codex' && loaded && !connected && watches.some(w=>w.origin!=='personal')" class="auto-note">云触发器尚未连接，关注已保留。<button @click="modal='settings'">去连接</button></p>
+    <p v-if="personalUnavailable" class="auto-note" role="status" :title="personalError">{{ software==='yingdao' ? personalError : '个人触发器暂不可用' }}</p>
+    <p v-if="software!=='yingdao' && codexMessage" class="auto-note">{{ codexMessage }}</p>
+    <div class="auto-table">
+      <div class="auto-line auto-labels">
+        <button @click="newest=!newest" :aria-label="newest?'最近运行时间，降序':'最近运行时间，升序'">最近运行时间 {{ newest ? '↓' : '↑' }}</button>
+        <span>应用名称</span><span class="trigger-heading">触发器</span><span>最近状态</span><span>关联数据表</span><span>操作</span>
+      </div>
+      <article v-for="row in visible" :key="row.key" class="auto-line auto-row" :aria-label="row.name">
+        <time :datetime="row.time || undefined" :title="timeText(row.time,true)">{{ timeText(row.time) }}</time>
+        <button class="auto-title" :title="row.name" @click="selectedKey=row.key">
+          <HarnessIcon :family="row.source"/><span>{{ row.name }}</span>
+        </button>
+        <span class="auto-trigger">
+          <small v-if="row.watch" class="trigger-tag" :class="{ personal:row.watch.origin==='personal' }">{{ row.triggerLabel }}</small>
+          <span v-else class="no-trigger">—</span>
+        </span>
+        <button class="auto-status" :title="row.state.hint || '查看运行记录'" @click="selectedKey=row.key">
+          <span class="run-badge" :class="row.state.kind">{{ row.state.label }}</span>
+          <small v-if="row.disabled && row.watch.latest">已停用</small>
+        </button>
+        <span class="auto-tables" :title="row.tables.join('、')">{{ row.tables.join('、') || '—' }}</span>
+        <div class="auto-operation">
+          <button v-if="row.watch && row.state.kind==='failed'" class="row-action accent" :disabled="copying" @click="openFailure(row)">
+            <WorkspaceIcon name="copy" />{{ row.link.url ? '复制并打开' : '复制异常' }}
+          </button>
+          <a v-else-if="row.link.url" class="row-action" :href="row.link.url" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
+            <WorkspaceIcon :name="row.watch ? 'folder' : 'chat'" />{{ row.watch ? '打开项目' : '打开对话' }}
+          </a>
+          <button v-else-if="row.watch" type="button" class="row-action accent bind-project" aria-haspopup="dialog" @click="edit(row.watch)">
+            <WorkspaceIcon name="link" />绑定项目
+          </button>
+          <span v-else :title="row.link.hint">{{ row.link.label }}</span>
+        </div>
+      </article>
+      <div v-if="!visible.length && !personalUnavailable" class="auto-empty">
+        <template v-if="(!loaded && software!=='codex') || (!snapshot && !error && software!=='yingdao')">正在读取任务…</template>
+        <template v-else-if="search.trim()">没有匹配的应用</template>
+        <template v-else-if="errorsOnly">暂无异常记录</template>
+        <template v-else-if="frequency !== '全部周期'">该周期暂无任务</template>
+        <template v-else-if="software==='codex'">暂无 Codex 定时任务</template>
+        <template v-else-if="software==='yingdao'">暂无个人触发器或已关注的云应用</template>
+        <template v-else>还没有关注的应用<button @click="edit()">新增关注</button></template>
+      </div>
+    </div>
   </section>
+  <Teleport to="body">
+    <AutomationDetail v-if="selected" :key="selected.key" :row="selected" :copying="copying"
+      :local="!snapshot?.viewer?.host_id" :rejudge-busy="rejudgeBusy"
+      :rejudge-error="selected.task && rejudgeError?.key === taskKey(selected.task) ? rejudgeError.message : ''"
+      @close="selectedKey=''" @edit="edit" @remove="remove" @open="openFailure" @rejudge="rejudge" @expired="handleSessionExpired"/>
+    <WatchEditor v-if="modal==='editor' || modal==='connect'" :paused="modal==='connect'" :watch="editing" :connected="connected" :existing="watches"
+      @close="close" @settings="modal='connect'" @saved="updated" @expired="handleSessionExpired"/>
+    <AutomationSettings v-if="modal==='settings' || modal==='connect'" :connected="connected"
+      @close="close" @updated="updated" @expired="handleSessionExpired" />
+    <UiDialog v-if="fallback" title="复制异常信息" @close="fallback=null">
+      <label class="field">浏览器未允许自动复制，请手动复制<textarea :value="fallback.text" readonly rows="8" @focus="$event.target.select()"></textarea></label>
+      <template #footer><button class="button secondary" @click="fallback=null">关闭</button>
+        <a v-if="fallback.url" class="button primary" :href="fallback.url">打开项目</a></template>
+    </UiDialog>
+  </Teleport>
 </template>
-
-<style scoped>
-.local-automations{min-width:0}
-.local-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:18px}
-.source-machine{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted)}
-.source-machine::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--brand)}
-.local-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;border:1px solid #cfdcd2;border-radius:7px;background:#fff;padding:8px 12px;font:inherit;font-size:12px;text-decoration:none;color:var(--brand-strong);cursor:pointer}
-.local-button:hover{background:var(--brand-soft);border-color:#a0bca9}
-.local-button:disabled{color:var(--muted);background:var(--surface-subtle);cursor:default}
-.notification-toggle{margin-left:auto}
-.notification-toggle.enabled{background:var(--brand-soft);border-color:var(--brand)}
-.refresh-button:first-of-type{margin-left:auto}
-.source-filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}
-.source-filters button{display:flex;align-items:center;gap:7px;padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:#fff;color:var(--ink);font:inherit;font-size:13px;cursor:pointer}
-.source-filters button.chosen{border-color:var(--brand);background:var(--brand-soft);color:var(--brand-strong)}
-.partial-label,.installation-label,.harness-name{font-size:11px}
-.partial-label,.installation-label{color:var(--muted)}
-.source-coverage{color:var(--muted);font-size:12px;margin:0 0 18px;line-height:1.6}
-.local-task-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:16px;align-items:stretch}
-.local-task-card{min-width:0;display:flex;flex-direction:column;padding:20px;background:#fff;border:1px solid #ccd9cf;border-radius:12px;box-shadow:0 2px 5px #26392b05}
-.task-card-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
-.task-card-top{min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:7px;color:var(--muted)}
-.frequency-badge{flex-shrink:0;padding:3px 9px;border:1px solid #dce5de;border-radius:6px;background:#f3f7f3;color:#42664e;font-size:11px;line-height:1.6;white-space:nowrap}
-.project-tag{max-width:100%;padding:2px 7px;border:1px solid #e4e8df;border-radius:5px;background:#f5f6f1;font-size:11px;overflow-wrap:anywhere}
-.local-task-card h3{font-size:18px;line-height:1.5;font-weight:600;color:var(--ink);margin:16px 0 12px;overflow-wrap:anywhere}
-.run-time{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin-bottom:18px}
-.run-time>span{color:var(--muted);font-size:11px}
-.run-time time,.run-time strong{color:var(--ink);font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
-.run-time.no-run-time strong{font-size:13px;font-weight:400;color:var(--muted)}
-.task-title{border:0;padding:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.task-card-bottom{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:auto;padding-top:14px;border-top:1px solid var(--border-soft)}
-.state-pill{display:inline-block;padding:4px 8px;border:1px solid #e2e6e0;background:#f3f5f2;border-radius:5px;font-size:12px;line-height:1.5;color:#5c695f}
-.state-pill.pending{color:#556d7e;background:#f0f5fa;border-color:#d8e4ed}
-.state-pill.running{color:#326b9a;background:#edf5ff;border-color:#c5ddef}
-.state-pill.failed{color:#b94332;background:#fff3ef;border-color:#f2c5bb}
-.state-pill.review,.state-pill.unknown{color:#967324;background:#fff9e9;border-color:#ebddad}
-.state-pill.success{color:#0a7f3a;background:#eafaee;border-color:#bfe3c9}
-.status-button{font-family:inherit;cursor:pointer;display:inline-flex;gap:7px;align-items:center}
-.status-button:hover{filter:brightness(.97)}
-.local-status-dialog{width:460px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);padding:24px;border:1px solid #ccd9cf;border-radius:14px;background:#fff;color:var(--ink);box-shadow:0 16px 64px #14261d26;overflow:auto}
-.local-status-dialog::backdrop{background:#1c302745;backdrop-filter:blur(3px)}
-.status-heading{display:flex;align-items:flex-start;gap:16px;margin-bottom:12px}
-.status-heading h2{margin:0;flex:1;font-size:20px;line-height:1.5;overflow-wrap:anywhere}
-.status-close{padding:2px 9px;font-size:22px;line-height:1.4}
-.status-result{padding:20px 0}
-.status-result p{margin:12px 0 0;color:var(--ink);font-size:14px;line-height:1.7;overflow-wrap:anywhere}
-.status-run-time{margin:20px 0 0;padding:14px 16px;border:1px solid #e2e9e3;border-radius:8px;background:#f7f9f6}
-.status-run-time time{font-size:18px}
-.status-verdict{display:flex;align-items:center;gap:10px}
-.verdict-source{color:var(--muted);font-size:12px}
-.status-footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding-top:16px;border-top:1px solid var(--border-soft)}
-.status-link-hint{color:var(--muted);font-size:12px;line-height:1.6}
-.local-status-dialog a:focus-visible,.local-status-dialog button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
-.local-error{color:#a33b2b;background:#fff5f1;border:1px solid #edd1c9;border-radius:8px;padding:12px;font-size:13px;line-height:1.6}
-.local-empty{grid-column:1/-1;padding:40px 20px;margin:0;text-align:center;color:var(--muted);font-size:14px;border:1px dashed #cfd8ce;border-radius:12px;background:#fff}
-.local-automations a:focus-visible,.local-automations button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
-@media(max-width:600px){.local-task-card{padding:16px}.source-filters button{padding:8px 10px}}
-</style>

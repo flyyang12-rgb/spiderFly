@@ -243,13 +243,15 @@ class WindowsOwnedProcessTests(SettlementFixture):
         calls = stack.enter_context(patch.object(runner, 'execute'))
         return calls
 
-    def test_cron_runner_waits_for_notifications_before_durable_confirmation(self):
+    def test_cron_runner_waits_for_finalization_before_durable_confirmation(self):
         marker = self.root / 'child.pid'
         source = ('import subprocess,sys,os\nfrom pathlib import Path\n'
                   'p=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"])\n'
                   f'Path({str(marker)!r}).write_text(str(p.pid))\n'
                   'Path(os.environ["SPIDERFLY_WORK_DIR"],"partial.txt").write_text("synthetic")\n')
-        async def notification(*args, **kwargs):
+        finalize = runner._finalize
+        async def check_finalization(*args, **kwargs):
+            await finalize(*args, **kwargs)
             self.assertTrue(self.row()['processes_gone'])
             self.assertTrue(self.row()['workspace_cleanup_confirmed'])
             self.assertFalse(self.confirmed())
@@ -257,7 +259,7 @@ class WindowsOwnedProcessTests(SettlementFixture):
             self.assertFalse(self.confirmed())
         with ExitStack() as stack:
             calls = self.runner_fixture(stack, source)
-            stack.enter_context(patch.object(runner, '_send_notification', side_effect=notification))
+            stack.enter_context(patch.object(runner, '_finalize', side_effect=check_finalization))
             asyncio.run(runner.run_execution(11))
         self.assertTrue(marker.exists())
         self.assertTrue(self.confirmed())
@@ -286,7 +288,6 @@ class WindowsOwnedProcessTests(SettlementFixture):
                     await asyncio.gather(execution, return_exceptions=True)
         with ExitStack() as stack:
             calls = self.runner_fixture(stack, source)
-            stack.enter_context(patch.object(runner, '_send_notification', new=AsyncMock()))
             asyncio.run(run())
         self.assertTrue(self.confirmed())
         final = next(call.args[1] for call in calls.call_args_list if 'result_source' in call.args[0])
@@ -325,7 +326,6 @@ class WindowsOwnedProcessTests(SettlementFixture):
             calls = self.runner_fixture(stack, 'print("must-not-run")\n')
             stack.enter_context(patch.object(runner, 'validate_script', side_effect=FileNotFoundError('synthetic missing script')))
             spawn = stack.enter_context(patch.object(runner.asyncio, 'create_subprocess_exec', new=AsyncMock()))
-            stack.enter_context(patch.object(runner, '_send_notification', new=AsyncMock()))
             asyncio.run(runner.run_execution(11))
             spawn.assert_not_awaited()
         self.assertTrue(self.confirmed())

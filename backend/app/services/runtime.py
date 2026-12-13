@@ -16,7 +16,7 @@ from ..scheduling import reconcile_schedules, scheduler_loop
 from ..security import ensure_bootstrap_admin
 from ..services.execution_queue import _enqueue_task, _queue_worker_loop
 from ..services.host_dispatch import dispatch_scheduled_task, init_tables as init_host_tables
-from . import local_automation_monitor
+from . import local_automation_monitor, watch_sync
 
 
 logger = logging.getLogger(__name__)
@@ -59,6 +59,7 @@ async def startup() -> None:
         _queue_worker_task = asyncio.create_task(_queue_worker_loop())
         _environment_worker_task = asyncio.create_task(_environment_worker_loop())
         local_automation_monitor.start()
+        watch_sync.start()
     except BaseException:
         await _stop_background_tasks()
         _instance_lock.close()
@@ -68,6 +69,7 @@ async def startup() -> None:
 
 async def _stop_background_tasks() -> None:
     global _scheduler_task, _queue_worker_task, _environment_worker_task
+    await asyncio.to_thread(watch_sync.stop)
     await asyncio.to_thread(local_automation_monitor.stop)
     await ai_agent.stop()
     tasks = [

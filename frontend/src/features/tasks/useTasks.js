@@ -14,9 +14,6 @@ function taskSettings(task) {
     name: task.name || '', description: task.description || '',
     timeout_seconds: task.timeout_seconds ?? 600,
     enabled: Boolean(task.enabled),
-    notify_on_success: Boolean(task.notify_on_success),
-    notify_on_failure: Boolean(task.notify_on_failure),
-    failure_screenshot: Boolean(task.failure_screenshot),
     target_host_id: task.target_host_id ?? null,
     trigger_type: task.trigger_type, trigger_config: task.trigger_config || {},
   }, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
@@ -43,9 +40,6 @@ export function createTasksState() {
     app_id: '',
     timeout_seconds: 600,
     enabled: true,
-    notify_on_success: true,
-    notify_on_failure: true,
-    failure_screenshot: false,
     trigger_type: 'manual',
     interval_value: 30,
     interval_unit: 'minutes',
@@ -188,9 +182,6 @@ export function useTasks({
       app_id: task.app_id || '',
       timeout_seconds: 600,
       enabled: Boolean(task.enabled),
-      notify_on_success: Boolean(task.notify_on_success),
-      notify_on_failure: Boolean(task.notify_on_failure),
-      failure_screenshot: Boolean(task.failure_screenshot),
       trigger_type: triggerOptions.some((item) => item.value === task.trigger_type)
         ? task.trigger_type
         : 'manual',
@@ -232,9 +223,6 @@ export function useTasks({
       description: taskForm.description.trim(),
       timeout_seconds: 600,
       enabled: taskForm.enabled,
-      notify_on_success: taskForm.notify_on_success,
-      notify_on_failure: taskForm.notify_on_failure,
-      failure_screenshot: taskForm.failure_screenshot,
       trigger_type: taskForm.trigger_type,
       trigger_config: triggerConfig(taskForm),
     }
