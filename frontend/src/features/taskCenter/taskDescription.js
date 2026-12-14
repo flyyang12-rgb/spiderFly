@@ -1,4 +1,6 @@
-// 说明保留入库表原行，统计栏复用其中的表名。
+import { triggerDetail } from '../../lib/format.js'
+
+// 说明保留入库表原行，列表、搜索和详情复用其中的表名。
 export function taskDescription(description = '') {
   const body = []
   const tables = new Set()
@@ -35,6 +37,41 @@ export function descriptionFields(value) {
     } else lines.push(line)
   }
   return { project, tables: tables.join('、'), purpose: lines.join('\n'), marker }
+}
+
+// 详情和列表只去掉与实际计划相符的前缀。编辑仍需原文，供服务端修改时间。
+function schedulePrefix(task, text, marker) {
+  const config = task.trigger_config || {}
+  if (task.trigger_type === 'manual') return marker && text.startsWith('手动') ? '手动' : ''
+  if (task.trigger_type === 'cron') {
+    const prefix = '按计划 ' + config.expression + ' '
+    return config.expression && text.startsWith(prefix) ? prefix : ''
+  }
+  const schedule = triggerDetail(task).replace(/\s/g, '')
+  if (task.trigger_type === 'interval') {
+    const interval = /^(?:每|结束后间隔)\s*\d+\s*(?:秒|分钟|小时|天)/.exec(text)?.[0]
+    return interval?.replace(/\s/g, '').replace(/^每/, '结束后间隔') === schedule ? interval : ''
+  }
+  const match = /^(?:北京时间\s*)?(每[天日]|每?周[一二三四五六日、]+|每月(?:最后一天|\s*(?:一|\d+)\s*[日号]))\s*(\d{1,2})(?:[:：](\d\d)|\s*点(?:\s*(\d{1,2})\s*分)?)/.exec(text)
+  if (!match) return ''
+  const [, frequency, hour, clockMinutes, minutes] = match
+  const period = frequency.replace(/\s/g, '').replace(/^每日/, '每天').replace(/^每周/, '周')
+    .replace(/^每月(一|\d+)日$/, '每月$1号').replace('每月1号', '每月一号')
+  const clock = [hour, clockMinutes || minutes || '0'].map(n => n.padStart(2, '0')).join(':')
+  return period + clock === schedule ? match[0] : ''
+}
+
+export function taskDetailFields(task) {
+  const { body, tables } = taskDescription(task.description)
+  const { project, purpose, marker } = descriptionFields(body)
+  const text = purpose.trim()
+  const prefix = schedulePrefix(task, text, marker)
+  const rest = text.slice(prefix.length).trimStart()
+  // “每天 7 点前”“每天 7 点半”等是业务条件，保留原句。
+  if (!prefix || /^(?:[前后半至到整\d:：~～-]|以[前后]|之[前后])/.test(rest)) {
+    return { project, tables, purpose: text }
+  }
+  return { project, tables, purpose: rest.replace(/^[，,、]\s*/, '') }
 }
 
 export function formatDescription({ project, tables, purpose, marker }) {

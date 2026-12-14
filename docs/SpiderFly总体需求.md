@@ -57,7 +57,7 @@ v1.0 调整产品入口和页面组织，v1.1 增加 DeepSeek 模型选择，v1.
 
 保持白底、绿色主操作、系统字体和四个主导航。同类页面共用标题、表单、列表、空状态和错误反馈，删除英文装饰、编号式伪流程、重复账号卡及通知政策说明。任务常驻运行与编辑，低频操作收入“更多”；成员创建、宿主机接入步骤和运行技术信息按需展开。保留对象类型、来源、时间、真实状态、失败原因、权限和危险确认，日志与 AI 回复不裁剪。
 
-管理中心依次显示宿主机、管理配置、操作审计，首次进入默认显示宿主机。管理配置上方是团队成员，下方是 API 密钥配置。运行信息移到操作审计页，默认折叠，与操作记录同页。旧 AI/系统设置/成员管理导航映射到管理配置。AI 密钥、目录、默认模型、余额、权限及 DPAPI 规则继续遵循 v1.1—v1.3。
+管理中心依次显示宿主机、管理配置、操作记录，首次进入默认显示宿主机。管理配置上方是团队成员，下方是 API 密钥配置。操作记录页只显示可刷新的分页列表。旧 AI/系统设置/成员管理导航映射到管理配置。AI 密钥、目录、默认模型、余额、权限及 DPAPI 规则继续遵循 v1.1—v1.3。
 
 操作记录使用后端分页，每页 10 条，覆盖全部历史，按最新在前排列。显示总条数、当前页与上一页/下一页；刷新保留当前页，请求失败保留已显示记录和页码。查询权限仍限管理员及超级管理员。
 
@@ -77,14 +77,14 @@ A 已实现同页定时及原子保存；B 已实现静态依赖识别、本机�
 
 ### U01：按用户工作组织入口
 
-任务中心负责创建任务。运行中心保留运行队列和运行记录。各角色按原权限显示可访问入口。
+任务中心负责创建任务。运行中心在运行记录中展示排队名次。各角色按原权限显示可访问入口。
 
 | 页面 | 职责 | 主要入口 |
 | --- | --- | --- |
 | 工作台 | 概览和异常 | 显示统计、队列与最近运行，保留区域内的查看入口；新建对象从任务中心进入 |
 | 任务中心 | 管理脚本或项目 | 任务列表、筛选、新建、编辑、运行和设置定时 |
-| 运行中心 | 查看队列和运行结果 | 运行队列、运行记录和任务日志 |
-| 管理中心 | 配置平台与电脑 | 宿主机、管理配置、操作审计 |
+| 运行中心 | 查看运行结果和主控队列 | 运行记录、主控排队名次和任务日志 |
+| 管理中心 | 配置平台与电脑 | 宿主机、管理配置、操作记录 |
 
 新建和修改计划共用触发规则。
 
@@ -96,8 +96,8 @@ flowchart TD
     Task --> Settings[选择执行电脑与触发规则后保存]
     Center --> Plan[修改已有任务定时]
     Nav --> Runtime[运行中心]
-    Runtime --> Queue[运行队列]
-    Runtime --> Detail[任务执行日志和产物]
+    Runtime --> History[运行记录]
+    History --> Detail[任务执行日志和产物]
     Nav --> Admin[管理中心：电脑与平台配置]
 ```
 
@@ -143,7 +143,7 @@ flowchart TD
 
 ### U06：运行中心直接查询任务执行
 
-运行中心默认显示运行队列。运行记录默认合并主控和远程电脑的执行，按执行电脑、任务名称、状态、发起人和提交日期筛选。管理员可在当前页打开远程日志，普通成员只能查看已开始的远程运行摘要。数量和刷新在上、结果与分页在下，日期范围成组展示。窄屏默认收起筛选，保留输入。沿用后端分页，历史执行保留真实触发来源。
+运行中心默认显示运行记录，合并主控和远程电脑的执行，按执行电脑、任务名称、状态、发起人和提交日期筛选。管理员可在当前页打开远程日志，普通成员只能查看已开始的远程运行摘要。刷新在页头，清空筛选紧邻查询按钮。列表底部显示总数，多页时显示翻页按钮。窄屏默认收起筛选，保留输入。沿用后端分页，历史执行保留真实触发来源。
 
 任务执行记录继续使用原执行详情。关联存在且资料未删除时才开放链接。远程任务在宿主机页查看。
 
@@ -190,7 +190,7 @@ v1.0 界面与状态处理的实施、后端 588 通过/19 条件跳过、前端
 
 ## 5. 实施和比对依据
 
-当前工作区由 [constants.js](../frontend/src/lib/constants.js) 和 [App.vue](../frontend/src/App.vue) 组装导航，[TaskCenterPage.vue](../frontend/src/features/taskCenter/TaskCenterPage.vue) 展示任务列表，[CreationDialog.vue](../frontend/src/features/taskCenter/CreationDialog.vue) 共用新建容器并嵌入 [CreateTaskPage.vue](../frontend/src/features/apps/CreateTaskPage.vue)。运行记录入口为 [RunHistoryPage.vue](../frontend/src/features/executions/RunHistoryPage.vue)，修改计划使用 [PlanEditor.vue](../frontend/src/features/schedule/PlanEditor.vue)。[OverviewPage.vue](../frontend/src/pages/OverviewPage.vue) 和 AI 草稿回跳已指向统一任务中心。
+当前工作区由 [constants.js](../frontend/src/lib/constants.js) 和 [App.vue](../frontend/src/App.vue) 组装导航，[TaskCenterPage.vue](../frontend/src/features/taskCenter/TaskCenterPage.vue) 展示任务列表，[CreationDialog.vue](../frontend/src/features/taskCenter/CreationDialog.vue) 共用新建容器并嵌入 [CreateTaskPage.vue](../frontend/src/features/apps/CreateTaskPage.vue)。运行记录入口为 [RunHistoryPage.vue](../frontend/src/features/executions/RunHistoryPage.vue)，修改计划使用 [PlanEditor.vue](../frontend/src/features/schedule/PlanEditor.vue)。[ExecutionHistory.vue](../frontend/src/features/executions/ExecutionHistory.vue) 在状态列展示主控排队名次。AI 草稿回跳指向任务中心。
 
 实施前分散入口及参考源码指纹保留在[对齐报告](统一任务中心参考实现与需求对齐报告_2026-10-14.md)；实施、隔离结果与待验事项见[本轮记录](统一任务中心实现与验证记录_2026-10-14.md)，不使用历史审查结论代替新界面证据。
 

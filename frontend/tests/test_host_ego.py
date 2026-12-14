@@ -7,7 +7,7 @@ import time
 import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
-from test_program_trend import app, case, database, seed
+from test_runtime import app, case, database, seed
 from app.api import host_presence
 
 
@@ -28,12 +28,69 @@ def check(browser, url, password):
     page = context.new_page()
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
+    page.add_init_script("""Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText: async text => { window.copiedName = text }
+    } })""")
     page.goto(url)
     page.get_by_text('管理中心', exact=True).first.click(timeout=5000)
     page.locator('.management-tabs').get_by_text('宿主机', exact=True).click(timeout=5000)
+    finder_button = page.get_by_role('button', name='查找接入程序')
+    first = page.locator('.host-card').first
+    expect(first).to_be_visible()
+    before = first.bounding_box()
+    finder_button.click()
+    finder = page.get_by_role('dialog', name='查找接入程序')
+    expect(finder).to_be_visible()
+    assert first.bounding_box() == before
+    expect(finder).to_contain_text('安装并接入Agent.bat')
+    expect(finder).not_to_contain_text('Win + E')
+    expect(finder).not_to_contain_text('Ctrl + J')
+    assert finder.get_by_role('link', name='Windows 搜索').get_attribute('href').startswith('search-ms:query=')
+    expect(finder.get_by_role('link', name='重新下载')).to_have_attribute('href', '/api/hosts/agent-download')
+    page.mouse.move(0, 0)
+    finder.screenshot(path=case / 'finder.png', animations='disabled')
+    page.screenshot(path=case / 'finder-desktop.png', animations='disabled')
+    finder.get_by_role('button', name='复制文件名').click()
+    expect(finder.get_by_role('status')).to_have_text('已复制')
+    assert page.evaluate('window.copiedName') == '安装并接入Agent.bat'
+    page.keyboard.press('Escape')
+    expect(finder).to_have_count(0)
+    expect(finder_button).to_be_focused()
+    finder_button.click()
+    files = case / 'finder-samples'
+    files.mkdir()
+    (files / 'other.bat').touch()
+    pick = finder.get_by_role('button', name='选择文件夹')
+    def choose_folder():
+        with page.expect_file_chooser() as chooser:
+            pick.click()
+        chooser.value.set_files(str(files))
+    choose_folder()
+    expect(finder).to_contain_text('未找到接入程序或安装包')
+    nested = files / ('程序备份' * 8)
+    nested.mkdir()
+    (nested / '安装并接入Agent.bat').touch()
+    (files / 'SpiderFlyAgent-0.5.5.zip').touch()
+    choose_folder()
+    expect(finder.get_by_role('listitem')).to_have_count(2)
+    expect(finder).to_contain_text('SpiderFlyAgent-0.5.5.zip')
+    expect(finder).not_to_contain_text('other.bat')
+    for width in (390, 320):
+        page.set_viewport_size({'width': width, 'height': 760})
+        assert finder.evaluate('(el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth')
+        finder.screenshot(path=case / f'finder-results-{width}.png', animations='disabled')
+    finder.get_by_role('button', name='关闭').click()
+    expect(finder).to_have_count(0)
+    finder_button.click()
+    expect(finder.get_by_role('listitem')).to_have_count(0)
+    page.mouse.click(2, 2)
+    expect(finder).to_have_count(0)
+    page.set_viewport_size({'width': 1500, 'height': 960})
     for state, label in states:
         card = page.locator('.host-card').filter(has_text='QA-'+state)
         expect(card.locator('.host-facts')).not_to_be_visible()
+        if state in ('ready', 'offline'):
+            expect(card.locator('.host-card-hint')).not_to_be_visible()
         card.locator('.host-details-toggle').click(timeout=4000)
         expect(card.locator('.ego-state')).to_have_text(label)
     ready = page.locator('.host-card').filter(has_text='QA-ready')

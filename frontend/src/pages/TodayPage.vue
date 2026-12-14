@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { lastUpdate, offline } from '../lib/connection'
 import { tableLabel, formatClock } from '../lib/format'
-import { todaySummary, entryTime, activityGroups } from '../lib/today'
+import { todaySummary, entryTime, activityGroups, scheduleCaption } from '../lib/today'
 import { useAutomationRows } from '../workspace/useToday'
 import { useWorkspaceContext } from '../workspace/context'
 import WorkspaceIcon from '../components/WorkspaceIcon.vue'
@@ -45,13 +45,13 @@ function turnPage(group, delta) {
 const shortcuts = computed(() => [
   isAdmin.value && ['新建任务','plusfile', () => openCreate()],
   ['新增关注','pluscalendar', () => today.go('local-automations','create')],
-  ['运行记录','history', () => navigateTo('runtime','executions')],
+  ['运行记录','history', () => navigateTo('runtime')],
   isAdmin.value && ['宿主机','desktop', () => navigateTo('management','hosts')],
 ].filter(Boolean))
 const showLog = e => e.job || (e.run && (e.run.kind === 'local' || isAdmin.value))
 function message(item, full = false) {
   if (item.issue) return item.hint || (item.label === '超时' ? '运行超时，任务已停止' : '查看运行详情')
-  return item.tables.length ? '关联表　' + (full ? item.tables.join('、') : tableLabel(item.tables)) : item.type + ' · ' + item.schedule
+  return item.tables.length ? '关联数据表　' + (full ? item.tables.join('、') : tableLabel(item.tables)) : scheduleCaption(item, item.time)
 }
 async function refresh() {
   refreshing.value = true
@@ -134,7 +134,7 @@ async function refresh() {
           <div v-if="summary.upcoming.length" class="times">
             <button v-for="item in summary.upcoming" :key="item.key" class="point" @click="today.go(item.target,'detail',item)">
               <time>{{ formatClock(item.next) }}</time><span class="rail"><i></i></span>
-              <span><strong :title="item.name">{{ item.name }}</strong><small>{{ item.type }}　·　{{ item.schedule }}</small></span>
+              <span><strong :title="item.name">{{ item.name }}</strong><small>{{ scheduleCaption(item, item.next) }}</small></span>
             </button>
           </div>
           <div v-else class="blank">{{ pending ? '正在读取计划…' : '今天暂无后续定时计划' }}</div>

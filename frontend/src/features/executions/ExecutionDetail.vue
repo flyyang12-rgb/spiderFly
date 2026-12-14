@@ -1,10 +1,11 @@
 <script setup>
 import { offline } from '../../lib/connection.js'
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { maintenanceResult } from '../../maintenanceSummary'
 import { useWorkspaceContext } from '../../workspace/context'
 import MaintenanceLog from '../../MaintenanceLog.vue'
 import CollectionProgress from './CollectionProgress.vue'
+import { localErrorLog } from './runLog.js'
 
 const {
   artifactDownload,
@@ -24,6 +25,11 @@ const {
   stoppingExecution,
 } = useWorkspaceContext()
 const drawer = ref(null)
+const errorLog = computed(() => {
+  const run = detail.value
+  if (run.status === 'pending') return run.stderr
+  return localErrorLog(run, run.result_source === 'result_json' ? run.result_message : '')
+})
 let previousFocus, previousInert, previousOverflow, shell
 function keydown(event) {
   if (stoppingExecution.value) return
@@ -73,13 +79,13 @@ onBeforeUnmount(() => {
         <span
           >发起人 <strong>{{ requesterName(detail) }}</strong></span
         >
-        <span
+        <span v-if="detail.duration_ms != null"
           >耗时 <strong>{{ formatDuration(detail.duration_ms) }}</strong></span
         >
-        <span
-          >退出码 <code>{{ detail.exit_code == null ? '—' : detail.exit_code }}</code></span
+        <span v-if="detail.exit_code != null"
+          >退出码 <code>{{ detail.exit_code }}</code></span
         >
-        <span v-if="detail.business_outcome"
+        <span v-if="detail.business_outcome && detail.result_source !== 'result_json'"
           >脚本结果 <strong>{{ businessOutcomeLabel(detail.business_outcome) }}</strong></span
         >
         <template v-if="detail.project_entry">
@@ -119,7 +125,7 @@ onBeforeUnmount(() => {
         <div v-if="detail.status === 'pending' && detail.error_message" class="notice info">
           <span class="notice-icon">i</span>
           <div>
-            <strong>排队中，运行计时尚未开始</strong><small>{{ detail.error_message }}</small>
+            <span>{{ detail.error_message }}</span>
           </div>
         </div>
         <div
@@ -129,11 +135,8 @@ onBeforeUnmount(() => {
         >
           <span class="notice-icon">{{ detail.business_outcome === 'success' ? '✓' : '!' }}</span>
           <div>
-            <strong
-              >{{ businessOutcomeLabel(detail.business_outcome) }} ·
-              {{ detail.result_code || '未提供编码' }}</strong
-            >
-            <small>{{ detail.result_message || '脚本未提供结果说明' }}</small>
+            <strong>{{ businessOutcomeLabel(detail.business_outcome) }}<template v-if="detail.result_code"> · {{ detail.result_code }}</template></strong>
+            <small v-if="detail.result_message">{{ detail.result_message }}</small>
             <small v-if="detail.retryable != null">建议重试：{{ detail.retryable ? '是' : '否' }}</small>
             <small v-if="detail.manual_code">人工处理编码：{{ detail.manual_code }}</small>
             <small v-if="detail.manual_action_url"
@@ -143,13 +146,12 @@ onBeforeUnmount(() => {
             >
           </div>
         </div>
-        <div class="execution-artifacts">
+        <div v-if="detailFinished && (artifactFiles.length || detail.artifacts?.error || detail.artifacts?.truncated || artifactDownload.message)" class="execution-artifacts">
           <div class="artifact-heading">
             <span class="log-label">本次文件</span
-            ><small v-if="detailFinished && artifactFiles.length">{{ artifactFiles.length }} 个文件</small>
+            ><small v-if="artifactFiles.length > 1">共 {{ artifactFiles.length }} 个</small>
           </div>
-          <p v-if="!detailFinished" class="artifact-empty">运行结束后可下载</p>
-          <template v-else-if="detail.artifacts">
+          <template v-if="detail.artifacts">
             <ul v-if="artifactFiles.length" class="artifact-list">
               <li v-for="file in artifactFiles" :key="file.path" class="artifact-row">
                 <div class="artifact-info">
@@ -167,11 +169,9 @@ onBeforeUnmount(() => {
                 </button>
               </li>
             </ul>
-            <p v-else-if="!detail.artifacts.error" class="artifact-empty">暂无文件</p>
             <p v-if="detail.artifacts.error" class="artifact-message danger-text">文件读取失败，请刷新</p>
             <p v-if="detail.artifacts.truncated" class="artifact-message">仅显示部分文件</p>
           </template>
-          <p v-else class="artifact-empty">正在读取本次文件…</p>
           <p
             v-if="artifactDownload.message"
             class="artifact-message"
@@ -187,12 +187,12 @@ onBeforeUnmount(() => {
             detail.stdout || (['pending', 'running'].includes(detail.status) ? '等待日志…' : '暂无日志')
           }}</pre>
         </div>
-        <div v-if="detail.stderr || (detail.error_message && detail.status !== 'pending')">
+        <div v-if="errorLog">
           <span class="log-label danger-text">错误日志</span>
-          <pre class="error-log" tabindex="0">{{ detail.stderr || detail.error_message }}</pre>
+          <pre class="error-log" tabindex="0">{{ errorLog }}</pre>
         </div>
       </div>
-      <footer>
+      <footer v-if="detail.status === 'pending' || (detail.status === 'running' && isAdmin)">
         <button
           v-if="detail.status === 'pending'"
           class="button danger"
@@ -219,11 +219,20 @@ onBeforeUnmount(() => {
 <style scoped>
 .execution-drawer-layer{position:fixed;inset:0;z-index:100;display:flex;justify-content:flex-end;background:#17261d52;animation:execution-backdrop 180ms ease-out}
 .execution-drawer{width:min(1360px,calc(100% - 72px));height:100dvh;max-height:none;border:0;border-radius:0;box-shadow:-12px 0 48px #16301f24;outline:none;animation:execution-slide 180ms ease-out}
-.execution-drawer pre{background:#fff;border-color:var(--border);color:var(--text);font-size:var(--log-font-size);line-height:var(--log-line-height);max-height:calc(100dvh - 360px);min-height:72px}
-.execution-drawer pre.error-log{background:#fff8f6;border-color:#eed3c9;color:#9f3825}
-.execution-drawer>header{align-items:center}.execution-drawer .modal-body{align-content:start}
+.execution-drawer pre {
+  background: var(--log-background);
+  color: var(--log-foreground);
+  border: 0;
+  color-scheme: dark;
+  max-height: none;
+  min-height: 60px;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+.execution-drawer pre.error-log { color: var(--log-error); }
+.execution-drawer>header{align-items:center}.execution-drawer .modal-body{align-content:start;grid-template-columns:minmax(0,1fr)}
 @keyframes execution-slide{from{transform:translateX(100%)}to{transform:translateX(0)}}@keyframes execution-backdrop{from{background:transparent}}
-@media(max-width:720px){.execution-drawer{width:100%}.execution-drawer>header,.execution-drawer .modal-body{padding:16px}.execution-drawer pre{max-height:45dvh}}
+@media(max-width:720px){.execution-drawer{width:100%}.execution-drawer>header,.execution-drawer .modal-body{padding:16px}}
 @media(prefers-reduced-motion:reduce){.execution-drawer-layer,.execution-drawer{animation:none}}
 
 .execution-id { display: block; margin-bottom: 4px; color: var(--muted); font-size: var(--workspace-caption); }

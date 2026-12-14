@@ -1,9 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { activityGroups, automationEntry, latestRuns, pythonEntry, todaySummary, watchTime } from '../src/lib/today.js'
+import { activityGroups, automationEntry, latestRuns, pythonEntry, scheduleCaption, todaySummary, watchTime } from '../src/lib/today.js'
 import { descriptionFields, formatDescription, taskDescription } from '../src/features/taskCenter/taskDescription.js'
 
 const day = '2026-12-14'
+test('时间轴只省略相同的计划时刻，保留错峰、间隔和跨日规则', () => {
+  const caption = schedule => scheduleCaption({ type:'Python', schedule }, day + 'T06:00:00Z')
+  assert.equal(caption('每天 14:00'), 'Python · 每天')
+  assert.equal(caption('每天 13:55'), 'Python · 每天 13:55')
+  assert.equal(caption('结束后间隔 10 分钟'), 'Python · 结束后间隔 10 分钟')
+  assert.equal(caption('每月最后一天 14:00'), 'Python · 每月最后一天')
+  assert.equal(caption('—'), 'Python')
+})
 test('今日动态按显示的运行时间升序，两个来源独立翻页，完成记录默认展示最新一页', () => {
   const list = (target, n) => Array.from({length:n}, (_,key) => ({
     target, key, time: day + 'T08:' + String(key).padStart(2,'0') + ':00+08:00',

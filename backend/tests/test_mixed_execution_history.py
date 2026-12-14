@@ -1,5 +1,6 @@
 """Unified run history. Only synthetic SQLite rows are used, with no workers."""
 
+import sqlite3
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -9,9 +10,9 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from app import database
+from app import database, maintenance, remote_maintenance, task_versions
 from app.api.executions import list_execution_history, list_executions
-from app.services import host_dispatch
+from app.services import history_retention, host_dispatch, interval_schedules
 
 
 START = datetime(2026, 12, 11, 16, tzinfo=timezone.utc)  # Midnight in Shanghai.
@@ -71,6 +72,107 @@ class MixedExecutionHistoryTests(unittest.TestCase):
                       page=1, page_size=10, user={"id": self.actor, "role": role})
         return list_execution_history(**{**params, **filters})
 
+    def test_retention_combines_sources_by_finish_and_keeps_files_and_inflight(self):
+        maintenance.init_tables()
+        slot = START + timedelta(days=14, hours=3)
+        # Same numeric ID in the two sources, different completion times.
+        late = self.local(-100)
+        database.execute("UPDATE executions SET ended_at=?, stdout='kept' WHERE id=?", (timestamp(10800), late))
+        old = self.remote(self.a, 10796, 'timed_out')
+        self.assertEqual(late, old)
+        self.local(-10, 'pending')
+        other = database.execute("""INSERT INTO tasks(name,script_path,created_at,updated_at)
+            VALUES ('other','test.py',?,?)""", (timestamp(0), timestamp(0)))
+        database.execute("INSERT INTO executions(task_id,status,created_at) VALUES (?,'running',?)",
+                         (other, timestamp(-11)))
+        self.remote(self.a, -12, 'uncertain')
+        self.remote(self.b, -13, 'queued')
+        file = host_dispatch.artifact_path(old, 'report.csv')
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b'keep')
+        with database.transaction() as conn:
+            conn.execute("INSERT INTO remote_events VALUES (?,1,'{}',?)", (old, timestamp(0)))
+            conn.execute("INSERT INTO remote_artifacts VALUES (?,'report.csv',4,'test',?)", (old, timestamp(0)))
+            conn.execute("INSERT INTO remote_environment_records VALUES (?,'{}',?)", (old, timestamp(0)))
+            conn.execute("INSERT INTO remote_run_notice_reads VALUES (?,?,?)", (old, self.actor, timestamp(0)))
+            conn.executemany("""INSERT INTO executions(task_id,status,created_at,ended_at,stderr)
+                VALUES (?,'failed',?,?,'old log')""", [(self.task,timestamp(i),timestamp(i+10801)) for i in range(510)])
+        newest = self.remote(self.b, 10820)
+        self.assertEqual(history_retention.prune_history(slot - timedelta(seconds=1)), 0)
+        self.assertEqual(history_retention.prune_history(slot), 1)
+        self.assertEqual(history_retention.prune_history(slot), 0)
+        self.assertEqual(self.history()['total'], 516)
+        self.assertEqual(file.read_bytes(), b'keep')
+        with database.connection() as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM remote_runs WHERE id=?", (old,)).fetchone())
+            for table in ('remote_events', 'remote_artifacts', 'remote_environment_records', 'remote_run_notice_reads'):
+                self.assertIsNone(conn.execute(f"SELECT 1 FROM {table} WHERE run_id=?", (old,)).fetchone())
+            self.assertEqual(conn.execute("SELECT stdout FROM executions WHERE id=?", (late,)).fetchone()[0], 'kept')
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM remote_runs WHERE id=?", (newest,)).fetchone()[0], 1)
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.local(10799, 'cancelled')
+        self.assertEqual(history_retention.prune_history(slot + timedelta(hours=23)), 0)
+        self.assertEqual(self.history()['total'], 517)
+        with database.transaction() as conn:
+            conn.executemany("INSERT INTO executions(task_id,status,created_at) VALUES (?,'success',?)",
+                             [(self.task, timestamp(108000+i)) for i in range(110)])
+        actor = {"id": self.actor, "role": "admin"}
+        before = list_executions(limit=100, user=actor, history_snapshot=True)
+        self.assertEqual(history_retention.prune_history(slot + timedelta(days=1, hours=2)), 513)
+        after = list_executions(limit=100, user=actor, history_snapshot=True)
+        self.assertEqual(before['items'], after['items'])
+        self.assertNotEqual(before['remote_revision'], after['remote_revision'])
+        self.assertIsNone(database.fetch_one("SELECT 1 FROM executions WHERE created_at=?", (timestamp(0),)))
+
+    def test_retention_keeps_cleanup_receipts_repairs_and_rolling_budget(self):
+        maintenance.init_tables()
+        slot = START + timedelta(days=14, hours=3)
+        local = self.local(1, 'timeout')
+        remote = self.remote(self.a, 2, 'failed')
+        self.local(300000)
+        now = (slot + timedelta(days=2)).isoformat(timespec='seconds')
+        with database.transaction() as conn:
+            conn.execute("""INSERT INTO execution_settlements(execution_id,job_name,created_at,updated_at)
+                VALUES (?,'test',?,?)""", (local, now, now))
+            conn.execute("""INSERT INTO maintenance_jobs(task_id,execution_id,status,snapshot,model_config,
+                fingerprint,created_at,input_tokens) VALUES (?,?,'testing','{}','{}','test',?,3)""",
+                (self.task, local, now))
+            conn.execute("""INSERT INTO remote_maintenance_jobs(remote_run_id,task_id,host_id,base_version_id,
+                status,model_config,fingerprint,created_at,input_tokens) VALUES (?,?,?,1,'candidate','{}','test',?,7)""",
+                (remote, self.task, self.a, now))
+        self.assertEqual(history_retention.prune_history(slot), 0)
+        database.execute("UPDATE maintenance_jobs SET status='failed',ended_at=?", (now,))
+        self.assertEqual(history_retention.prune_history(slot + timedelta(days=1)), 0)
+        database.execute("UPDATE execution_settlements SET cleanup_confirmed=1")
+        database.execute("UPDATE remote_maintenance_jobs SET status='cancelled',ended_at=?", (now,))
+        self.assertEqual(history_retention.prune_history(slot + timedelta(days=2)), 2)
+        with database.connection() as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM execution_settlements").fetchone())
+            for rows in (task_versions.used_budget(conn, ''), remote_maintenance._budget_rows(conn, '', -1)):
+                self.assertEqual(sum(row['input_tokens'] for row in rows), 10)
+        history_retention.prune_history(slot + timedelta(days=3))
+        self.assertIsNone(database.fetch_one("SELECT 1 FROM maintenance_usage"))
+
+    def test_retention_preserves_interval_deadline_and_rolls_back_on_error(self):
+        maintenance.init_tables()
+        slot = START + timedelta(days=14, hours=3)
+        self.remote(self.a, 1)
+        self.local(10800)
+        next_run = timestamp(700)
+        item = dict(id=self.task, next_run_at=next_run, trigger_config='{"value":10,"unit":"minutes"}')
+        with database.transaction() as conn:
+            interval_schedules.refresh(conn, item, timestamp(10))
+            conn.execute("INSERT INTO remote_events VALUES (1,1,'{}',?)", (timestamp(2),))
+            conn.execute("""CREATE TRIGGER abort_cleanup BEFORE DELETE ON remote_runs
+                BEGIN SELECT RAISE(ABORT,'rollback'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'rollback'):
+            history_retention.prune_history(slot)
+        self.assertIsNotNone(database.fetch_one("SELECT 1 FROM remote_events"))
+        database.execute("DROP TRIGGER abort_cleanup")
+        self.assertEqual(history_retention.prune_history(slot), 1)
+        with database.transaction() as conn:
+            self.assertEqual(interval_schedules.refresh(conn, item, timestamp(100)), next_run)
+
     def test_history_probe_is_opt_in_and_respects_visible_state(self):
         self.local()
         admin = {"id": self.actor, "role": "admin"}
@@ -95,6 +197,22 @@ class MixedExecutionHistoryTests(unittest.TestCase):
         self.assertNotEqual(queued["remote_revision"], running["remote_revision"])
         self.assertEqual(before["items"], running["items"])
         self.assertEqual(running, snapshot(admin))
+
+    def test_activity_day_uses_start_across_midnight_and_falls_back_to_submission(self):
+        day = date(2026, 12, 12)
+        local = self.local(-2, "failed")
+        database.execute("UPDATE executions SET started_at=? WHERE id=?", (timestamp(2), local))
+        remote = self.remote(self.a, -1, "failed")
+        pending = self.local(3, "pending")
+        tomorrow = self.remote(self.a, 86399, "running")
+        filters = dict(date_from=day, date_to=day)
+        def keys(page):
+            return {(row["kind"], row["id"]) for row in page["items"]}
+        self.assertEqual(keys(self.history(**filters)), {("local", pending), ("remote", tomorrow)})
+        activity = self.history(**filters, date_basis="activity")
+        self.assertEqual(keys(activity), {("local", pending), ("local", local), ("remote", remote)})
+        second = self.history(**filters, date_basis="activity", status="abnormal", page=2, page_size=1)
+        self.assertEqual((second["total"], len(second["items"])), (2, 1))
 
     def test_interleaved_pages_keep_equal_ids_and_full_remote_history(self):
         local = self.local(1)

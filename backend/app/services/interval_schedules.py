@@ -41,19 +41,7 @@ def reset(conn, task_id):
                  (task_id,))
 
 
-def refresh(conn, item, now):
-    """Rearm only on a new completion, preserving an overdue countdown on restart."""
-    task_id = item['id']
-    busy = _task_busy(conn, task_id)
-    from ..runner import _execution_controls
-    active_ids = tuple(_execution_controls.copy())
-    if active_ids:
-        busy = busy or bool(conn.execute(f"SELECT 1 FROM executions WHERE task_id=? AND id IN ({','.join('?' for _ in active_ids)})",
-                                         (task_id, *active_ids)).fetchone())
-    if table_exists(conn, 'interval_executions'):
-        busy = busy or bool(conn.execute('''SELECT 1 FROM interval_executions i JOIN executions e ON e.id=i.execution_id
-            LEFT JOIN execution_settlements s ON s.execution_id=e.id
-            WHERE e.task_id=? AND e.started_at IS NOT NULL AND COALESCE(s.cleanup_confirmed,0)=0''', (task_id,)).fetchone())
+def completion_history(conn, task_id):
     completions = [dict(row) for row in conn.execute('''SELECT id,ended_at FROM executions
         WHERE task_id=? AND status NOT IN ('pending','running') AND ended_at IS NOT NULL
         ORDER BY id DESC LIMIT 1''', (task_id,))]
@@ -72,6 +60,23 @@ def refresh(conn, item, now):
                            (task_id,)).fetchone()
         if job and job['ended_at']:
             completions.append({'maintenance': job['ended_at'], 'ended_at': job['ended_at']})
+    return completions
+
+
+def refresh(conn, item, now):
+    """Rearm only on a new completion, preserving an overdue countdown on restart."""
+    task_id = item['id']
+    busy = _task_busy(conn, task_id)
+    from ..runner import _execution_controls
+    active_ids = tuple(_execution_controls.copy())
+    if active_ids:
+        busy = busy or bool(conn.execute(f"SELECT 1 FROM executions WHERE task_id=? AND id IN ({','.join('?' for _ in active_ids)})",
+                                         (task_id, *active_ids)).fetchone())
+    if table_exists(conn, 'interval_executions'):
+        busy = busy or bool(conn.execute('''SELECT 1 FROM interval_executions i JOIN executions e ON e.id=i.execution_id
+            LEFT JOIN execution_settlements s ON s.execution_id=e.id
+            WHERE e.task_id=? AND e.started_at IS NOT NULL AND COALESCE(s.cleanup_confirmed,0)=0''', (task_id,)).fetchone())
+    completions = completion_history(conn, task_id)
     key = json.dumps(completions, sort_keys=True)
     state = conn.execute("SELECT * FROM interval_schedule_state WHERE object_type='task' AND object_id=?",
                          (task_id,)).fetchone()

@@ -1,15 +1,16 @@
-"""Standalone Edge integration test, using the isolated overview fixture and real API routes."""
+"""Standalone Edge integration test, using the isolated runtime fixture and real API routes."""
 import json
 import secrets
 import socket
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
-from test_program_trend import app, case, database, security, seed
+from test_runtime import app, case, database, security, seed
 
 
 def prepare(password):
@@ -67,21 +68,26 @@ def check(browser, url, password, task, member=False):
     bounds = trigger.bounding_box()
     trigger.click()
     expect(dialog).to_be_visible()
+    expect(dialog.locator('.stats')).to_be_visible()
+    expect(dialog.locator('.summary-host')).to_be_visible()
+    expect(dialog.locator('.facts')).not_to_be_visible()
     dialog.get_by_text('最近记录 〉',exact=True).click()
     dialog.locator('summary').first.click()
+    expect(dialog.locator('.summary-host')).not_to_be_visible()
     expect(dialog.locator('.run-row')).to_have_count(10)
     expect(dialog.locator('.stats dd').first).to_have_text('759次')
-    expect(dialog.locator('.stats dt')).to_have_text(['调用次数', '关联数据表', '平均耗时'])
+    expect(dialog.locator('.stats dt')).to_have_text(['调用次数', '平均耗时'])
     expect(dialog).not_to_contain_text('成功率')
-    expect(dialog.locator('.stats dd').nth(1).locator('span')).to_have_text([
-        'product_reviews', 'refund_records'])
-    expect(dialog.locator('.stats dd').nth(1).locator('span').first).to_have_attribute('title', 'example_warehouse.public.product_reviews')
-    assert dialog.locator('.description').inner_text().splitlines() == [
-        '按计划处理测试数据。', '入库表　product_reviews', '入库表　refund_records']
-    expect(dialog.locator('.description a')).to_have_count(0)
-    expect(dialog.locator('.facts')).to_contain_text('结束后间隔 10 分钟')
-    expect(dialog.locator('.facts')).to_contain_text('09:20:00')
+    tables = dialog.locator('.metadata .related-tables span')
+    expect(tables).to_have_text(['product_reviews', 'refund_records'])
+    expect(tables.first).to_have_attribute('title', 'example_warehouse.public.product_reviews')
+    expect(dialog.locator('.description')).to_have_text('按计划处理测试数据。')
+    expect(dialog.locator('.metadata')).to_contain_text('结束后间隔 10 分钟')
+    expect(dialog.locator('.metadata dd').last).to_have_attribute('title', '2026/12/12 09:20:00')
+    expect(dialog.locator('.facts dt')).to_have_text(['执行程序', '归属人', '执行电脑'])
     expect(dialog.locator('.facts')).to_contain_text('QA-PC')
+    for phrase in ('QA-PC', 'product_reviews', 'refund_records', '结束后间隔 10 分钟'):
+        assert dialog.inner_text().count(phrase) == 1, phrase
     if member:
         expect(dialog).not_to_contain_text('最近心跳')
         expect(dialog).not_to_contain_text('模拟文件读取失败')
@@ -100,9 +106,11 @@ def check(browser, url, password, task, member=False):
     expect(remote_log).to_have_css('background-color', 'rgb(23, 35, 28)')
     expect(remote_log.locator('pre').nth(1)).to_have_css('color', 'rgb(239, 249, 241)')
     expect(remote_log.locator('.log-error')).to_have_css('color', 'rgb(255, 181, 156)')
+    assert dialog.inner_text().count('模拟文件读取失败') == 1
     remote_log.screenshot(path=case/'agent-log.png', animations='disabled')
     dialog.locator('.run-row').nth(1).get_by_text('查看日志').click()
     expect(dialog.locator('.task-log')).to_contain_text('主控合成输出')
+    expect(dialog.locator('.latest-error')).to_contain_text('模拟文件读取失败')
     expect(dialog.locator('.task-log > pre').first).to_have_css('color', 'rgb(239, 249, 241)')
     page.keyboard.press('Escape')
     expect(dialog).to_have_count(0)
@@ -120,10 +128,11 @@ def check(browser, url, password, task, member=False):
     expect(dialog).to_contain_text('今日暂无运行记录')
     dialog.locator('summary').first.click()
     expect(dialog.locator('.latest-error')).to_have_count(0)
-    expect(dialog.locator('.stats dd')).to_have_text(['0次','-','—'])
-    expect(dialog.locator('.related-tables dd span')).to_have_count(0)
+    expect(dialog.locator('.stats dd')).to_have_text(['0次','—'])
+    expect(dialog.locator('.related-tables')).to_have_text('—')
+    expect(dialog.locator('.metadata')).not_to_contain_text('下次运行')
     dialog.locator('.stats').screenshot(path=case/'empty-tables.png', animations='disabled')
-    assert dialog.locator('.description').inner_text() == '仅输出文件。\n入库表'
+    expect(dialog.locator('.description')).to_have_text('仅输出文件。')
     dialog.locator('.modal-close').click()
     expect(dialog).to_have_count(0)
     page.route(url+f'/api/tasks/{task}/activity',lambda route:route.fulfill(status=500, json={'detail':'读取出错'}))
@@ -199,10 +208,47 @@ def check_switch_layout(browser, url, password, task):
     context.close()
 
 
+def check_active_and_midnight(browser, url, password):
+    midnight = datetime.now(timezone(timedelta(hours=8))).replace(hour=0, minute=0, second=0, microsecond=0)
+    def stamp(seconds):
+        return (midnight + timedelta(seconds=seconds)).isoformat()
+    with database.connection() as conn:
+        conn.execute("""UPDATE remote_runs SET status='running',created_at=?,started_at=?,finished_at=NULL,
+            error='' WHERE request_id='qa'""", (stamp(1), stamp(2)))
+        conn.execute("UPDATE agent_hosts SET active_run_id=1")
+        conn.execute("""INSERT INTO executions(task_id,status,trigger_source,created_at,started_at,ended_at)
+            SELECT id,'failed','schedule',?,?,? FROM tasks WHERE name='库存同步'""", (stamp(-2), stamp(2), stamp(4)))
+    context = browser.new_context(timezone_id='America/New_York')
+    assert context.request.post(url+'/api/auth/login', data={'username':'trend-qa','password':password}).ok
+    page = context.new_page()
+    page.set_default_timeout(5000)
+    page.goto(url)
+    page.get_by_role('button', name='任务中心', exact=True).click()
+    rows = page.locator('.plans-table tbody tr')
+    expect(rows.filter(has_text='库存同步').locator('.run-badge.failed')).to_have_text('失败')
+    remote = rows.filter(has_text='文件夹监听')
+    view = remote.get_by_role('button', name='查看运行', exact=True)
+    expect(view).to_be_visible()
+    view.click()
+    expect(page.locator('#remote-run-detail')).to_contain_text('运行 #1')
+    page.get_by_role('button', name='关闭日志与结果').click()
+    remote.locator('.task-detail-link').click()
+    drawer = page.get_by_role('dialog', name='任务详情')
+    expect(drawer.get_by_role('button', name='运行任务')).to_have_count(0)
+    drawer.get_by_role('button', name='查看运行').click()
+    expect(page.locator('#remote-run-detail')).to_contain_text('运行 #1')
+    context.close()
+
+
 if __name__ == '__main__':
     print(case, flush=True)
     password = secrets.token_urlsafe(24)
     task = prepare(password)
+    # The agent forwards the same failure in stderr, the final event and the run summary.
+    database.execute("UPDATE remote_runs SET ack_seq=4 WHERE id=1")
+    database.execute("INSERT INTO remote_events VALUES (?,?,?,?)", (1, 4, json.dumps({
+        'seq': 4, 'kind': 'finished', 'status': 'failed', 'text': '模拟文件读取失败'
+    }), '2026-12-12T09:10:02+08:00'))
     with socket.socket() as sock, patch('app.api.tasks.utc_now',return_value='2026-12-12T01:12:00+00:00'):
         sock.bind(('127.0.0.1',0))
         url = 'http://127.0.0.1:'+str(sock.getsockname()[1])
@@ -220,6 +266,7 @@ if __name__ == '__main__':
                 check(browser,url,password,task)
                 check(browser,url,password,task,member=True)
                 check_switch_layout(browser,url,password,task)
+                check_active_and_midnight(browser,url,password)
                 browser.close()
             print('PASS task drawer, mixed history, logs, member permissions, retry, responsive layout and close')
         finally:

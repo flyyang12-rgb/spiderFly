@@ -5,7 +5,7 @@ import { watchTime } from '../../lib/today'
 import { tableLabel, shanghaiDateKey, compactTime } from '../../lib/format'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection'
-import { base, runLogs, runDay, timeText, states, plainText, planLabel } from './watches'
+import { base, runLogs, runDay, dailyLogPage, timeText, states, plainText, planLabel } from './watches'
 import { rejudgeState } from './useLocalAutomations'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import HarnessIcon from './HarnessIcon.vue'
@@ -70,16 +70,6 @@ async function history(reset = false) {
     failure.value = e.message
   } finally { busy.value = false }
 }
-function logDay(time, day) {
-  const value = String(time || '').trim()
-  // Cloud timestamps without an offset are Beijing wall times.
-  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return runDay({ started: value }) || day
-  const us = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/)
-  const iso = value.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/)
-  if (!us && !iso) return day
-  const [year, month, date] = us ? [us[3], us[1], us[2]] : iso.slice(1)
-  return [year, month.padStart(2, '0'), date.padStart(2, '0')].join('-')
-}
 async function readLogs(run, append = false) {
   const token = ++sequence
   if (!append && current.value === run.job_uuid) { current.value = null; checking.value = false; return }
@@ -91,16 +81,10 @@ async function readLogs(run, append = false) {
   try {
     const result = await runLogs(watchItem.value.id, run.job_uuid, logPage.value, logCursor.value)
     if (token !== sequence) return
-    logMore.value = result.more
-    if (personal.value) {
-      logs.value.push(...result.logs.filter(line => logDay(line.time, today.day) === today.day))
-    } else {
-      // Cloud pages arrive newest first, including earlier pages.
-      const day = watchItem.value.day
-      const lines = result.logs.filter(line => logDay(line.time, day) === day)
-      logs.value.unshift(...lines.reverse())
-      if (logDay(result.logs.at(-1)?.time, day) < day) logMore.value = false
-    }
+    const page = dailyLogPage(result, personal.value, today.day)
+    logMore.value = page.more
+    if (personal.value) logs.value.push(...page.logs)
+    else logs.value.unshift(...page.logs)
     logCursor.value = result.cursor || 0
     logPage.value++
   } catch (e) {

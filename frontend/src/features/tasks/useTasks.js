@@ -118,16 +118,6 @@ export function useTasks({
     tasks.value.filter((task) => task.enabled && task.trigger_type === 'manual'),
   )
 
-  const attentionTasks = computed(() =>
-    tasks.value.filter((item) => ['failed', 'timeout'].includes(item.last_status)),
-  )
-
-  const readyTasks = computed(() => tasks.value.filter((item) => item.environment_status === 'ready'))
-
-  const buildingTasks = computed(() =>
-    tasks.value.filter((item) => ['pending', 'building', 'not_built'].includes(item.environment_status)),
-  )
-
   const ownerOptions = computed(() => {
     const owners = new Map()
     for (const task of tasks.value) {
@@ -305,7 +295,7 @@ export function useTasks({
         position ? '任务已加入主控部署机队列' : '已提交到主控部署机',
         position ? '当前排在第 ' + position + ' 位' : '主控部署机会按顺序执行',
       )
-      navigateTo('runtime', 'active')
+      navigateTo('runtime')
       if (result?.execution_id) openExecution?.({ id: result.execution_id, task_name: task.name })
       await loadAll({ quiet: true, includeAdmin: false })
     } catch (error) {
@@ -360,9 +350,6 @@ export function useTasks({
 
   return {
     manualTasks,
-    attentionTasks,
-    readyTasks,
-    buildingTasks,
     ownerOptions,
     filteredTasks,
     openCreate,

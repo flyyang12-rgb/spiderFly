@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from .. import security
 from ..services import host_dispatch
-from ..database import TASK_EXECUTION_STATUS_SQL, fetch_all, fetch_one, transaction, utc_now
+from ..database import TASK_EXECUTION_STATUS_SQL, connection, fetch_one, table_exists, transaction, utc_now
 from ..environments import app_runtime, delete_task_bundle
 from ..scheduling import decode_trigger_config
 from ..schemas import TaskPatch, TaskPayload
@@ -35,12 +35,34 @@ class ManualRunPayload(BaseModel):
     request_id: str | None = Field(default=None, min_length=16, max_length=100, pattern=r"^[a-zA-Z0-9_-]+$")
 
 
+_ACTIVE_REMOTE = """
+    SELECT r.task_id, r.id FROM remote_runs r
+    JOIN agent_hosts h ON h.id=r.host_id AND h.deleted_at IS NULL
+    WHERE r.status IN ('queued','preparing','running','stopping','uncertain')
+"""
+
+
 @router.get("/api/tasks")
 def list_tasks(user: dict = Depends(ready_user)) -> list[dict]:
-    tasks = fetch_all(f"{TASK_SELECT} WHERE t.archived = 0 ORDER BY t.id DESC")
+    admin = user["role"] in {"admin", "super_admin"}
+    with connection() as conn:
+        tasks = [dict(row) for row in conn.execute(f"{TASK_SELECT} WHERE t.archived = 0 ORDER BY t.id DESC")]
+        # One lookup for all tasks. A busy host may be running a different task.
+        # Match history permissions and prefer the current execution over a queued one.
+        if tasks and table_exists(conn, "remote_runs"):
+            runs = conn.execute(_ACTIVE_REMOTE + """
+                AND (? OR r.started_at IS NOT NULL)
+                ORDER BY r.status='queued', r.id
+            """, (admin,))
+            active = {}
+            for run in runs:
+                active.setdefault(run["task_id"], run["id"])
+            for task in tasks:
+                if task["id"] in active:
+                    task["active_remote_run_id"] = active[task["id"]]
     hosts = {}
     if any(task.get("target_host_id") for task in tasks):
-        hosts = host_dispatch.task_host_summaries(admin=user["role"] in {"admin", "super_admin"})
+        hosts = host_dispatch.task_host_summaries(admin=admin)
     return [_public_task(task, hosts=hosts) for task in tasks]
 
 
@@ -363,6 +385,9 @@ async def run_task(
         if task_row["target_host_id"] is not None:
             if user["role"] not in {"admin", "super_admin"}:
                 raise HTTPException(status_code=403, detail="只有管理员可以运行远程电脑上的任务")
+            # Check inside the write transaction, after replaying the same request ID.
+            if has_remote_runs and conn.execute(_ACTIVE_REMOTE + " AND r.task_id=? LIMIT 1", (task_id,)).fetchone():
+                raise HTTPException(409, "此任务已有未结束的远程运行，请查看运行记录")
             run = host_dispatch.create_run_in_transaction(
                 conn, int(task_row["target_host_id"]), task_id, request_id, user,
                 controller_url=str(request.base_url).rstrip("/"), trigger_source="manual_task",

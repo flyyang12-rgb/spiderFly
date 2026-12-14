@@ -1,18 +1,33 @@
 <script setup>
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection'
 import { useWorkspaceContext } from '../../workspace/context'
-import { formatTime } from '../../lib/format'
+import { compactTime, formatTime, runCaption } from '../../lib/format'
 import RunLog from '../hosts/RunLog.vue'
+import { localErrorLog, remoteLogBlocks, missingReason } from '../executions/runLog.js'
 
 const props = defineProps({ run: { type: Object, required: true } })
 const { handleSessionExpired, isAdmin } = useWorkspaceContext()
 const remote = props.run.kind === 'remote'
+const emit = defineEmits(['visible-reason'])
 const detail = ref(null)
 const error = ref('')
 const loading = ref(false)
 let controller
+
+const blocks = computed(() => remoteLogBlocks(detail.value?.events))
+const errorLog = computed(() => {
+  const run = detail.value
+  if (!remote) return localErrorLog(run)
+  return run.status === 'succeeded' ? '' : missingReason(run.error, blocks.value)
+})
+// The drawer may repeat this run's reason above the log. Keep that fallback
+// until the full log is loaded, and restore it if a refresh fails.
+watch([detail, error], ([run, failure]) => {
+  const reason = remote ? run?.error : run?.error_message
+  emit('visible-reason', (failure || run?.status === 'succeeded') ? '' : (reason || ''))
+})
 
 async function load() {
   if (offline.value || loading.value || (remote && !isAdmin.value)) return
@@ -39,8 +54,8 @@ onBeforeUnmount(() => controller?.abort())
 <template>
   <section class="task-log" aria-label="运行日志" :aria-busy="loading">
     <div class="log-caption">
-      <strong>{{ remote ? 'Agent' : '主控' }} #{{ run.id }} · {{ run.host_name }}</strong>
-      <span v-if="run.ended_at">结束 {{ formatTime(run.ended_at) }}</span>
+      <strong :title="remote ? 'Agent' : '主控'">{{ runCaption(run) }}</strong>
+      <span v-if="run.ended_at" :title="formatTime(run.ended_at)">结束 {{ compactTime(run.ended_at, { showToday:false }) }}</span>
       <button v-if="error || !run.ended_at" class="text-button" type="button" :disabled="offline || loading" @click="load">
         {{ error ? '重试' : '刷新日志' }}
       </button>
@@ -49,12 +64,12 @@ onBeforeUnmount(() => controller?.abort())
     <p v-else-if="!detail" role="status">{{ offline ? '连接恢复后读取日志' : '正在读取日志…' }}</p>
     <template v-else-if="remote">
       <p v-if="detail.events_truncated">仅显示最近 500 条事件</p>
-      <RunLog :events="detail.events" />
-      <pre v-if="detail.error && detail.status !== 'succeeded'" class="log-error" tabindex="0">{{ detail.error }}</pre>
+      <RunLog v-if="blocks.length || !errorLog" :blocks="blocks" />
+      <pre v-if="errorLog" class="log-error" tabindex="0">{{ errorLog }}</pre>
     </template>
     <template v-else>
       <pre v-if="detail.stdout" tabindex="0">{{ detail.stdout }}</pre>
-      <pre v-if="detail.stderr || detail.error_message" class="log-error" tabindex="0">{{ detail.stderr || detail.error_message }}</pre>
+      <pre v-if="errorLog" class="log-error" tabindex="0">{{ errorLog }}</pre>
       <p v-if="!detail.stdout && !detail.stderr && !detail.error_message">{{ run.ended_at ? '暂无日志' : '等待日志…' }}</p>
     </template>
   </section>
@@ -62,8 +77,8 @@ onBeforeUnmount(() => controller?.abort())
 
 <style scoped>
 .task-log {
-  --host-border: transparent; --host-soft: #17231c; --host-text: #eff9f1; --host-muted: var(--muted);
-  --host-log-error: #ffb59c;
+  --host-border: transparent; --host-soft: var(--log-background); --host-text: var(--log-foreground); --host-muted: var(--muted);
+  --host-log-error: var(--log-error);
   --control-focus: var(--brand); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px;
   background: var(--surface-subtle); overflow-wrap: anywhere; font-size: 13px;
 }

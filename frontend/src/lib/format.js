@@ -44,6 +44,11 @@ export function triggerDetail(task) {
   return '按需手动运行'
 }
 
+export function runCaption(run) {
+  const computer = run.kind === 'remote' ? run.host_name || 'Agent' : '主控部署机'
+  return computer + ' · #' + run.id
+}
+
 export function sourceLabel(source) {
   return { schedule: '定时调度', maintenance: '修复重跑' }[source] || '手动运行'
 }
@@ -100,7 +105,31 @@ export function roleLabel(role) {
 
 export function auditActionLabel(action) {
   const map = {
+    remote_run_create: '分发任务',
+    remote_run_finished: '远程运行结束',
+    remote_run_stop: '停止远程运行',
+    prune_history: '清理运行历史',
+    prune_history_daily: '定时清理历史',
+    restore_recent_history: '恢复运行历史',
+    agent_enrollment_code: '生成接入码',
+    agent_register: '申请接入',
+    agent_approve: '批准接入',
+    agent_reject: '拒绝接入',
+    agent_revoke: '撤销接入',
+    agent_mode: '更改调度模式',
     agent_delete: '永久删除电脑',
+    ai_create_task: 'AI 创建任务',
+    ai_settings: '更新模型配置',
+    delete_ai_thread: '删除 AI 对话',
+    ai_upload_program: '上传程序',
+    maintenance_budget: '调整维护预算',
+    version_activate: '启用版本',
+    version_upload: '上传版本',
+    update_project_package: '更新项目包',
+    restore_project_package: '回退项目包',
+    local_automation_rejudge: '重新判断结果',
+    local_automation_reply: '回复原会话',
+    local_automation_explain: '解读运行记录',
     login: '登录系统',
     login_failed: '登录失败',
     logout: '退出登录',
@@ -125,7 +154,7 @@ export function auditActionLabel(action) {
     agent_upgrade_succeeded: 'Agent 升级成功',
     agent_upgrade_failed: 'Agent 升级失败',
   }
-  return map[action] || action || '系统操作'
+  return Object.hasOwn(map, action) ? map[action] : action || '系统操作'
 }
 
 export function formatDuration(value, unit = '秒') {
@@ -203,14 +232,38 @@ export function requesterName(item) {
 }
 
 export function auditActor(item) {
-  return item.actor_name || item.user_display_name || item.username || '系统'
+  if (item.actor_name || item.user_display_name) return item.actor_name || item.user_display_name
+  if (item.user_id == null && item.username === 'agent') return '执行端'
+  if (item.user_id == null && item.username === 'system') return '系统'
+  return item.username || '系统'
 }
 
 export function auditTarget(item) {
   if (item.target_name) return item.target_name
-  if (item.target_type && item.target_id) return item.target_type + ' #' + item.target_id
-  if (item.target_type) return item.target_type
-  if (item.resource_type && item.resource_id) return item.resource_type + ' #' + item.resource_id
-  if (item.entity_type && item.entity_id) return item.entity_type + ' #' + item.entity_id
-  return '—'
+  const [type, id] = item.target_type ? [item.target_type, item.target_id]
+    : item.resource_type ? [item.resource_type, item.resource_id] : [item.entity_type, item.entity_id]
+  if (!type) return '—'
+  const labels = {
+    agent_host: '宿主机', execution: '运行记录', task: '任务', app: '程序', user: '成员',
+    ai: '模型配置', ai_thread: 'AI 对话', local_automation: '本机自动化',
+  }
+  const name = Object.hasOwn(labels, type) ? labels[type] : type
+  return id == null ? name : name + ' #' + id
+}
+
+// Translate only the controller's fixed templates. Keep free text and unknown formats intact.
+export function auditDetail(item) {
+  const raw = item.summary || item.detail || item.description || item.message || '—'
+  if (item.action === 'remote_run_finished') {
+    const match = /^远程运行 (\d+)：(succeeded|failed|timed_out|cancelled)$/.exec(raw)
+    if (match) {
+      const status = { succeeded: 'success', timed_out: 'timeout' }[match[2]] || match[2]
+      return { raw, text: '运行 #' + match[1], status, label: statusLabel(status) }
+    }
+  }
+  if (item.action === 'remote_run_create') {
+    const match = /^分发任务 (\d+)，远程运行 (\d+)$/.exec(raw)
+    if (match) return { raw, text: '任务 #' + match[1] + ' → 运行 #' + match[2] }
+  }
+  return { raw, text: raw }
 }

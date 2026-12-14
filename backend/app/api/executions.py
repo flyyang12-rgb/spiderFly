@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date, datetime, time, timedelta, timezone
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from .. import maintenance, security
 from ..database import TASK_EXECUTION_STATUS_SQL, fetch_all, fetch_one, transaction, utc_now
@@ -154,6 +155,7 @@ def list_execution_history(
     user: dict = Depends(ready_user),
     # Older clients open every ID as a local execution. Only source-aware clients opt in.
     host: str = "local",
+    date_basis: Literal["submitted", "activity"] = "submitted",
 ) -> dict:
     normalized_status = status.strip().lower()
     if normalized_status and normalized_status not in EXECUTION_FILTER_STATUSES:
@@ -166,7 +168,7 @@ def list_execution_history(
         task_name=task_name.strip(), status=normalized_status, requester=requester.strip(),
         start=_execution_date_boundary(date_from) if date_from else None,
         end=_execution_date_boundary(date_to, next_day=True) if date_to else None,
-        page=page, page_size=page_size,
+        page=page, page_size=page_size, date_basis=date_basis,
     )
 
 

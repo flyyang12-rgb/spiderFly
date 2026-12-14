@@ -568,8 +568,19 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.get_by_role('button', name='影刀 2').click()
         rows = self.page.locator('.auto-row')
         expect(rows.locator('time')).to_have_text(['每日 08:35', '每日 09:00'])
+        header = self.page.locator('.my-automations .center-header')
+        expect(header).not_to_contain_text('北京时间')
+        expect(header.locator('.center-actions button')).to_have_count(3)
+        expect(header.locator('.center-actions button').nth(0)).to_have_accessible_name('刷新')
+        expect(header.locator('.center-actions button').nth(1)).to_have_accessible_name('自动化设置')
+        expect(header.locator('.center-actions button').nth(2)).to_have_accessible_name('新增关注')
+        expect(self.page.locator('.table-summary')).to_have_text('共 2 项')
         expect(rows.first).to_contain_text('云触发器')
         expect(rows.first.locator('.run-badge')).to_have_text('成功')
+        self.page.mouse.move(2, 2)
+        self.page.screenshot(path=str(STAGE/'automations-list.png'), animations='disabled')
+        self.page.get_by_role('searchbox', name='搜索应用名称').fill('库存')
+        expect(self.page.locator('.table-summary')).to_have_text('共 1 项')
 
     def test_personal_switch_is_automatic_and_independent_of_cloud(self):
         app='b7c3989c-eb10-4902-b486-c98015573052'
@@ -679,12 +690,16 @@ class LocalAutomationBrowserTests(unittest.TestCase):
                              plans=[dict(name=name,frequency=['每日','每日','不定时','每月','每周'][n])],failures=1 if n in [0,1] else 0))
         self.page.route('**/api/my-automations',lambda r:r.fulfill(json={'connected':True,'watches':rows}))
         self.page.route('**/api/my-automations/2/history*',lambda r:r.fulfill(json={'runs':[rows[1]['latest']],'more':False}))
+        copying = False
         def cloud_logs(route):
             first = 'page=1' in route.request.url
             lines = [dict(time='08:36:09', text='执行结束'), dict(time='08:36:02', level='ERROR', text='模拟日志输出')] if first else [
                 dict(time='08:35:36', text='采集数据'), dict(time='12/03/2026 08:34:59', text='开始执行'),
                 dict(time='12/02/2026 23:59:59', text='昨天')]
 
+            if copying:
+                lines.extend([dict(time='08:35:59', level='ERROR', text='首次报错'),
+                              dict(time='12/02/2026 23:59:59', level='ERROR', text='昨日报错')])
             route.fulfill(json=dict(logs=lines, more=True))
         self.page.route('**/api/my-automations/2/jobs/*/logs*', cloud_logs)
         self.refresh()
@@ -724,11 +739,15 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         rows[1]['project']=''
         self.refresh()
         expect(self.page.get_by_role('button',name='复制异常',exact=True)).to_be_visible()
+        copying = True
         self.page.evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:async s=>window.copied=s}})")
         self.page.get_by_role('button',name='复制异常',exact=True).click()
         self.page.wait_for_function("window.copied && window.copied.includes('模拟日志输出')")
         self.assertIn('商品经营明细',self.page.evaluate('window.copied'))
-        self.assertNotIn('synthetic', self.page.evaluate('window.copied'))
+        copied = self.page.evaluate('window.copied')
+        self.assertNotIn('synthetic', copied)
+        self.assertNotIn('昨日报错', copied)
+        self.assertLess(copied.index('首次报错'), copied.index('模拟日志输出'))
         self.page.get_by_role('button', name='管理中心', exact=True).click()
         expect(self.page.locator('#local-automations-issues')).to_contain_text('1')
         self.page.get_by_role('button', name='退出登录', exact=True).click()

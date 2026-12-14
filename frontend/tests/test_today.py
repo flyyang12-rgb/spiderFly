@@ -5,15 +5,18 @@ import socket
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import uvicorn
 from playwright.sync_api import expect, sync_playwright
-from test_program_trend import app, case, database, seed
+from test_runtime import app, case, database, seed
 
 
 def check(browser, url, password):
     day = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
     stamp = lambda clock: day + 'T' + clock + ':00+08:00'
+    morning = datetime.fromisoformat(stamp('07:00'))
+    tomorrow = (morning + timedelta(days=1)).isoformat()
     name = '每日_示例商城_商品评价采集入库'
     note = '项目目录　D:\\业务\\Project_15_示例商品评价\n关联数据　demo.public.sample_product_reviews\n定时计划　每天7点采集昨日商品评价'
     with database.connection() as conn:
@@ -27,10 +30,22 @@ def check(browser, url, password):
             if index == 3:
                 config['weekdays'] = [1]
             description = note if not index else '项目目录　Project_08_库存同步\n入库表　stock_daily'
+            next_run = tomorrow if index == 0 else None
+            if not status:
+                next_run = stamp(clock)
             task = conn.execute("""INSERT INTO tasks(name, description,script_path,trigger_type,trigger_config,
                 enabled,next_run_at,created_at,updated_at) VALUES (?,?, 'demo.py',?,?,1,?,?,?)""",
                 (task_name,description,'weekly' if index == 3 else 'daily',json.dumps(config),
-                 stamp(clock) if not status else None, stamp('01:00'), stamp('01:00'))).lastrowid
+                 next_run, stamp('01:00'), stamp('01:00'))).lastrowid
+            if index == 0:
+                program = conn.execute("""INSERT INTO rpa_apps(name,script_filename,environment_status,created_at,updated_at)
+                    VALUES (?, 'reviews.py', 'ready', ?, ?)""", (name, stamp('01:00'), stamp('01:00'))).lastrowid
+                conn.execute("""UPDATE tasks SET app_id=?,app_name=?,created_by=(SELECT id FROM users WHERE username='trend-qa')
+                    WHERE id=?""", (program, name, task))
+                yesterday = (morning - timedelta(days=1)).isoformat()
+                conn.execute("""INSERT INTO executions(task_id,status,trigger_source,created_at,started_at,ended_at,
+                    duration_ms,error_message) VALUES (?,'failed','schedule',?,?,?,3200,'昨日示例异常')""",
+                    (task,yesterday,yesterday,yesterday))
             if status:
                 conn.execute("""INSERT INTO executions(task_id,status,trigger_source,created_at,started_at,ended_at,duration_ms,
                     error_message,stdout) VALUES (?,?,'schedule',?,?,?,?,?,?)""",
@@ -75,6 +90,7 @@ def check(browser, url, password):
     expect(page.locator('.queue-overview')).to_have_count(0)
     expect(page.locator('.part').first.locator('.entry time')).to_have_text(['08:00','10:00'])
     expect(page.locator('.pager')).to_have_count(0)
+    expect(page.locator('.point small')).to_have_text(['Python · 每天', '影刀 · 每日', '影刀 · 每日'])
     shot('home')
     click('最近完成')
     expect(page.locator('.entry')).to_have_count(3)
@@ -83,23 +99,50 @@ def check(browser, url, password):
     click('待处理')
     page.locator('.entry').filter(has_text='库存日报').click()
     expect(page.locator('.task-log')).to_contain_text('采集数据')
+    expect(page.locator('.log-caption strong')).to_contain_text('主控部署机 · #')
+    assert page.locator('.log-caption strong').inner_text().count('主控') == 1
     shot('pydetail')
     page.keyboard.press('Escape')
     expect(page.locator('.task-drawer')).to_have_count(0)
+    expect(page.locator('.center-count')).to_have_count(0)
     shot('python')
     page.locator('#tasks-issues').click()
     expect(page.locator('tr[data-object-key]')).to_have_count(2)
     click('全部周期')
     page.get_by_placeholder('搜索任务名称或表名').fill('sample_product_reviews')
     expect(page.locator('tr[data-object-key]')).to_have_count(1)
+    expect(page.locator('.center-count')).to_have_text('匹配 1 项')
+    click('更多')
+    expect(page.locator('.center-description')).to_have_text('采集昨日商品评价')
+    expect(page.locator('.plan-expanded')).not_to_contain_text('sample_product_reviews')
+    click('收起')
     page.locator('.task-detail-link').click()
-    expect(page.locator('.metadata')).to_contain_text('Project_15_示例商品评价')
+    drawer = page.locator('.task-drawer')
+    expect(drawer.locator('.metadata dt')).to_have_text(['关联数据表', '任务说明', '项目目录', '定时计划', '下次运行'])
+    expect(drawer.locator('.metadata dd')).to_have_text([
+        'sample_product_reviews', '采集昨日商品评价', 'Project_15_示例商品评价', '每天 07:00', '明天 07:00'])
     expect(page.locator('.metadata')).not_to_contain_text('D:\\')
-    expect(page.locator('.metadata')).to_contain_text('sample_product_reviews')
     expect(page.locator('.metadata')).not_to_contain_text('demo.public.')
+    expect(drawer.locator('.stats')).to_be_visible()
+    expect(drawer.locator('.stats dd')).to_have_text(['2次', '2.2秒'])
+    expect(drawer.locator('.run-row')).to_have_count(1)
+    expect(drawer).not_to_contain_text('昨日示例异常')
+    drawer.screenshot(path=case/'task-summary.png', animations='disabled')
+    drawer.locator('summary').click()
+    expect(drawer.locator('.facts')).to_contain_text('reviews.py')
+    for phrase in ('主控部署机', 'sample_product_reviews', 'Project_15_示例商品评价', '每天 07:00', '采集昨日商品评价'):
+        assert drawer.inner_text().count(phrase) == 1, phrase
+    drawer.screenshot(path=case/'task-config.png', animations='disabled')
+    click('最近记录 〉')
+    expect(drawer.locator('.run-row')).to_have_count(2)
+    expect(drawer.locator('.latest-error')).to_contain_text('昨日示例异常')
+    click('返回今日')
+    expect(drawer.locator('.run-row')).to_have_count(1)
+    expect(drawer.locator('.latest-error')).to_have_count(0)
     click('编辑任务')
     expect(page.get_by_label('项目目录',exact=True)).to_have_value('D:\\业务\\Project_15_示例商品评价')
     expect(page.locator('#editing-tables')).to_have_value('sample_product_reviews')
+    expect(page.locator('#editing-description')).to_have_value('每天7点采集昨日商品评价')
     shot('edit')
     click('取消')
     click('工作台')
@@ -196,7 +239,8 @@ if __name__ == '__main__':
     print(case, flush=True)
     password = secrets.token_urlsafe(24)
     seed(password)
-    with socket.socket() as sock:
+    fixed_now = datetime.now(timezone(timedelta(hours=8))).replace(hour=10, minute=30).isoformat()
+    with socket.socket() as sock, patch('app.api.tasks.utc_now', return_value=fixed_now):
         sock.bind(('127.0.0.1',0))
         server = uvicorn.Server(uvicorn.Config(app,lifespan='off',log_level='error'))
         thread = threading.Thread(target=lambda:server.run(sockets=[sock]),daemon=True)

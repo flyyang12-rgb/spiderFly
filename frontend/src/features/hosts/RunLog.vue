@@ -1,30 +1,17 @@
 <script setup>
-import { computed } from 'vue'
 import { runStatusLabels } from './useHosts'
 
-const props = defineProps({ events: { type: Array, default: () => [] } })
-const blocks = computed(() => {
-  const result = []
-  for (const event of props.events) {
-    const text = event.text || ({
-      started: '开始执行', finished: runStatusLabels[event.status] || '运行结束', uncertain: '状态待确认',
-    }[event.kind] || '')
-    const previous = result.at(-1)
-    const stream = event.kind === 'stdout' || event.kind === 'stderr'
-    if (stream && previous?.kind === event.kind && previous.end + 1 === event.seq) {
-      previous.text += text
-      previous.end = event.seq
-    } else {
-      result.push({ seq: event.seq, end: event.seq, kind: event.kind, text })
-    }
-  }
-  return result.filter(block => block.text.trim())
-})
+defineProps({ blocks: { type: Array, required: true } })
+function blockText(block) {
+  return block.text || ({
+    started: '开始执行', finished: runStatusLabels[block.status] || '运行结束', uncertain: '状态待确认',
+  }[block.kind] || '')
+}
 </script>
 
 <template>
   <div v-if="blocks.length" class="run-log" tabindex="0" role="region" aria-label="日志内容">
-    <pre v-for="block in blocks" :key="block.seq" :class="{ 'log-error': block.kind === 'stderr' }" :aria-label="block.kind === 'stderr' ? '错误输出' : undefined">{{ block.text }}</pre>
+    <pre v-for="block in blocks" :key="block.seq" :class="{ 'log-error': block.kind === 'stderr' }" :aria-label="block.kind === 'stderr' ? '错误输出' : undefined">{{ blockText(block) }}</pre>
   </div>
   <p v-else class="log-empty">暂无日志</p>
 </template>

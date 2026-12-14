@@ -15,11 +15,9 @@ const {
   isAdmin,
   executionFiltersActive,
   executionHistory,
-  executionHistoryEnd,
   executionHistoryLoading,
   executionHistoryError,
   executionHistoryPage,
-  executionHistoryStart,
   executionHistoryTotal,
   executionHistoryTotalPages,
   formatDuration,
@@ -51,37 +49,29 @@ const dateOptions = [
   { value: 'yesterday', label: '昨天' }, { value: 'week', label: '近 7 天' },
   { value: 'custom', label: '自定义' },
 ]
-const dayMs = 86400000
-function currentRange() {
-  const { date_from: from, date_to: to } = executionFilters
-  if (!from && !to) return 'all'
-  const now = Date.now()
-  if (from === to && from === shanghaiDateKey(now)) return 'today'
-  if (from === to && from === shanghaiDateKey(now - dayMs)) return 'yesterday'
-  if (from === shanghaiDateKey(now - 6 * dayMs) && to === shanghaiDateKey(now)) return 'week'
-  return 'custom'
-}
-const dateRange = ref(currentRange())
-function setRange(value) {
-  dateRange.value = value
-  if (value === 'custom') return
-  const now = Date.now()
-  const start = { today: 0, yesterday: 1, week: 6 }[value]
-  executionFilters.date_from = value === 'all' ? '' : shanghaiDateKey(now - start * dayMs)
-  executionFilters.date_to = value === 'all' ? '' : shanghaiDateKey(now - (value === 'yesterday' ? dayMs : 0))
-}
 function query() {
-  if (offline.value || executionHistoryLoading.value) return
-  setRange(dateRange.value)
-  applyExecutionFilters()
-}
-function clearFilters() {
-  dateRange.value = 'all'
-  resetExecutionFilters()
+  if (!offline.value && !executionHistoryLoading.value) applyExecutionFilters()
 }
 function completedAt(item) {
   return item.ended_at || item.finished_at || item.completed_at
 }
+function triggerText(item) {
+  const actor = requesterName(item)
+  if (actor === '系统调度' || actor === '—') return sourceLabel(item.trigger_source)
+  const trigger = { schedule: '定时', manual: '手动' }[item.trigger_source] || sourceLabel(item.trigger_source)
+  return trigger + ' · ' + actor
+}
+function timeParts(value, submitted) {
+  const text = compactTime(value, { showToday: Boolean(submitted) })
+  const parts = text.split(' ')
+  const clock = parts.pop()
+  const sameDay = submitted && shanghaiDateKey(value) === shanghaiDateKey(submitted)
+  return { date: sameDay ? '' : parts.join(' '), clock }
+}
+const rows = computed(() => executionHistory.value.map(item => ({
+  item, trigger: triggerText(item), submitted: timeParts(item.created_at),
+  ended: timeParts(completedAt(item), item.created_at),
+})))
 const computers = computed(() => {
   const names = new Map([['主控部署机', 1]])
   for (const host of executionHosts.value) names.set(host.name, (names.get(host.name) || 0) + 1)
@@ -106,14 +96,13 @@ onBeforeUnmount(suspendExecutionHistory)
 </script>
 
 <template>
-  <section class="history-view" aria-label="任务执行记录">
-    <Teleport to="#center-tools">
+  <section class="history-view" aria-label="任务执行记录" :aria-busy="executionHistoryLoading">
+    <Teleport defer to="#workspace-tools">
       <div class="center-actions">
         <button class="center-icon" type="button" aria-label="刷新" title="刷新运行记录"
           :disabled="offline || executionHistoryLoading" @click="loadExecutionHistory({ reuseFilters: true })">
           <WorkspaceIcon name="refresh" />
         </button>
-        <button class="button secondary compact" type="button" :disabled="offline || executionHistoryLoading" @click="clearFilters">清空筛选</button>
       </div>
     </Teleport>
     <FilterSection :active="executionFiltersActive">
@@ -121,10 +110,10 @@ onBeforeUnmount(suspendExecutionHistory)
         <UiSelect v-model="executionFilters.status" label="运行状态" :options="statusOptions" />
         <UiSelect v-model="executionFilters.host" label="执行电脑" :options="computers" />
         <label class="filter-field">
-          <input v-model="executionFilters.requester" type="search" maxlength="100" aria-label="发起人" placeholder="输入发起人" />
+          <input v-model="executionFilters.requester" type="search" maxlength="100" aria-label="发起人" placeholder="发起人" />
         </label>
-        <UiSelect :model-value="dateRange" label="提交日期" :options="dateOptions" @update:model-value="setRange" />
-        <div v-if="dateRange === 'custom'" class="history-date-range">
+        <UiSelect v-model="executionFilters.dateRange" label="提交日期" :options="dateOptions" />
+        <div v-if="executionFilters.dateRange === 'custom'" class="history-date-range">
           <label class="filter-field">开始日期<input v-model="executionFilters.date_from" type="date" /></label>
           <label class="filter-field">结束日期<input v-model="executionFilters.date_to" type="date" /></label>
         </div>
@@ -136,32 +125,32 @@ onBeforeUnmount(suspendExecutionHistory)
           <button class="button primary compact" type="submit" :disabled="offline || executionHistoryLoading">
             {{ executionHistoryLoading ? '查询中…' : '查询' }}
           </button>
+          <button class="history-reset" type="button" aria-label="清空筛选" :disabled="offline || executionHistoryLoading" @click="resetExecutionFilters">清空</button>
         </div>
       </form>
     </FilterSection>
     <div class="panel table-panel">
       <div v-if="executionHistoryError" class="notice warning execution-history-error" role="alert">
-        <span>{{ executionHistoryError }}{{ executionHistory.length ? '；下方保留上次载入的记录。' : '' }}</span>
-        <button class="text-button" type="button" :disabled="offline || executionHistoryLoading" @click="loadExecutionHistory({ reuseFilters: true })">重试读取</button>
+        <span>{{ executionHistoryError }}{{ executionHistory.length ? '（显示上次结果）' : '' }}</span>
+        <button class="text-button" type="button" :disabled="offline || executionHistoryLoading" @click="loadExecutionHistory({ reuseFilters: true })">重试</button>
       </div>
       <div v-if="executionHistory.length" class="table-wrap">
         <table class="execution-history-table">
           <thead>
             <tr>
-              <th>状态</th>
-              <th>任务名称</th>
-              <th>执行电脑</th>
-              <th>发起人</th>
-              <th><span class="wide-label">触发方式</span><span class="compact-label">触发 / 发起人</span></th>
-              <th title="进行中的记录优先，其次是排队和已结束的记录">提交时间</th>
-              <th>完成时间</th>
-              <th>耗时</th>
-              <th class="history-operation">操作</th>
+              <th scope="col">状态</th>
+              <th scope="col">任务名称</th>
+              <th scope="col">执行电脑</th>
+              <th scope="col">触发方式</th>
+              <th scope="col" title="按北京时间筛选提交日期">提交时间</th>
+              <th scope="col">完成时间</th>
+              <th scope="col">耗时</th>
+              <th scope="col"><span class="sr-only">详情</span></th>
             </tr>
           </thead>
           <tbody>
             <tr
-              v-for="item in executionHistory"
+              v-for="{ item, trigger, submitted, ended } in rows"
               :key="item.kind + ':' + item.id"
               :class="{ 'clickable-row': canOpen(item) }"
               :tabindex="canOpen(item) ? 0 : undefined"
@@ -170,7 +159,7 @@ onBeforeUnmount(suspendExecutionHistory)
             >
               <td class="history-state">
                 <span class="status-badge" :class="item.status"
-                  ><i class="status-dot" :class="item.status"></i>{{ programStatusLabel(item.status) }}</span
+                  ><i class="status-dot" :class="item.status"></i>{{ item.status === 'pending' && item.queue_position ? '排队第 ' + item.queue_position + ' 位' : programStatusLabel(item.status) }}</span
                 >
               </td>
               <td class="history-name">
@@ -180,46 +169,38 @@ onBeforeUnmount(suspendExecutionHistory)
                 </div>
               </td>
               <td class="history-computer"><span class="history-host" :title="computerLabel(item)">{{ computerLabel(item) }}</span></td>
-              <td class="history-user">
-                <span v-if="item.requested_by_name !== '—'" class="history-requester">
-                  <span :title="requesterName(item)">{{ requesterName(item) }}</span>
-                </span>
-                <span v-else>—</span>
+              <td class="history-source" :title="trigger">{{ trigger }}</td>
+              <td class="history-time history-submitted" :title="formatTime(item.created_at)">
+                <span v-if="submitted.date" class="history-date">{{ submitted.date }}</span>{{ submitted.clock }}
               </td>
-              <td class="history-source">{{ sourceLabel(item.trigger_source) }}</td>
-              <td class="history-time history-submitted" :title="formatTime(item.created_at)">{{ compactTime(item.created_at, { showToday: false }) }}</td>
-              <td class="history-time history-ended" :class="{ unfinished: !completedAt(item) }" :title="formatTime(completedAt(item))">{{ compactTime(completedAt(item), { showToday: false }) }}</td>
+              <td class="history-time history-ended" :class="{ unfinished: !completedAt(item) }" :title="formatTime(completedAt(item))">
+                <span v-if="ended.date" class="history-date">{{ ended.date }}</span>{{ ended.clock }}
+              </td>
               <td class="history-duration">{{ formatDuration(item.duration_ms, 's') }}</td>
               <td class="history-operation">
-                <button v-if="canOpen(item)" class="row-action" type="button" @click.stop="showDetail(item)">查看详情</button>
-                <span v-else class="history-time" title="远程运行日志仅管理员可查看">仅摘要</span>
+                <button v-if="canOpen(item)" class="history-open" type="button" aria-label="查看详情"
+                  :title="'查看详情 · ' + item.task_name + ' #' + item.id" @click.stop="showDetail(item)">
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none">
+                    <path d="m7.5 4.5 5.5 5.5-5.5 5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
+                <span v-else class="history-limited" title="远程运行日志仅管理员可查看">仅摘要</span>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div v-else-if="executionHistoryLoading" class="empty-state compact-empty">
-        <strong>正在读取运行记录…</strong>
-      </div>
-      <div v-else-if="executionHistoryError" class="empty-state compact-empty">
-        <strong>暂时无法读取运行记录</strong>
-
-      </div>
-      <div v-else-if="executionFiltersActive" class="empty-state compact-empty">
+      <div v-else-if="executionHistoryLoading && !executionHistoryError" class="empty-state compact-empty" role="status">加载中…</div>
+      <div v-else-if="!executionHistoryError && executionFiltersActive" class="empty-state compact-empty">
         <strong>没有匹配的运行记录</strong>
-
-        <button class="button secondary" type="button" :disabled="offline" @click="clearFilters">重置筛选</button>
       </div>
-      <div v-else class="empty-state">
-        <strong>还没有运行记录</strong>
-
+      <div v-else-if="!executionHistoryError" class="empty-state">
+        <strong>暂无运行记录</strong>
         <button class="button secondary" type="button" @click="navigateTo('tasks')">打开任务中心</button>
       </div>
-      <footer v-if="executionHistoryTotal" class="pagination-bar">
-        <span
-          >第 {{ executionHistoryStart }}–{{ executionHistoryEnd }} 条</span
-        >
-        <div>
+      <footer v-if="executionHistoryTotal" class="history-footer">
+        <span class="history-count" role="status">共 {{ executionHistoryTotal }} 条</span>
+        <div v-if="executionHistoryTotalPages > 1" class="pagination-bar">
           <button
             class="button secondary compact"
             type="button"
@@ -240,10 +221,6 @@ onBeforeUnmount(suspendExecutionHistory)
         </div>
       </footer>
     </div>
-    <div class="history-heading">
-      <p class="history-count" role="status">{{ executionHistoryError ? '记录尚未完整载入' : executionHistoryLoading ? '正在查询记录…' : executionHistoryTotal + ' 条运行记录' }}</p>
-      <slot name="scope-help" />
-    </div>
     <HostsPage v-if="isAdmin && remoteId" :key="remoteId" drawer-only :open-run-id="remoteId" @close="remoteRun = null" />
   </section>
 </template>
@@ -257,105 +234,127 @@ onBeforeUnmount(suspendExecutionHistory)
   grid-template-columns: 116px minmax(116px, 150px) 132px 116px minmax(0, 1fr);
 }
 .history-search { display: flex; gap: 10px; min-width: 0; justify-content: end; }
-.history-search .button { height: 38px; font-weight: 600; }
+.history-search .button { height: 38px; flex: none; }
+.history-search .primary { font-weight: 600; }
 .history-date-range { grid-column: 1/-1; grid-row: 2; display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; }
 .history-date-range label { display: flex; align-items: center; white-space: nowrap; }
 .history-date-range input { min-width: 0; }
-.history-count { margin: 0; color: var(--muted); font-size: 12px; }
-.history-heading { margin-top: 12px; }
+.history-reset { flex: none; min-height: 36px; border: 0; padding: 0 5px; background: none; color: var(--muted); cursor: pointer; font-size: 14px; }
+.history-reset:hover:not(:disabled) { color: var(--brand-strong); }
+.history-reset:disabled { opacity: .55; cursor: default; }
 .execution-history-error { margin: 16px 18px; flex-wrap: wrap; overflow-wrap: anywhere; }
 .execution-history-error > span { min-width: 0; }
-.table-wrap { min-width: 0; width: 100%; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
-.execution-history-table td.history-time { white-space: normal; min-width: 94px; word-break: keep-all; }
-.execution-history-table th, .execution-history-table td { padding-inline: 10px; white-space: nowrap; }
-.execution-history-table th { height: 47px; font-size: 13px; font-weight: 500; background: #f0f4f1; }
-.execution-history-table td { height: 69px; font-size: 14px; }
-.execution-history-table :is(th,td):first-child { padding-left: 22px; }
-.execution-history-table :is(th,td):last-child { padding-right: 22px; }
-.history-operation { width: 1%; text-align: center; }
-.history-operation .row-action { padding-inline: 14px; }
-.history-task { position: relative; min-width: 128px; }
-.history-task strong, .history-host, .history-requester { display: block; overflow: hidden; text-overflow: ellipsis; }
-.history-task strong { color: var(--ink); font-size: 15px; font-weight: 500; max-width: clamp(148px, 17cqw, 240px); }
-.history-host { max-width: 9em; }
-.history-requester { max-width: 6em; }
-.execution-history-table .history-time, .history-duration { font-size: 13px; font-variant-numeric: tabular-nums; }
-.execution-history-table .history-duration { min-width: 76px; white-space: nowrap; }
+.execution-history-table { table-layout: fixed; }
+.execution-history-table :is(th,td) { padding: 0 10px; font-size: 14px; }
+.execution-history-table th { height: 46px; background: #f0f4f1; font-size: 13px; font-weight: 500; }
+.execution-history-table td { height: clamp(38px, calc(10dvh - 26px - var(--range-space, 0px)), 56px); }
+.history-view:has(.history-date-range) { --range-space: 5px; }
+@media (min-height: 821px) {
+  .execution-history-table td { height: clamp(46px, calc(10dvh - 30px - var(--range-space, 0px)), 56px); }
+}
+.execution-history-table :is(th,td):first-child { padding-left: 20px; }
+th:first-child { width: 118px; }
+th:nth-child(3) { width: 13%; }
+th:nth-child(4) { width: 14%; }
+th:nth-child(5) { width: 176px; }
+th:nth-child(6) { width: 128px; }
+th:nth-child(7) { width: 80px; }
+th:last-child { width: 68px; }
+.history-task { min-width: 0; }
+.history-task strong, .history-host { display: block; }
+.history-task strong, .history-host, .history-source { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.history-task strong { color: var(--ink); font-weight: 500; }
+.history-time, .history-duration, .history-footer { font-variant-numeric: tabular-nums; }
+.history-time, .history-duration { white-space: nowrap; }
+.history-date { color: var(--muted); margin-right: 6px; }
+.history-ended .history-date { display: block; }
+.history-time:has(.history-date) { line-height: 18px; }
+.history-operation { text-align: center; }
+.history-open {
+  display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: none;
+  border-radius: 7px; background: transparent; color: var(--faint); cursor: pointer; vertical-align: middle;
+}
+.clickable-row:is(:hover,:focus-within) :is(.history-open, .history-task strong) { color: var(--brand-strong); }
+.history-open:is(:hover,:focus-visible) { background: var(--brand-soft); }
+.history-limited { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .status-badge { color: var(--muted); font-size: 14px; }
 .status-badge.success { color: var(--state-success); }
-.status-badge:is(.running,.preparing,.pending) { color: var(--state-running); }
+.status-badge:is(.running,.preparing) { color: var(--state-running); }
 .status-badge:is(.failed,.timeout) { color: var(--state-failed); }
 .status-badge:is(.stopping,.uncertain) { color: var(--state-warning); }
 .status-badge .status-dot { border: 0; background: currentColor; opacity: .85; animation: none; }
+.history-footer {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 10px 16px 10px 20px;
+  min-height: 46px; border-top: 1px solid var(--border-soft); color: var(--muted); font-size: 13px;
+}
+.history-footer .pagination-bar { margin-left: auto; flex-direction: row; align-items: center; padding: 0; min-height: 0; gap: 10px; border: 0; }
+.pagination-bar strong { font-weight: 500; }
 @container (max-width: 1120px) {
   .execution-history-table :is(th,td) { padding-inline: 7px; font-size: 13px; }
   .execution-history-table :is(th,td):first-child { padding-left: 14px; }
-  .execution-history-table :is(th,td):last-child { padding-right: 14px; }
-  .history-host { max-width: 6em; }
-  .history-task strong { max-width: 150px; font-size: 14px; }
-  .history-requester { max-width: 5em; }
+  th:first-child { width: 104px; }
+  th:nth-child(5) { width: 154px; }
+  th:nth-child(6) { width: 104px; }
+  th:nth-child(7) { width: 70px; }
+  th:last-child { width: 56px; }
+  .history-task strong { font-size: 14px; }
+  .history-footer { padding-inline: 14px; }
 }
-.compact-label { display: none; }
-@container (max-width: 1000px) {
-  .compact-label { display: inline; font-size: 12px; }
-  .wide-label { display: none; }
-  .execution-history-table, .execution-history-table :is(thead,tbody) { display: block; }
-  .execution-history-table tr {
-    display: grid; align-items: center; gap: 2px 12px; padding: 11px 14px;
-    grid-template-columns: 84px minmax(0,1.6fr) minmax(0,1fr) 78px 110px 76px 82px;
-    grid-template-areas: "state name computer source submitted duration operation"
-                         "state name computer user ended duration operation";
-    border-bottom: 1px solid var(--border-soft);
-  }
-  .execution-history-table thead tr {
-    grid-template-areas: "state name computer source submitted duration operation";
-    min-height: 47px; background: #f0f4f1;
-  }
-  .execution-history-table th:nth-child(4), .execution-history-table th:nth-child(7) { display: none; }
-  .execution-history-table tbody tr:last-child { border-bottom: 0; }
-  .execution-history-table tbody tr:hover { background: #fafbf9; }
-  .history-view .execution-history-table tr :is(th,td) {
-    min-width: 0; height: auto; padding: 0; border: 0; width: auto; background: transparent;
-  }
-  .history-state { grid-area: state; }
-  .history-name { grid-area: name; }
-  .history-computer { grid-area: computer; }
-  .history-user { grid-area: user; color: var(--muted); }
-  .history-source { grid-area: source; }
-  .history-submitted { grid-area: submitted; }
-  .history-ended { grid-area: ended; color: var(--muted); }
-  .history-duration { grid-area: duration; }
-  .history-operation { grid-area: operation; }
-  .history-task { min-width: 0; }
-  .history-task strong, .history-host, .history-requester { max-width: 100%; }
-  .execution-history-table .history-ended, .execution-history-table .history-user { font-size: 12px; }
-  .history-ended::before { content: '完成 '; }
-  .history-ended.unfinished { visibility: hidden; }
-  .execution-history-table .history-time { overflow-wrap: anywhere; }
+@container (max-width: 975px) {
+  .history-filter-bar { gap: 8px; grid-template-columns: 102px minmax(100px, 130px) 102px 102px minmax(0, 1fr); }
+  .history-search { gap: 6px; }
+  .history-filter-bar :deep(.ui-select-trigger) { gap: 6px; padding-inline: 9px; }
+  .history-task strong { white-space: normal; overflow-wrap: anywhere; line-height: 18px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .history-date { display: block; margin: 0; font-size: 12px; }
+  th:nth-child(5), th:nth-child(6) { width: 92px; }
+  th:nth-child(7) { width: 64px; }
+  .status-badge { font-size: 13px; }
 }
-@container (max-width: 720px) {
-  .execution-history-table thead { display: none; }
-  .execution-history-table tbody tr {
-    padding-block: 15px; gap: 5px 12px; grid-template-columns: minmax(0,1fr) auto;
-    grid-template-areas: "name state" "computer duration" "source user" "submitted operation" "ended operation";
-  }
-  .history-duration::before { content: '耗时 '; color: var(--muted); }
-  .history-submitted::before { content: '提交 '; color: var(--muted); }
-  .history-state, .history-user, .history-duration { text-align: right; }
-  .history-requester { max-width: 7em; }
-  .history-time { color: var(--muted); }
-  .history-task strong { white-space: normal; overflow-wrap: anywhere; }
-  .history-operation .row-action { width: 100%; }
+@container (min-width: 690px) and (max-width: 749px) {
+  .history-filter-bar { grid-template-columns: 102px 106px 85px 102px minmax(0,1fr); }
+  th:first-child { width: 96px; }
+  th:last-child { width: 52px; }
+  .history-search :deep(.center-query) { padding-inline: 7px; }
 }
-@container (max-width: 850px) {
-  .history-filter-bar { grid-template-columns: repeat(4,minmax(0,1fr)); }
+@container (max-width: 689px) {
+  .history-filter-bar { grid-template-columns: repeat(4, minmax(0,1fr)); }
   .history-search { grid-column: 1/-1; }
   .history-search .center-query { flex: 1; }
+  .execution-history-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .execution-history-table, .execution-history-table tbody { display: block; }
+  .execution-history-table tbody tr {
+    display: grid; gap: 3px 8px; align-items: center; padding: 12px 14px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto 34px;
+    grid-template-areas: "name name state state" "computer source source operation" "submitted ended duration operation";
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .execution-history-table tbody tr:last-child { border: 0; }
+  .execution-history-table tbody tr:hover { background: #fafbf9; }
+  .history-view .execution-history-table tr td { min-width: 0; padding: 0; height: auto; background: transparent; border: 0; }
+  .history-state { grid-area: state; text-align: right; }
+  .history-name { grid-area: name; }
+  .history-task strong { display: block; }
+  .history-computer { grid-area: computer; color: var(--muted); }
+  .history-source { grid-area: source; color: var(--muted); }
+  .history-submitted { grid-area: submitted; align-self: end; }
+  .history-ended { grid-area: ended; align-self: end; }
+  .history-view .execution-history-table tr td.history-ended { position: relative; padding-left: 16px; }
+  .history-ended:not(.unfinished)::before { position: absolute; left: 0; bottom: 0; content: '→'; margin-right: 6px; color: var(--faint); }
+  .history-ended.unfinished { visibility: hidden; }
+  .history-duration { grid-area: duration; align-self: end; }
+  .history-operation { grid-area: operation; }
+  .history-footer .pagination-bar { gap: 6px; }
 }
 @container (max-width: 600px) {
   .history-filter-bar { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .history-date-range { grid-row: auto; }
   .history-date-range label { width: 100%; }
-  .pagination-bar { flex-wrap: wrap; }
+  .history-view :deep(.list-filter-toggle) { padding: 0; margin-bottom: 8px; }
+  .history-view .list-filter-section { margin-bottom: 12px; }
+}
+@container (max-width: 360px) {
+  .history-footer .button.compact { padding-inline: 6px; min-width: 0; }
+  .execution-history-table tbody tr { padding-inline: 10px; gap: 4px; }
+  .history-view .execution-history-table tr td.history-ended { padding-left: 14px; }
 }
 </style>

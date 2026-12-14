@@ -1,24 +1,24 @@
 import { useVisibleTimer } from '../lib/useVisibleTimer.js'
 import { controllerFetch, workspaceUpdated, lastUpdate, offline } from '../lib/connection.js'
 import { computed, reactive, ref, watch } from 'vue'
-import { baseNavItems, adminNavItems, runtimeTabs, managementTabs } from '../lib/constants'
+import { baseNavItems, adminNavItems, managementTabs } from '../lib/constants'
 import { request } from '../lib/api'
+import { shanghaiDateKey } from '../lib/format.js'
+import { emptyHistoryFilters } from '../features/executions/historyFilters.js'
 
 export function createWorkspaceDataState() {
   const view = ref('overview')
-  const runtimeTab = ref('active')
   const managementTab = ref(managementTabs[0].id)
   const createObjectOpen = ref(false)
   const tasksLoaded = ref(false)
   const tasksLoadError = ref('')
   const remoteRunTarget = ref(null)
   const loading = ref(false)
-  const overview = ref({})
   const settings = ref({})
   const saving = ref(false)
   const toast = reactive({ visible: false, type: 'success', title: '', message: '', sticky: false,
     actionLabel: '', action: null, onDismiss: null, remaining: 0 })
-  return { view, runtimeTab, managementTab, remoteRunTarget, loading, overview, settings, saving, toast,
+  return { view, managementTab, remoteRunTarget, loading, settings, saving, toast,
     createObjectOpen, tasksLoaded, tasksLoadError }
 }
 
@@ -28,7 +28,6 @@ export function useWorkspaceData({
   aiSourceThread,
   auditLogs,
   changePasswordOpen,
-  completedExecutions,
   deletingTask,
   deletingUser,
   detail,
@@ -45,8 +44,6 @@ export function useWorkspaceData({
   loading,
   managementTab,
   me,
-  overview,
-  runtimeTab,
   saving,
   settings,
   stoppingExecution,
@@ -93,8 +90,6 @@ export function useWorkspaceData({
   const pageTitle = computed(
     () => navItems.value.find((item) => item.id === view.value)?.label || 'SpiderFly',
   )
-
-  const recentExecutions = computed(() => completedExecutions.value.slice(0, 6))
 
   function displayToast(notice) {
     window.clearTimeout(toastTimer)
@@ -152,17 +147,9 @@ export function useWorkspaceData({
     executionHistory.value = []
     executionHistoryTotal.value = 0
     executionHistoryPage.value = 1
-    Object.assign(executionFilters, {
-      task_name: '',
-      host: 'all',
-      status: 'all',
-      requester: '',
-      date_from: '',
-      date_to: '',
-    })
+    Object.assign(executionFilters, emptyHistoryFilters())
     users.value = []
     auditLogs.value = []
-    overview.value = {}
     settings.value = {}
     detail.value = null
   }
@@ -174,11 +161,7 @@ export function useWorkspaceData({
   }
 
   // The navigation badge is shared. Everything else belongs to the visible page.
-  const scope = computed(() => {
-    if (view.value === 'management') return managementTab.value
-    if (view.value !== 'runtime') return view.value
-    return runtimeTab.value
-  })
+  const scope = computed(() => view.value === 'management' ? managementTab.value : view.value)
   let currentLoad
   let historySnapshot
   const runRevision = ref(null)
@@ -212,16 +195,12 @@ export function useWorkspaceData({
     const current = () => currentRequest(owner, session, generation) && scope.value === page
     const read = path => request(path, { signal: controller.signal })
     try {
-      const trackRuns = page === 'executions' || ['overview','tasks'].includes(page) || tasks.value.length > 0
+      const trackRuns = page === 'runtime' || ['overview','tasks'].includes(page) || tasks.value.length > 0
       const reads = { executions: read(trackRuns
         ? '/executions?limit=100&history_snapshot=true' : '/executions?limit=100') }
-      if (page === 'statistics') reads.overview = read('/overview')
-      if (['overview', 'tasks', 'statistics'].includes(page)) reads.tasks = read('/tasks')
+      if (['overview', 'tasks'].includes(page)) reads.tasks = read('/tasks')
       if (page === 'tasks') reads.worker = readWorker(controller.signal)
-      if (!periodic && includeAdmin && isAdmin.value) {
-        if (page === 'services') reads.users = read('/users')
-        if (page === 'audit') reads.settings = read('/settings')
-      }
+      if (!periodic && includeAdmin && isAdmin.value && page === 'services') reads.users = read('/users')
       const results = await Promise.allSettled(Object.values(reads))
       if (!current()) return
       const failed = results.filter(result => result.status === 'rejected')
@@ -246,21 +225,20 @@ export function useWorkspaceData({
           recent.map(r => [r.id, r.status, r.started_at, r.ended_at])])
       }
       if (data.worker) settings.value.queue_worker = hasExecutions ? data.worker.value : undefined
-      if (data.overview?.value) overview.value = data.overview.value
-      if (data.settings?.value) settings.value = data.settings.value
       if (Array.isArray(data.users?.value)) users.value = data.users.value
       const updated = !failed.length && hasExecutions && (!data.tasks || tasksLoaded.value)
       if (updated) workspaceUpdated()
       if (failed.length && !quiet) showToast('error', '部分数据暂时没有载入', failed.map(result => result.reason?.message || '连接失败').join('；'))
 
-      if (page === 'executions') {
+      if (page === 'runtime') {
         // The opt-in snapshot also changes when only an Agent reports progress.
-        const snapshot = hasExecutions ? JSON.stringify(payload) : undefined
+        // A new Beijing day changes relative dates even if no run changed overnight.
+        const snapshot = hasExecutions ? JSON.stringify([shanghaiDateKey(Date.now()), payload]) : undefined
         const outsideWindow = hasExecutions && executionHistory.value.some(row =>
           ['pending', 'running', 'preparing', 'stopping', 'uncertain'].includes(row.status) &&
           (row.kind === 'remote' || !recent.some(item => item.id === row.id)))
         if (!periodic || !hasExecutions || snapshot !== historySnapshot || outsideWindow || executionHistoryError.value) {
-          await loadExecutionHistory({ quiet: periodic || historySnapshot !== undefined || executionHistory.value.length > 0 })
+          await loadExecutionHistory({ reuseFilters: true, quiet: periodic || historySnapshot !== undefined || executionHistory.value.length > 0 })
           if (current() && !executionHistoryLoading.value && !executionHistoryError.value) historySnapshot = snapshot
         }
       }
@@ -278,8 +256,8 @@ export function useWorkspaceData({
   function schedulePoll() {
     if (!me.value || disposed || offline.value) return
     const page = scope.value
-    if (page === 'active' && activeExecutions.value.length) poll.schedule(1200)
-    else if (['tasks', 'active', 'executions'].includes(page)) poll.schedule(5000)
+    if (page === 'runtime' && activeExecutions.value.length) poll.schedule(1200)
+    else if (['tasks', 'runtime'].includes(page)) poll.schedule(5000)
     else poll.schedule(15000)
   }
 
@@ -299,7 +277,6 @@ export function useWorkspaceData({
       showToast('error', '此区域仅管理员可用', '普通成员可使用工作台、任务中心和运行中心')
       return
     }
-    if (target === 'runtime') runtimeTab.value = runtimeTabs.some((item) => item.id === tab) ? tab : 'active'
     if (target === 'management' && managementTabs.some((item) => item.id === tab)) managementTab.value = tab
     view.value = target
   }
@@ -339,7 +316,6 @@ export function useWorkspaceData({
     navItems,
     runRevision,
     pageTitle,
-    recentExecutions,
     showToast,
     dismissToast,
     openToastAction,

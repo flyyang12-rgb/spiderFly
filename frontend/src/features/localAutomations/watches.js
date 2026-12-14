@@ -23,6 +23,26 @@ export function runDay(run) {
   return value && Number.isFinite(Date.parse(value)) ? dates.format(new Date(value)) : ''
 }
 
+function logDay(time, day) {
+  const value = String(time || '').trim()
+  // Cloud timestamps without an offset are Beijing wall times.
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return runDay({ started: value }) || day
+  const us = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/)
+  const iso = value.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/)
+  if (!us && !iso) return day
+  const [year, month, date] = us ? [us[3], us[1], us[2]] : iso.slice(1)
+  return [year, month.padStart(2, '0'), date.padStart(2, '0')].join('-')
+}
+
+// Personal logs arrive oldest first. Each cloud page has the newest line first.
+export function dailyLogPage(result, personal, day) {
+  const lines = result.logs.filter(line => logDay(line.time, day) === day)
+  return {
+    logs: personal ? lines : lines.reverse(),
+    more: result.more && (personal || logDay(result.logs.at(-1)?.time, day) >= day),
+  }
+}
+
 function cloudToday(w, day) {
   if (w.origin === 'personal') return w
   const today = item => runDay(item.latest) === day ? item : { ...item, latest: null, failures: 0 }
@@ -115,7 +135,7 @@ export function watchRow(w, connected) {
 
 export function contextText(w, run, logs) {
   const lines = logs.filter(l => /error|fatal|失败|异常|错误/i.test(l.level + ' ' + l.text))
-  const excerpt = (lines.length ? lines : logs).slice(0, 6).map(l => [l.time, l.level, l.text].filter(Boolean).join(' ')).join('\n')
+  const excerpt = (lines.length ? lines : logs).slice(-6).map(l => [l.time, l.level, l.text].filter(Boolean).join(' ')).join('\n')
   return plainText(['请结合项目 AGENTS.md 和源码，排查这次影刀运行失败的原因。', '应用：' + w.name, '来源：' + triggerLabel(w),
     '开始时间：' + timeText(run.started, true), run.machine && '执行机器：' + run.machine,
     w.tables.length && '关联数据表：' + w.tables.join('、'), run.reason && '异常备注：' + run.reason,

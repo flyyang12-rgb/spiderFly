@@ -339,6 +339,15 @@ def init_db() -> None:
                 FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
             );
 
+            -- Numeric usage and local deduplication keys outlive a purged
+            -- maintenance job only for its rolling 24-hour accounting window.
+            CREATE TABLE IF NOT EXISTS maintenance_usage (
+                task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                fingerprint TEXT, created_at TEXT NOT NULL, charged_at TEXT NOT NULL,
+                elapsed_seconds REAL, reserved_seconds REAL,
+                input_tokens INTEGER, output_tokens INTEGER, reserved_tokens INTEGER
+            );
+
             CREATE TABLE IF NOT EXISTS audit_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER,

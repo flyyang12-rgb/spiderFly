@@ -1,6 +1,7 @@
 <script setup>
+import FieldHelp from '../../components/FieldHelp.vue'
 import UiSelect from '../../components/UiSelect.vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { request } from '../../lib/api'
 import { formatClock, formatTime, shanghaiDateKey, timestampOf, triggerConfig } from '../../lib/format'
 import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
@@ -12,6 +13,12 @@ const props = defineProps({
   disabled: Boolean, remote: Boolean, identity: { type: [String, Number], default: '' },
 })
 const emit = defineEmits(['unauthorized'])
+const intervalId = useId()
+const intervalUnits = [
+  { value: 'seconds', label: '秒' }, { value: 'minutes', label: '分钟' },
+  { value: 'hours', label: '小时' }, { value: 'days', label: '天' },
+]
+const unitLabel = computed(() => intervalUnits.find(unit => unit.value === props.form.interval_unit)?.label)
 const scheduled = computed(() => props.form.trigger_type !== 'manual')
 const lastType = ref(scheduled.value ? props.form.trigger_type : props.form.saved_trigger_type || 'daily')
 const times = ref([]), error = ref(''), loading = ref(false)
@@ -79,24 +86,32 @@ onBeforeUnmount(invalidate)
     <legend>执行方式 <small v-if="scheduled && form.trigger_type !== 'interval'">北京时间</small></legend>
     <div class="plan-mode"><button type="button" :class="{ active: !scheduled }" :aria-pressed="!scheduled" @click="mode(false)">手动</button><button type="button" :class="{ active: scheduled }" :aria-pressed="scheduled" @click="mode(true)">定时</button></div>
     <template v-if="scheduled">
-      <div class="plan-input-grid" :class="{ monthly: form.trigger_type === 'monthly' }">
+      <div class="plan-input-grid" :class="{ stacked: ['monthly', 'interval'].includes(form.trigger_type) }">
       <label class="field plan-type-field"><span>定时方式</span><UiSelect v-model="form.trigger_type" label="定时方式" :options="[{value:'interval',label:'间隔运行'},{value:'daily',label:'每日'},{value:'weekly',label:'每周'},{value:'monthly',label:'每月'},...(form.trigger_type === 'cron' ? [{value:'cron',label:'保留原计划',disabled:true}] : [])]" /></label>
-      <label v-if="form.trigger_type === 'interval'" class="field"><span>间隔时长</span><input v-model.number="form.interval_value" type="number" min="1" max="100000" step="1" required /></label>
-      <label v-if="form.trigger_type === 'interval'" class="field"><span>间隔单位</span><UiSelect v-model="form.interval_unit" label="间隔单位" :options="[{value:'seconds',label:'秒'},{value:'minutes',label:'分钟'},{value:'hours',label:'小时'},{value:'days',label:'天'}]" /></label>
+      <div v-if="form.trigger_type === 'interval'" class="field plan-interval">
+        <FieldHelp label="计时规则">
+          <label :for="intervalId">运行间隔</label>
+          <template #hint>
+            启用后开始计时。每次运行结束后{{ form.interval_value > 0 ? '间隔 ' + form.interval_value + ' ' + unitLabel : '按所设间隔' }}再运行。
+            手动运行也会重置计时，失败或取消后继续。排队和运行时不重复提交。
+          </template>
+        </FieldHelp>
+        <div class="interval-inputs">
+          <input :id="intervalId" v-model.number="form.interval_value" type="number" min="1" max="100000" step="1" required />
+          <UiSelect v-model="form.interval_unit" label="间隔单位" :options="intervalUnits" />
+        </div>
+      </div>
       <label v-if="form.trigger_type === 'monthly'" class="field"><span>执行日期</span><UiSelect v-model="form.monthly_day" label="执行日期" required :options="[{value:1,label:'每月一号'},{value:'last',label:'每月最后一天'},...(form.monthly_day !== 'last' &amp;&amp; Number(form.monthly_day) > 1 ? [{value:form.monthly_day,label:'原计划：每月 ' + form.monthly_day + ' 号',disabled:true}] : [])]" /></label>
       <label v-if="form.trigger_type === 'daily'" class="field"><span>执行时间</span><input v-model="form.daily_time" type="time" required /></label>
       <label v-else-if="form.trigger_type === 'weekly'" class="field"><span>执行时间</span><input v-model="form.weekly_time" type="time" required /></label>
       <label v-else-if="form.trigger_type === 'monthly'" class="field"><span>执行时间</span><input v-model="form.monthly_time" type="time" required /></label>
       <fieldset v-if="form.trigger_type === 'weekly'" class="plan-weekdays"><legend>执行星期</legend><label v-for="day in weekdayOptions" :key="day.value"><input v-model="form.weekly_days" type="checkbox" :value="day.value" />周{{ day.label }}</label></fieldset>
       </div>
-      <p v-if="form.trigger_type === 'interval'" class="plan-help">启用后开始计时，每次运行结束后重新计时。</p>
-      <details v-if="form.trigger_type === 'interval'" class="plan-times"><summary>计时规则</summary><p class="plan-help">手动运行也会重新计时，失败或取消后仍按间隔继续。排队和运行期间不会重复提交。</p></details>
       <p v-if="form.trigger_type === 'monthly' && Number(form.monthly_day) >= 29" class="plan-help">当月没有该日期时跳过。</p>
-      <p v-if="form.trigger_type === 'cron'" class="plan-help">可选择新的定时方式。</p>
       <p v-if="error" class="danger-text plan-help" role="alert">{{ error }}</p>
       <details v-if="form.trigger_type !== 'interval'" class="plan-times">
         <summary>
-          <span v-if="!enabled">已停用，启用后按计划执行</span>
+          <span v-if="!enabled">已停用</span>
           <span v-else-if="loading">正在计算…</span>
           <span v-else-if="firstTime">
             <time :datetime="times[0]" :title="firstTime.label"><span v-if="firstTime.compact" class="short-date">{{ firstTime.compact }}</span><span :class="{ 'long-date': firstTime.compact }">{{ firstTime.label }}</span></time>
@@ -119,7 +134,9 @@ onBeforeUnmount(invalidate)
 .plan-mode button.active { color: var(--brand-strong); background: var(--surface); box-shadow: 0 1px 4px rgba(30,60,38,.1); font-weight: 600; }
 .plan-mode button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .plan-input-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
-.plan-input-grid.monthly .plan-type-field { grid-column: 1 / -1; }
+.plan-input-grid.stacked .plan-type-field, .plan-interval { grid-column: 1 / -1; }
+.interval-inputs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(88px, 36%); gap: 10px; }
+.interval-inputs input { width: 100%; }
 .plan-weekdays { display: flex; grid-column: 1 / -1; flex-wrap: wrap; gap: 8px 12px; border: 0; padding: 0; margin: 0; min-width: 0; }
 .plan-weekdays label { display: flex; gap: 4px; align-items: center; font-size: var(--workspace-body); cursor: pointer; }
 .plan-weekdays input { accent-color: var(--brand); margin: 0; width: 15px; height: 15px; }

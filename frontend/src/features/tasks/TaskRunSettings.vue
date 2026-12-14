@@ -2,6 +2,7 @@
 import { offline, lastUpdate } from '../../lib/connection'
 import { useWorkspaceContext } from '../../workspace/context'
 import { hostStateLabels } from '../hosts/useHosts'
+import FieldHelp from '../../components/FieldHelp.vue'
 import UiSelect from '../../components/UiSelect.vue'
 import { computed } from 'vue'
 import PlanFields from '../schedule/PlanFields.vue'
@@ -26,12 +27,12 @@ const computers = computed(() => {
     const state = approved ? (offline.value ? 'unknown' : host.state) : host.approval_status
     options.push({
       value: String(host.id),
-      label: host.name + (approved || props.creating ? '' : '（不可用）'),
+      label: host.name,
       state: stateLabels[state] ? state : 'unknown',
       disabled: !approved,
     })
   }
-  if (props.creating && props.form.target_host_id && !options.some(item => item.value === props.form.target_host_id)) {
+  if (!props.hostsLoading && props.form.target_host_id && !options.some(item => item.value === props.form.target_host_id)) {
     options.push({ value: props.form.target_host_id, label: '电脑 #' + props.form.target_host_id, state: 'missing', disabled: true })
   }
   return options
@@ -41,50 +42,48 @@ const computerHint = computed(() => {
   const item = computers.value.find(option => option.value === target)
   const host = props.hosts.find(row => String(row.id) === target)
   const zip = props.project && host && !host.supports_project_zip
-  const fallback = target ? '离线或忙碌时排队。' : '部署 SpiderFly 的电脑。'
-  const zipHint = 'ZIP 任务需 Agent 0.5.3 或以上，当前可保存计划。'
-  if (!props.creating) return zip ? zipHint : fallback
-  if (item?.disabled) return '此电脑当前不可用，请重新选择。'
+  if (props.hostsLoading) return ''
+  if (item?.disabled) return '此电脑不可用，请重新选择'
   const hint = {
-    idle: target ? '电脑在线，可以接收任务。' : fallback,
-    running: '执行时若电脑仍忙，任务会排队。',
-    stopping: '正在停止当前任务，空闲后可执行。',
-    offline: '可以保存，电脑恢复上线后才能执行。',
-    non_dispatch: '调度暂不可用，恢复后才能执行。',
-    upgrading: '电脑正在升级，升级完成后可执行。',
-    uncertain: '当前任务状态待确认，确认后再调度。',
-    unknown: '暂时无法获取电脑状态。',
+    running: '电脑忙时，任务会排队',
+    stopping: '当前任务停止后可运行',
+    offline: '可保存，电脑恢复上线后才能执行',
+    non_dispatch: '恢复调度后可运行',
+    upgrading: '升级完成后可运行',
+    uncertain: '请先确认上次运行状态',
   }[item?.state]
-  if (zip) return hint && item.state !== 'idle' ? hint + ' ' + zipHint : zipHint
-  return hint || fallback
+  return [hint, zip && 'ZIP 任务需 Agent 0.5.3 或以上，当前可保存计划'].filter(Boolean).join('。')
 })
 </script>
 
 <template>
   <section class="editor-aside task-run-settings" aria-label="运行设置">
-    <div class="editor-section-heading"><h3>运行设置</h3></div>
-    <label v-if="showTarget" class="field schedule-target-field" :class="{ 'computer-picker': creating }"><span>运行电脑</span>
+    <FieldHelp class="editor-section-heading" label="运行时限" below>
+      <h3>运行设置</h3>
+      <template #hint>单次运行最长 10 分钟，排队不计时。</template>
+    </FieldHelp>
+    <label v-if="showTarget" class="field schedule-target-field computer-picker"><span>运行电脑</span>
       <UiSelect v-model="form.target_host_id" label="运行电脑" :disabled="disabled || hostsLoading" :options="computers">
-        <template v-if="creating" #option="{ option }">
+        <template #option="{ option }">
           <span class="computer-option">
             <span class="computer-name" :title="option.label">{{ option.label }}</span>
             <span class="computer-state" :data-state="option.state">{{ stateLabels[option.state] || '已移除' }}</span>
           </span>
         </template>
       </UiSelect>
-      <small>{{ computerHint }}</small>
+      <small v-if="computerHint">{{ computerHint }}</small>
     </label>
     <PlanFields :form="form" :creating="creating" :enabled="form.enabled" :remote="Boolean(form.target_host_id)" :disabled="disabled" :identity="identity" @unauthorized="emit('unauthorized')" />
     <div class="editor-enable-row">
-      <span>{{ creating ? '创建后启用' : '启用任务' }}</span>
-      <button class="switch-row" type="button" role="switch" :aria-label="creating ? '创建后启用' : '启用任务'" :aria-checked="form.enabled" :disabled="disabled" @click="form.enabled = !form.enabled"><i :class="{ active: form.enabled }"><b></b></i><span>{{ form.enabled ? '已启用' : '已停用' }}</span></button>
+      <span>启用任务</span>
+      <button class="switch-row" type="button" role="switch" aria-label="启用任务" :aria-checked="form.enabled" :disabled="disabled" @click="form.enabled = !form.enabled"><i :class="{ active: form.enabled }"><b></b></i></button>
     </div>
-    <p class="editor-footnote">最长运行 10 分钟，排队不计时。</p>
   </section>
 </template>
 
 <style scoped>
 .task-run-settings { gap: 10px; padding: 16px 18px; }
+.task-run-settings .editor-section-heading { justify-content: flex-start; }
 .editor-enable-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--border); padding-top: 10px; font-size: var(--workspace-body); }
 .editor-enable-row .switch-row { height: 28px; font-size: var(--workspace-body); }
 .computer-picker :deep(.ui-select-option) { position: relative; padding-right: 34px; }

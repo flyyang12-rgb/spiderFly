@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timedelta, timezone
 from .. import ai_agent, maintenance
 from ..database import init_db
 from ..environments import (
@@ -17,6 +18,7 @@ from ..security import ensure_bootstrap_admin
 from ..services.execution_queue import _enqueue_task, _queue_worker_loop
 from ..services.host_dispatch import dispatch_scheduled_task, init_tables as init_host_tables
 from . import local_automation_monitor, watch_sync
+from .history_retention import latest_cleanup_time, prune_history
 
 
 logger = logging.getLogger(__name__)
@@ -31,6 +33,9 @@ _queue_worker_task: asyncio.Task | None = None
 _environment_worker_task: asyncio.Task | None = None
 
 
+_retention_task: asyncio.Task | None = None
+
+
 _instance_lock: InstanceLock | None = None
 
 
@@ -39,7 +44,7 @@ async def _dispatch_scheduled_task(task_id: int, source: str) -> int:
 
 
 async def startup() -> None:
-    global _scheduler_task, _queue_worker_task, _environment_worker_task, _instance_lock
+    global _scheduler_task, _queue_worker_task, _environment_worker_task, _retention_task, _instance_lock
     _instance_lock = acquire_instance_lock()
     try:
         init_db()
@@ -58,6 +63,7 @@ async def startup() -> None:
         _scheduler_task = asyncio.create_task(scheduler_loop(_dispatch_scheduled_task))
         _queue_worker_task = asyncio.create_task(_queue_worker_loop())
         _environment_worker_task = asyncio.create_task(_environment_worker_loop())
+        _retention_task = asyncio.create_task(_history_retention_loop())
         local_automation_monitor.start()
         watch_sync.start()
     except BaseException:
@@ -67,14 +73,32 @@ async def startup() -> None:
         raise
 
 
+async def _history_retention_loop() -> None:
+    last = None
+    while True:
+        now = datetime.now(timezone.utc)
+        slot = latest_cleanup_time(now)
+        if slot != last:
+            try:
+                await asyncio.to_thread(prune_history, now)
+                last = slot
+            except Exception:
+                logger.exception("运行历史清理失败，稍后重试")
+                await asyncio.sleep(60)
+                continue
+        # Recheck the wall clock after sleep/resume, without polling SQLite.
+        remaining = (slot + timedelta(days=1) - datetime.now(timezone.utc)).total_seconds()
+        await asyncio.sleep(min(60, max(0, remaining)))
+
+
 async def _stop_background_tasks() -> None:
-    global _scheduler_task, _queue_worker_task, _environment_worker_task
+    global _scheduler_task, _queue_worker_task, _environment_worker_task, _retention_task
     await asyncio.to_thread(watch_sync.stop)
     await asyncio.to_thread(local_automation_monitor.stop)
     await ai_agent.stop()
     tasks = [
         item
-        for item in (_scheduler_task, _environment_worker_task, _queue_worker_task)
+        for item in (_scheduler_task, _environment_worker_task, _queue_worker_task, _retention_task)
         if item
     ]
     for item in tasks:
@@ -84,6 +108,7 @@ async def _stop_background_tasks() -> None:
     _scheduler_task = None
     _environment_worker_task = None
     _queue_worker_task = None
+    _retention_task = None
 
 
 async def shutdown() -> None:

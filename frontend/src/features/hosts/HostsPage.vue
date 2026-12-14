@@ -8,7 +8,9 @@ import { useWorkspaceContext } from '../../workspace/context'
 import { activeRunStates, hostStateLabels, runStatusLabels, useHosts } from './useHosts'
 import EnvironmentDetails from './EnvironmentDetails.vue'
 import RunLog from './RunLog.vue'
+import { remoteLogBlocks, missingReason } from '../executions/runLog.js'
 import UiDialog from '../../components/UiDialog.vue'
+import AgentFinder from './AgentFinder.vue'
 
 const { handleSessionExpired, isSuperAdmin } = useWorkspaceContext()
 const props = defineProps({ openRunId: { type: Number, default: null }, drawerOnly: Boolean })
@@ -36,18 +38,6 @@ const codeInput = ref(null)
 const runDrawer = ref(null)
 const connectOpen = ref(false)
 const finderOpen = ref(false)
-const installerName = '安装并接入Agent.bat'
-const installerSearch = 'search-ms:query=' + encodeURIComponent(`System.FileName:="${installerName}"`) + '&crumb=location:shell%3AMyComputerFolder'
-const folderPicker = ref(null)
-const foundPaths = ref(null)
-function findInstallerFiles(event) {
-  const input = event.target
-  foundPaths.value = Array.from(input.files)
-    .filter(file => file.name.toLowerCase() === installerName.toLowerCase() || /^SpiderFlyAgent(?:[- .(（].*)?\.zip$/i.test(file.name))
-    .map(file => file.webkitRelativePath)
-    .sort()
-  input.value = ''
-}
 const expandedHosts = ref(new Set())
 const hostFilter = ref('current')
 const statusFilter = ref('all')
@@ -92,7 +82,7 @@ function egoState(host) {
 }
 
 function hostHint(host) {
-  if (host.state === 'stopping') return '正在停止'
+  if (host.state !== 'offline' && host.online === false) return '离线'
   if (host.state !== 'non_dispatch') return ''
   if (!host.dispatch_enabled) return '主控调度已关闭'
   if (!host.agent_dispatch_enabled) return '本机调度已关闭'
@@ -129,13 +119,15 @@ function artifactUrl(value) {
 const runLogs = computed(() => {
   const events = runDetail.value?.events || []
   const start = events.findIndex(event => event.kind === 'started')
-  return start < 0 ? { preparation: [], execution: events }
-    : { preparation: events.slice(0, start), execution: events.slice(start) }
+  return {
+    preparation: start > 0 ? remoteLogBlocks(events.slice(0, start)) : [],
+    execution: remoteLogBlocks(start < 0 ? events : events.slice(start)),
+  }
 })
 const runMessage = computed(() => {
   const detail = runDetail.value
   if (detail?.status === 'succeeded' && detail.error?.trim() === '执行成功') return ''
-  return detail?.error || ''
+  return missingReason(detail?.error, runLogs.value.execution)
 })
 
 function showRun(id) {
@@ -235,7 +227,7 @@ async function copyCode() {
         <Teleport to="#center-tools">
           <div class="center-actions host-toolbar">
             <button class="center-icon" type="button" aria-label="刷新" title="刷新宿主机" :disabled="offline || refreshing" @click="refresh()"><WorkspaceIcon name="refresh" /></button>
-            <button class="button secondary compact" type="button" :aria-expanded="finderOpen" aria-controls="agent-finder" @click="finderOpen = !finderOpen">查找接入程序</button>
+            <button class="button secondary compact" type="button" aria-haspopup="dialog" @click="finderOpen = true">查找接入程序</button>
             <button class="button compact" :class="connectOpen ? 'secondary' : 'primary'" type="button" :aria-expanded="connectOpen" aria-controls="host-enrollment-panel" @click="connectOpen = !connectOpen">
               <WorkspaceIcon v-if="!connectOpen" name="add" />{{ connectOpen ? '收起接入' : '接入新电脑' }}
             </button>
@@ -260,17 +252,6 @@ async function copyCode() {
           <span v-else-if="viewer?.kind === 'shared'">多台电脑共用连接地址，无法识别当前电脑</span>
           <span v-else-if="viewer?.kind === 'unknown'" title="请确认这台电脑的 Agent 在线，且浏览器直连同一主控。">未识别到当前电脑</span>
         </div>
-
-        <section v-if="finderOpen" id="agent-finder" class="host-connect" aria-label="查找接入程序">
-          <div class="host-card-actions"><a class="host-button" :href="installerSearch">在 Windows 中查找</a><button type="button" class="host-button" @click="folderPicker.click()">在选定文件夹中查找</button><code>{{ installerName }}</code></div>
-          <input ref="folderPicker" type="file" webkitdirectory multiple hidden @change="findInstallerFiles" />
-          <div v-if="foundPaths" aria-live="polite" class="host-help">
-            <p>{{ foundPaths.length ? '找到以下文件' : '未找到接入程序或安装包' }}</p>
-            <ul v-if="foundPaths.length" class="host-found-paths"><li v-for="path in foundPaths" :key="path"><code>{{ path }}</code></li></ul>
-          </div>
-          <p class="host-help">也可按 Win + E，在“此电脑”中搜索文件名。</p>
-          <p class="host-help">按 Ctrl + J 可查找已下载的安装包。<a href="/api/hosts/agent-download" download>重新下载安装包</a></p>
-        </section>
 
         <section v-show="connectOpen" id="host-enrollment-panel" class="host-connect" aria-label="接入新电脑">
           <div class="host-card-actions">
@@ -301,7 +282,7 @@ async function copyCode() {
           <article v-for="host in visibleHosts" :key="host.id" class="host-card" :class="{ expanded: expandedHosts.has(host.id) }">
             <div class="machine-heading">
               <div class="host-name-line"><WorkspaceIcon name="desktop" /><h3>{{ host.name }}</h3><span v-if="host.id === currentHost?.id" class="host-viewer">当前电脑</span></div>
-              <span class="host-badge" :class="tone(host.state)"><i aria-hidden="true"></i>{{ host.state === 'idle' ? '空闲' : host.state === 'stopping' ? '运行中' : hostStateLabels[host.state] || host.state }}</span>
+              <span class="host-badge" :class="tone(host.state)"><i aria-hidden="true"></i>{{ host.state === 'idle' ? '空闲' : hostStateLabels[host.state] || host.state }}</span>
             </div>
             <dl class="machine-stats">
               <div><dt>当前任务</dt><dd><button v-if="host.active_run_id" class="host-task-link" type="button" @click="showRun(host.active_run_id)">{{ host.active_task_name || '运行 #' + host.active_run_id }}</button><template v-else>—</template></dd></div>
@@ -309,7 +290,7 @@ async function copyCode() {
               <div><dt>最近心跳</dt><dd :title="formatTime(host.last_seen_at)">{{ compactTime(host.last_seen_at) }}</dd></div>
             </dl>
             <div class="machine-footer">
-              <span class="host-card-hint">{{ hostHint(host) || (host.online && host.state !== 'offline' ? '在线' : '离线') }}</span>
+              <span class="host-card-hint">{{ hostHint(host) }}</span>
               <button class="host-button quiet host-details-toggle" type="button" :aria-expanded="expandedHosts.has(host.id)" :aria-controls="`host-machine-${host.id}`" :aria-label="`${host.name}：${expandedHosts.has(host.id) ? '收起' : '查看'}详情`" @click="toggleHostDetails(host.id)">{{ expandedHosts.has(host.id) ? '收起' : '详情' }}</button>
             </div>
             <div v-show="expandedHosts.has(host.id)" :id="`host-machine-${host.id}`" class="host-machine-info">
@@ -350,6 +331,7 @@ async function copyCode() {
         </div>
       </section>
     </template>
+    <AgentFinder v-if="finderOpen" @close="finderOpen = false" />
     <UiDialog v-if="deletingHost" title="永久删除电脑" :close-disabled="Boolean(busy)" @close="deletingHost = null">
       <p>删除「{{ deletingHost.name }}」的登记和接入凭据。运行中心将不再显示这台电脑和它的记录。再次使用需重新接入。</p>
       <p v-if="actionError" class="danger-text" role="alert">{{ actionError }}</p>
@@ -395,14 +377,13 @@ async function copyCode() {
                 <section class="run-output" aria-label="日志与结果">
                   <h3>运行日志</h3>
                   <p v-if="runDetail.events_truncated" class="host-help">显示最近 500 条，完整日志保存在主控。</p>
-                  <RunLog :events="runLogs.execution" />
+                  <RunLog :blocks="runLogs.execution" />
                   <details v-if="runLogs.preparation.length" class="run-preparation">
                     <summary>环境准备</summary>
-                    <RunLog :events="runLogs.preparation" />
+                    <RunLog :blocks="runLogs.preparation" />
                   </details>
-                  <h4 class="host-subheading">结果文件</h4>
+                  <h4 v-if="runDetail.artifacts?.length" class="host-subheading">结果文件</h4>
                   <ul v-if="runDetail.artifacts?.length" class="host-artifacts"><li v-for="artifact in runDetail.artifacts" :key="artifact.name"><div><strong>{{ artifact.name }}</strong><span>{{ formatFileSize(artifact.size) }}</span></div><a v-if="artifactUrl(artifact.download_url)" class="host-button" :href="artifactUrl(artifact.download_url)" :aria-label="`下载 ${artifact.name}`" download>下载</a><span v-else class="host-help">下载地址不可用</span></li></ul>
-                  <p v-else class="host-help">暂无文件</p>
                 </section>
               </div>
             </div>
@@ -440,7 +421,6 @@ async function copyCode() {
 .host-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; padding-bottom: 16px; color: var(--host-muted); font-size: var(--workspace-caption); }
 .host-connect { display: grid; gap: 12px; margin-bottom: 16px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: white; }
 .host-connect .host-guide { margin-top: 0; }
-.host-found-paths { margin: 4px 0 0; padding-left: 20px; max-height: 160px; overflow: auto; overflow-wrap: anywhere; }
 .host-guide { margin-top: 16px; color: var(--host-muted); font-size: var(--workspace-caption); }
 .host-guide summary { width: fit-content; cursor: pointer; }
 .host-steps { display: grid; gap: 8px; margin: 12px 0 0; padding-left: 20px; }
@@ -582,6 +562,15 @@ async function copyCode() {
 .run-context .host-maintenance-actions { justify-content: flex-start; }
 .run-context .host-maintenance-actions .host-button { white-space: normal; }
 .run-output { min-width: 0; }
+.run-output :deep(.run-log) {
+  --host-border: transparent;
+  --host-soft: var(--log-background);
+  --host-text: var(--log-foreground);
+  --host-log-error: var(--log-error);
+  color-scheme: dark;
+  max-height: none;
+  overflow: visible;
+}
 .run-output > h3 { margin-bottom: 16px; }
 .run-preparation { margin-top: 12px; }
 .run-preparation > summary { width: fit-content; color: var(--host-muted); cursor: pointer; font-size: var(--workspace-caption); }

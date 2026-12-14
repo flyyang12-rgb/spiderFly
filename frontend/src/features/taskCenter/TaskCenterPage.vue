@@ -1,16 +1,18 @@
 <script setup>
-import { lastUpdate, offline } from '../../lib/connection.js'
+import { offline } from '../../lib/connection.js'
 import UiSelect from '../../components/UiSelect.vue'
 import { computed, ref, watch } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import { useToday } from '../../workspace/useToday'
 import { entryTime } from '../../lib/today'
-import { tableLabel, formatClock, formatTime, taskOwnerKey, triggerDetail, triggerLabel } from '../../lib/format'
+import { tableLabel, formatTime, taskOwnerKey, triggerDetail, triggerLabel } from '../../lib/format'
 import PlanEditor from '../schedule/PlanEditor.vue'
 import CreationDialog from './CreationDialog.vue'
 import TaskHostStatus from './TaskHostStatus.vue'
 import TaskDetailDrawer from './TaskDetailDrawer.vue'
+import HostsPage from '../hosts/HostsPage.vue'
+import { taskDetailFields } from './taskDescription'
 
 const { me, isAdmin, tasks, tasksLoaded, tasksLoadError,
   createObjectOpen, filters, ownerOptions, triggerOptions, envStatusLabel, statusLabel,
@@ -22,6 +24,12 @@ const ascending = ref(true)
 const errorsOnly = ref(false)
 const filtersExpanded = ref(false)
 const openRun = ref(null)
+const remoteRunId = ref(null)
+function showActiveRun(row) {
+  if (!row.active_remote_run_id) return viewTaskExecution(row)
+  if (!isAdmin.value) return openDetail(row)
+  remoteRunId.value = row.active_remote_run_id
+}
 const tabs = computed(() => {
   const enabled = tasks.value.filter(t => t.enabled).length
   return [['all','全部',tasks.value.length], ['enabled','已启用',enabled], ['disabled','已停用',tasks.value.length-enabled]]
@@ -41,6 +49,10 @@ const activeFilterCount = computed(() => Number(targetFilter.value !== 'all')
   + Number(Boolean(filters.name.trim())) + Number(filters.trigger_type !== 'all')
   + Number(filters.enabled !== 'all') + Number(filters.owner !== 'all'))
 const expandedRow = ref('')
+const expandedPurpose = computed(() => {
+  const row = tasks.value.find(task => task.id === expandedRow.value)
+  return row ? taskDetailFields(row).purpose : ''
+})
 const detailId = ref(null)
 const detailTask = computed(() => detailId.value === null ? null : tasks.value.find(task => task.id === detailId.value))
 watch(detailTask, task => { if (!task) detailId.value = null })
@@ -82,7 +94,8 @@ watch(() => today.intent, intent => {
   }
   today.intent = null
 }, { immediate:true })
-const countLabel = computed(() => complete.value ? `共 ${rows.value.length} 项` : `已加载 ${rows.value.length} 项`)
+const showMatchCount = computed(() => rows.value.length && (!complete.value || errorsOnly.value ||
+  activeFilterCount.value > Number(filters.enabled !== 'all')))
 function scheduleText(object) {
   if (object.trigger_type === 'manual') return '手动'
   if (object.trigger_type === 'cron') return triggerLabel('cron')
@@ -110,6 +123,7 @@ watch(me, (user, previous) => {
   if (!user || user.id !== previous?.id || user.role !== previous?.role) {
     planTarget.value = null
     detailId.value = null
+    remoteRunId.value = null
   }
 }, { flush: 'sync' })
 </script>
@@ -127,7 +141,6 @@ watch(me, (user, previous) => {
         <button v-for="[id,name,count] in tabs" :key="id" :aria-pressed="filters.enabled===id" :class="{active:filters.enabled===id}"
           @click="filters.enabled=id">{{ name }} <span>{{ count }}</span></button>
       </nav>
-      <span v-if="lastUpdate" class="update-time">今日 {{ formatClock(lastUpdate) }} 更新　·　北京时间</span>
     </div>
     <div class="auto-toolbar">
       <div class="auto-periods" aria-label="执行周期">
@@ -178,7 +191,7 @@ watch(me, (user, previous) => {
                 <td class="program-cell"><span class="plan-program" :title="info(row).tables.join('、')">{{ tableLabel(info(row).tables) || '—' }}</span></td>
                 <td class="host-cell"><TaskHostStatus :task="row" /></td>
                 <td class="actions-cell"><div class="center-object-actions">
-                  <button v-if="taskIsActive(row)" type="button" class="row-action accent" @click="viewTaskExecution(row)">查看运行</button>
+                  <button v-if="taskIsActive(row)" type="button" class="row-action accent" @click="showActiveRun(row)">{{ row.active_remote_run_id && !isAdmin ? '查看详情' : '查看运行' }}</button>
                   <button v-else-if="info(row).issue" class="row-action accent" @click="openDetail(row,true)">{{ info(row).run.kind === 'remote' && !isAdmin ? '查看详情' : '查看日志' }}</button>
                   <button v-else-if="!row.enabled" class="row-action accent" :disabled="offline" @click="toggleTask(row)">启用</button>
                   <button v-else type="button" class="row-action accent" :disabled="offline || (!row.enabled || (row.target_host_id ? !isAdmin : row.environment_status !== 'ready'))" @click="runTask(row)">
@@ -190,14 +203,14 @@ watch(me, (user, previous) => {
               </tr>
               <tr v-if="expandedRow === row.id" class="plan-expanded"><td colspan="6">
                 <div class="plan-details">
-                  <p v-if="row.description" class="center-description">{{ row.description }}</p>
+                  <p v-if="expandedPurpose" class="center-description">{{ expandedPurpose }}</p>
                   <div class="center-object-facts">
                     <button class="plan-state" :class="{ enabled: row.enabled }" type="button" role="switch" :aria-checked="row.enabled" :aria-label="row.name + '启用状态'" @click="toggleTask(row)" :disabled="offline"><i></i>{{ row.enabled ? '已启用' : '已停用' }}</button>
                     <span>执行程序　{{ row.project_entry || row.script_filename || '—' }}</span>
                     <span>下次执行　<span class="next-run">{{ nextRunText(row) }}</span></span>
                     <span>{{ row.target_host_id ? '运行时准备环境' : envStatusLabel(row.environment_status) }}</span>
                     <span>归属人：{{ row.created_by_name || '系统迁移' }}</span>
-                    <span v-if="row.last_status">最近：{{ statusLabel(row.last_status) }}</span>
+                    <span v-if="row.last_status && !info(row).run">最近：{{ statusLabel(row.last_status) }}</span>
                   </div>
                   <p v-if="row.environment_status === 'failed' && row.environment_error" class="center-description danger-text">{{ row.environment_error }}</p>
                   <div v-if="isAdmin" class="center-more-actions">
@@ -212,12 +225,16 @@ watch(me, (user, previous) => {
           </tbody>
         </table>
       </div>
-      <div v-else class="empty-state compact-empty"><strong>{{ !complete ? '暂无匹配结果' : tasks.length ? '没有匹配的记录' : '还没有任务' }}</strong><p>{{ !complete ? '加载未完成，请重试。' : tasks.length ? '请调整筛选条件。' : '点击“新建任务”，上传 Python 脚本或项目 ZIP。' }}</p></div>
+      <div v-else-if="complete" class="empty-state compact-empty">
+        <strong>{{ tasks.length ? '没有匹配的任务' : '还没有任务' }}</strong>
+        <button v-if="activeFilterCount || errorsOnly" type="button" class="text-button" @click="resetCenterFilters">清空筛选</button>
+      </div>
     </section>
-    <div class="table-summary"><span class="center-count" role="status">{{ countLabel }}</span><span>已启用 {{ tabs[1][2] }} 项　·　已停用 {{ tabs[2][2] }} 项</span></div>
+    <span v-if="showMatchCount" class="center-count" role="status">{{ complete ? '匹配' : '已加载' }} {{ rows.length }} 项</span>
     <CreationDialog v-if="createObjectOpen && isAdmin" @created="refreshAll" @view-existing="detailId = $event" />
     <TaskDetailDrawer v-if="detailTask" :key="detailTask.id" :task="detailTask" :initial-run="openRun"
-      :next-run="nextRunText(detailTask)" @close="detailId = null; openRun=null" />
+      :next-run="nextRunText(detailTask)" @view-run="showActiveRun" @close="detailId = null; openRun=null" />
+    <HostsPage v-if="isAdmin && remoteRunId" :key="remoteRunId" drawer-only :open-run-id="remoteRunId" @close="remoteRunId = null" />
     <PlanEditor v-if="planTarget" :task-id="planTarget" @close="planTarget = null" @saved="refreshAll" />
   </section>
 </template>
@@ -226,12 +243,10 @@ watch(me, (user, previous) => {
 .task-center-page { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .task-center-page > .panel { min-width: 0; max-width: 100%; overflow: visible; }
 .task-center-page {gap:0}
-.filter-tools,.table-summary {display:flex;align-items:center;gap:8px}
+.filter-tools {display:flex;align-items:center;gap:8px}
 .filter-tools {min-width:0;flex-wrap:wrap}
 .filter-tools :deep(.ui-select) {width:130px}
 .filter-tools .selected {color:var(--brand);background:var(--brand-soft)}
-.update-time,.table-summary {font-size:13px;color:var(--muted)}
-.table-summary {justify-content:space-between;margin-top:14px}
 .center-filter-bar {display:flex;flex-wrap:wrap;align-items:end;gap:12px;padding:14px;background:white;border-radius:10px;margin-bottom:16px}
 .center-filter-bar .filter-field {min-width:160px}
 .sort,.auto-periods button,.auto-status {padding:0;border:none;background:none;font:inherit;cursor:pointer;color:inherit}
@@ -246,7 +261,7 @@ watch(me, (user, previous) => {
 .plans-table .row-action {border:0;background:none;color:var(--brand-strong);min-width:0}
 .plans-table .row-action[aria-expanded] {color:var(--muted)}
 .plans-table .task-detail-link::after {display:none}
-@media(max-width:780px){.update-time{display:none}.filter-tools .center-query{flex:1 1 100%}.center-header-actions .button{font-size:13px;min-height:34px;padding-inline:9px}}
+@media(max-width:780px){.filter-tools .center-query{flex:1 1 100%}.center-header-actions .button{font-size:13px;min-height:34px;padding-inline:9px}}
 .center-objects > .center-feedback { margin: 12px 18px; }
 .center-filter-bar input, .center-filter-bar select { font-size: var(--workspace-body, 13px); }
 .center-count { color: var(--muted); font-size: var(--workspace-caption, 12px); }

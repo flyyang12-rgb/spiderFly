@@ -114,7 +114,10 @@ def remote_history_revision(*, admin: bool) -> str:
             WHERE ? OR r.started_at IS NOT NULL
             ORDER BY r.id DESC LIMIT 100
         """, (admin,))
-        return hashlib.sha256(repr((hosts, [tuple(row) for row in rows])).encode()).hexdigest()
+        # Purging older pages changes counts even when the most recent 100
+        # runs haven't changed. Include the cleanup revision in the same snapshot.
+        pruned = conn.execute("SELECT MAX(id) FROM audit_logs WHERE action='prune_history_daily'").fetchone()[0]
+        return hashlib.sha256(repr((hosts, [tuple(row) for row in rows], pruned)).encode()).hexdigest()
 
 
 # The same numeric id can exist on both sides. The host belongs to the run,
@@ -152,7 +155,8 @@ HISTORY_STATUS_GROUPS = {
 }
 
 
-def execution_history_page(*, admin, host, task_name, status, requester, start, end, page, page_size):
+def execution_history_page(*, admin, host, task_name, status, requester, start, end, page, page_size,
+                           date_basis="submitted"):
     """Read available computers, count and page from a single database snapshot."""
     filters = []
     args = {"admin": admin, "limit": page_size, "offset": (page - 1) * page_size}
@@ -172,11 +176,14 @@ def execution_history_page(*, admin, host, task_name, status, requester, start, 
         if text:
             filters.append(f"{key} LIKE :{key} ESCAPE '\\'")
             args[key] = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    # Match task_activity for the daily dashboard, before counting and paging.
+    # The history screen still filters by the original submission date.
+    stamp = "COALESCE(started_at, created_at)" if date_basis == "activity" else "created_at"
     if start:
-        filters.append("julianday(created_at)>=julianday(:start)")
+        filters.append(f"julianday({stamp})>=julianday(:start)")
         args["start"] = start
     if end:
-        filters.append("julianday(created_at)<julianday(:end)")
+        filters.append(f"julianday({stamp})<julianday(:end)")
         args["end"] = end
     where = " WHERE " + " AND ".join(filters) if filters else ""
     with connection() as conn:

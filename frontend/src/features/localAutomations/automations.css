@@ -82,10 +82,7 @@
 .auto-status span:first-child:not(.run-badge) {font-size:14px;font-variant-numeric:tabular-nums}
 .auto-operation .row-action {background:transparent;border:0;color:var(--brand-strong)}
 .auto-operation .row-action:hover {background:var(--brand-soft)}
-.my-automations .auto-toolbar .center-actions {padding-bottom:0}
 .auto-toolbar .center-query {max-width:100%}
 
-.my-automations .table-summary,.my-automations .update-time{color:var(--muted);font-size:13px}
-.my-automations .table-summary{display:flex;justify-content:space-between;margin:14px 0;flex-wrap:wrap;gap:5px}
+.my-automations .table-summary{margin:14px 0;color:var(--muted);font-size:13px}
 .my-automations .center-actions{min-width:0}
-@media(max-width:780px){.my-automations .update-time{display:none}}

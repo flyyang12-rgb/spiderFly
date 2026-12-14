@@ -40,7 +40,7 @@ function submit() {
               <label class="upload-file-card required-file script-upload" :class="{ selected: appForm.script }">
                 <input :key="uploadKey" type="file" accept=".py,.zip,text/x-python,application/zip" @change="selectScript" />
                 <span class="upload-file-mark">{{ project ? "ZIP" : "PY" }}</span>
-                <span class="upload-file-copy"><strong>{{ appForm.script?.name || '上传脚本或项目' }}</strong><small>{{ appForm.script ? (project ? 'ZIP 项目包' : 'Python 脚本') : '选择 .py 或 .zip 文件，自动填写任务名称' }}</small></span>
+                <span class="upload-file-copy"><strong>{{ appForm.script?.name || '上传脚本或项目' }}</strong><small v-if="!appForm.script">支持 .py 和 .zip</small></span>
                 <span class="upload-file-action">{{ appForm.script ? '更换文件' : '选择文件' }}</span>
               </label>
               <label v-if="project" class="field">

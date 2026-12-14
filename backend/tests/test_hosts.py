@@ -277,6 +277,8 @@ class HostApiTests(unittest.TestCase):
         with patch.object(host_dispatch, "_expire_leases", side_effect=AssertionError("read only")):
             rows = self.success(self.request("GET", "/api/tasks"))
             self.assertEqual({row["id"] for row in rows}, {self.task_id, another})
+            self.assertEqual({row["id"]: row.get("active_remote_run_id") for row in rows},
+                             {self.task_id: run["id"], another: None})
             for row in rows:
                 self.assertEqual(row["target_host_status"]["state"], "running")
                 self.assertEqual(row["target_host_status"]["task_name"], run["task_name"])
@@ -1264,6 +1266,12 @@ class HostApiTests(unittest.TestCase):
         self.assertEqual(database.fetch_one("SELECT COUNT(*) AS count FROM executions")["count"], 0)
         again = self.success(self.request("POST", url, {"request_id": request_id}))
         self.assertEqual(again["remote_run_id"], first["remote_run_id"])
+        queued = self.success(self.request("GET", "/api/tasks"))
+        self.assertEqual(queued[0]["active_remote_run_id"], first["remote_run_id"])
+        member = self.success(self.request("GET", "/api/tasks", user="member"))
+        self.assertNotIn("active_remote_run_id", member[0])
+        duplicate = self.request("POST", url, {"request_id": "another-" + uuid.uuid4().hex})
+        self.assertEqual(duplicate.status_code, 409)
         self.assertEqual(database.fetch_one("SELECT COUNT(*) AS count FROM remote_runs")["count"], 1)
         database.execute("UPDATE tasks SET target_host_id=NULL WHERE id=?", (self.task_id,))
         retried = self.success(self.request("POST", url, {"request_id": request_id}))

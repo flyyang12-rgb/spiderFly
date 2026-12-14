@@ -48,7 +48,7 @@ export function useRunFeedback({ me, showToast, openExecution, openRemoteRun, na
         if (run.kind === 'remote') {
           openRemoteRun(run.id)
         } else {
-          navigateTo('runtime', 'executions')
+          navigateTo('runtime')
           openExecution({ id: run.id, task_name: run.name })
         }
       },

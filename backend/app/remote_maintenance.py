@@ -110,6 +110,7 @@ def _budget_rows(conn, cutoff: str, job_id: int) -> list[dict]:
     for table, condition in (
         ("maintenance_jobs", "COALESCE(started_at,created_at)>?"),
         ("task_version_updates", "created_at>?"),
+        ("maintenance_usage", "charged_at>?"),
         ("remote_maintenance_jobs", "COALESCE(started_at,created_at)>? AND id!=?"),
     ):
         exists = conn.execute(

@@ -293,6 +293,10 @@ def record_failure(execution_id):
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat(timespec='seconds')
         repeated = conn.execute('SELECT status FROM maintenance_jobs WHERE task_id=? AND (status IN (?,?,?,?) OR (fingerprint=? AND created_at>?))',
             (execution['task_id'], *ACTIVE, fingerprint, cutoff)).fetchone()
+        if not repeated:
+            repeated = conn.execute("""SELECT 'duplicate' AS status FROM maintenance_usage
+                WHERE task_id=? AND fingerprint=? AND created_at>? LIMIT 1""",
+                (execution['task_id'], fingerprint, cutoff)).fetchone()
         if repeated:
             return _failure_decision(conn, execution_id,
                 'maintenance_busy' if repeated['status'] in ACTIVE else 'duplicate_failure',

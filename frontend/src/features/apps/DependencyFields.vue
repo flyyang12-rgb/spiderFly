@@ -49,16 +49,16 @@ onBeforeUnmount(() => { alive = false; sequence++; controller?.abort(); clearTim
 <template>
   <section v-if="script" class="dependency-fields" aria-label="Python 依赖">
     <p v-if="status === 'loading'" class="dependency-status" role="status">正在识别依赖…</p>
-    <p v-else-if="result?.ready && !taskId" class="dependency-status" role="status">运行前自动准备独立环境<span v-if="result.requirements.trim()"> · {{ result.requirements.split('\n').filter(Boolean).length }} 项依赖</span></p>
     <p v-if="error" class="dependency-error" role="alert">{{ error }} <button type="button" class="text-button" :disabled="disabled" @click="invalidate(); analyze()">重试</button></p>
     <details v-if="result?.ready && result.requirements.trim()">
-      <summary>{{ taskId ? result.requirements.split('\n').filter(Boolean).length + ' 项依赖' : '依赖详情' }}</summary>
+      <summary :title="taskId ? undefined : '运行前自动准备独立环境'">{{ result.requirements.split('\n').filter(Boolean).length }} 项依赖</summary>
       <pre>{{ result.requirements }}</pre>
     </details>
   </section>
 </template>
 <style scoped>
 .dependency-fields{display:grid;gap:8px;min-width:0;font-size:13px}
+.dependency-fields:empty{display:none}
 .dependency-status{margin:0;padding:10px 12px;border-radius:8px;background:var(--surface-subtle);color:var(--muted);font-size:13px;line-height:1.6}
 .dependency-fields summary{width:fit-content;color:var(--muted);font-size:13px;cursor:pointer}
 .dependency-fields pre{margin:8px 0 0;padding:12px;border:1px solid var(--border);border-radius:8px;background:#fff;color:var(--text);font-size:13px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}

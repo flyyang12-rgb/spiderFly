@@ -6,8 +6,6 @@ import { useWorkspace } from './workspace/useWorkspace'
 import AiAssistant from './AiAssistant.vue'
 import MaintenanceNotices from './MaintenanceNotices.vue'
 import LoginPage from './features/auth/LoginPage.vue'
-import ActiveQueue from './features/executions/ActiveQueue.vue'
-import OverviewPage from './pages/OverviewPage.vue'
 import TaskCenterPage from './features/taskCenter/TaskCenterPage.vue'
 import RunHistoryPage from './features/executions/RunHistoryPage.vue'
 import ServiceSettingsPage from './features/settings/ServiceSettingsPage.vue'
@@ -35,7 +33,6 @@ const {
   deletingUser,
   detail,
   editingUser,
-  executions,
   handleSessionExpired,
   isAdmin,
   isSuperAdmin,
@@ -49,17 +46,12 @@ const {
   navigateTo,
   openAi,
   openExecution,
-  overview,
   pageTitle,
   prepareAiDraft,
-  queuedExecutions,
   remoteRunTarget,
   roleLabel,
   runningExecution,
   runRevision,
-  runtimeTab,
-  runtimeTabs,
-  settings,
   showToast,
   stoppingExecution,
   taskModalOpen,
@@ -200,15 +192,8 @@ function closeAccountMenu(event) {
         </div>
       </header>
 
-      <div v-if="view === 'runtime' || (view === 'management' && isAdmin)" class="center-header">
-        <nav v-if="view === 'runtime'" class="center-tabs" aria-label="运行中心功能">
-          <button v-for="tab in runtimeTabs" :key="tab.id" type="button"
-            :aria-current="runtimeTab === tab.id ? 'page' : undefined" @click="runtimeTab = tab.id">
-            {{ tab.label }}
-            <span v-if="tab.id === 'active' && activeExecutions.length">{{ activeExecutions.length }}</span>
-          </button>
-        </nav>
-        <nav v-else class="center-tabs management-tabs management-tab-list" aria-label="管理中心功能">
+      <div v-if="view === 'management' && isAdmin" class="center-header">
+        <nav class="center-tabs management-tabs management-tab-list" aria-label="管理中心功能">
           <button v-for="tab in managementTabs" :key="tab.id" type="button"
             :aria-current="managementTab === tab.id ? 'page' : undefined" @click="managementTab = tab.id">
             {{ tab.label }}
@@ -222,13 +207,11 @@ function closeAccountMenu(event) {
       </div>
 
       <div v-else class="workspace-body">
-        <ActiveQueue v-if="view === 'runtime' && runtimeTab === 'active'" />
         <TodayPage v-if="view === 'overview'" :key="me.id" />
-        <OverviewPage v-else-if="view === 'runtime' && runtimeTab === 'statistics'" />
         <TaskCenterPage v-else-if="view === 'tasks'" />
         <LocalAutomationsPage v-else-if="view === 'local-automations'" :key="me.id" />
 
-        <RunHistoryPage v-else-if="view === 'runtime' && runtimeTab === 'executions'" />
+        <RunHistoryPage v-else-if="view === 'runtime'" />
 
         <ServiceSettingsPage v-else-if="view === 'management' && managementTab === 'services' && isAdmin" :key="me.id" @session-expired="handleSessionExpired" />
 

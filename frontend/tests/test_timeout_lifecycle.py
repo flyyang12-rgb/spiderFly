@@ -42,7 +42,7 @@ worker=None
 # Both children inherit stdout; timeouts must close the entire process tree.
 grand="import os,time\nprint('PIDS '+str([os.getpid()]),flush=True)\ntime.sleep(120)\n"
 child="import subprocess,sys,time,os,json\np=subprocess.Popen([sys.executable,'-u','-c',"+repr(grand)+"])\nprint('PIDS '+json.dumps([os.getpid()]),flush=True)\ntime.sleep(120)\n"
-slow="import subprocess,sys,time,os,json\nfrom pathlib import Path\np=subprocess.Popen([sys.executable,'-u','-c',"+repr(child)+"])\nprint('PIDS '+json.dumps([os.getpid()]),flush=True)\nPath(os.environ['SPIDERFLY_WORK_DIR'],'temporary.txt').write_text('synthetic')\ntime.sleep(120)\n"
+slow="import subprocess,sys,time,os,json\nfrom pathlib import Path\nprint('stderr before timeout',file=sys.stderr,flush=True)\np=subprocess.Popen([sys.executable,'-u','-c',"+repr(child)+"])\nprint('PIDS '+json.dumps([os.getpid()]),flush=True)\nPath(os.environ['SPIDERFLY_WORK_DIR'],'temporary.txt').write_text('synthetic')\ntime.sleep(120)\n"
 async def drain():
  # Only the copied runner and copied DB are used, without a second production
  # scheduler or any AI/notification worker.
@@ -134,6 +134,8 @@ try:
    toast.get_by_role('button',name='查看日志',exact=True).click()
    drawer=page.get_by_role('dialog',name='执行日志',exact=True)
    expect(drawer).to_contain_text('超时');expect(drawer).to_contain_text('已终止')
+   expect(drawer.locator('.error-log')).to_contain_text('stderr before timeout')
+   assert drawer.inner_text().count(detail['error_message']) == 1
    if not follow_notified:
     expect(toast.locator('strong')).to_have_text('运行成功')
     expect(toast).to_contain_text('#'+str(follow))

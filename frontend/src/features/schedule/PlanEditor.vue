@@ -90,7 +90,7 @@ onBeforeUnmount(() => { disposed = true; loadSequence++; for (const controller o
   <UiDialog title="设置定时" :close-disabled="busy" @close="emit('close')">
     <form id="unified-plan-form" class="plan-form" @submit.prevent="!offline && save()">
       <p v-if="loading" role="status">正在读取任务…</p>
-      <p class="plan-hint">任务 · {{ selected?.name || '正在加载…' }}</p>
+      <p v-else-if="selected" class="plan-hint">{{ selected.name }}</p>
       <PlanFields :key="selectedId" :form="form" :enabled="selected?.enabled" :remote="Boolean(selected?.target_host_id)" :disabled="busy || loading || !selected" :identity="selectedId" @unauthorized="handleSessionExpired" />
       <div v-if="error" class="plan-error" role="alert">{{ error }}<button v-if="!busy" class="text-button" type="button" @click="refreshOptions" :disabled="offline">刷新选项</button></div>
     </form>

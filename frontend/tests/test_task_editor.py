@@ -73,7 +73,8 @@ class TaskEditorTests(unittest.TestCase):
         self.errors = []
         self.page.on('pageerror', lambda error: self.errors.append(str(error)))
         self.assertTrue(self.page.request.post(self.url + '/api/auth/login', data={'username': 'editor-qa', 'password': self.password}).ok)
-        self.name = '编辑窗口隔离检查-' + secrets.token_hex(4)
+        # The case-sensitive conflict test needs a letter even if the random suffix is all digits.
+        self.name = '编辑窗口隔离检查-qa-' + secrets.token_hex(4)
         response = self.page.request.post(self.url + '/api/apps', multipart={
             'name': self.name, 'description': '原说明', 'enabled': 'false',
             'trigger_type': 'daily', 'trigger_config': '{"time":"09:30"}',
@@ -91,6 +92,60 @@ class TaskEditorTests(unittest.TestCase):
         expect(self.dialog).to_be_visible()
         expect(self.dialog.locator('.program-file code')).to_have_text('probe.py')
         expect(self.dialog.locator('.program-panel .version')).to_have_text('v1')
+
+    def assert_standard_note_field(self, dialog):
+        note = dialog.get_by_role('textbox', name='任务说明')
+        field = dialog.get_by_role('textbox', name='项目目录')
+        for prop in ('font-size','font-family','height','border-radius'):
+            expect(note).to_have_css(prop, field.evaluate('(el, key) => getComputedStyle(el)[key]', prop))
+        expect(note).to_have_css('resize','none')
+
+    def test_compact_edit_and_interval_save(self):
+        page, dialog = self.page, self.dialog
+        def computer(route):
+            route.fulfill(json={'status': 'ok', 'mode': 'shared-central-python', 'queue_worker': 'running'})
+        page.route(self.url + '/health', computer)
+        dialog.get_by_role('button', name='取消', exact=True).click()
+        from app.services import task_descriptions
+        with database.connection() as conn:
+            conn.execute("UPDATE tasks SET description='',name=? WHERE id=?", ('每十分钟_示例文件同步', self.task_id))
+            version = conn.execute('SELECT active_version_id FROM maintenance_policies WHERE task_id=?',
+                                   (self.task_id,)).fetchone()[0]
+            task_descriptions.put(conn, version, {'custom':'', 'notice':'入库目标待核实，仅列已确认的表'})
+        page.get_by_role('button', name='刷新', exact=True).click()
+        page.locator('tr').filter(has_text='每十分钟_示例文件同步').get_by_role('button', name='编辑', exact=True).click()
+        expect(dialog.get_by_role('combobox', name='运行电脑')).to_contain_text('空闲')
+        expect(dialog.locator('.schedule-target-field small')).to_have_count(0)
+        expect(dialog.locator('#editing-tables ~ small')).to_have_text('表名待核实')
+        expect(dialog.locator('#editing-description ~ small')).to_have_count(0)
+        self.assert_standard_note_field(dialog)
+        dialog.get_by_role('combobox', name='定时方式').click()
+        page.get_by_role('option', name='间隔运行', exact=True).click()
+        interval = dialog.get_by_role('spinbutton', name='运行间隔')
+        interval.fill('10')
+        switch = dialog.get_by_role('switch', name='启用任务')
+        switch.click()
+        expect(switch).to_have_attribute('aria-checked','true')
+        expect(switch).to_have_text('')
+        expect(dialog.get_by_role('tooltip')).to_have_count(0)
+        dialog.screenshot(path=STAGE / 'edit-interval.png', animations='disabled')
+        dialog.get_by_role('button', name='运行时限').click()
+        expect(dialog.get_by_role('tooltip')).to_contain_text('排队不计时')
+        page.keyboard.press('Escape')
+        expect(dialog.get_by_role('tooltip')).to_have_count(0)
+        dialog.get_by_role('combobox', name='间隔单位').click()
+        page.get_by_role('option', name='小时', exact=True).click()
+        interval.focus()
+        page.keyboard.press('Shift+Tab')
+        expect(dialog.get_by_role('tooltip')).to_contain_text('间隔 10 小时')
+        page.keyboard.press('Escape')
+        dialog.get_by_role('button', name='保存', exact=True).click()
+        expect(dialog).to_have_count(0)
+        result = next(item for item in page.request.get(self.url+'/api/tasks').json() if item['id'] == self.task_id)
+        self.assertEqual(result['trigger_type'], 'interval')
+        self.assertEqual(result['trigger_config'], {'unit':'hours','value':10})
+        self.assertTrue(result['enabled'])
+        self.assertEqual(self.errors, [])
 
     def test_table_evidence_in_zip_and_safe_reidentification(self):
         from unittest.mock import patch
@@ -113,14 +168,14 @@ class TaskEditorTests(unittest.TestCase):
         expect(form.locator('.scan-note')).to_contain_text('写入 orders')
         expect(form.locator('.scan-note')).to_have_attribute('title', 'public.orders')
         form.get_by_role('textbox', name='项目目录').fill('Project_18_订单汇总')
-        form.get_by_role('switch', name='创建后启用').click()
+        form.get_by_role('switch', name='启用任务').click()
         form.get_by_role('button', name='保存', exact=True).click()
         expect(form).to_have_count(0)
         title = '每日_订单汇总'
         page.locator('tr').filter(has_text=title).get_by_role('button', name='编辑', exact=True).click()
         dialog = self.dialog
         project = dialog.get_by_role('textbox', name='项目目录')
-        tables = dialog.get_by_role('textbox', name='关联数据库')
+        tables = dialog.get_by_role('textbox', name='关联数据表')
         expect(tables).to_have_value('orders')
         expect(tables).to_have_attribute('title', 'demo.public.orders')
         expect(project).to_have_value('Project_18_订单汇总')
@@ -177,15 +232,21 @@ class TaskEditorTests(unittest.TestCase):
         page.get_by_role('button', name='新建任务', exact=True).click()
         form = page.get_by_role('dialog', name='新建任务')
         project = form.get_by_role('textbox', name='项目目录')
-        tables = form.get_by_role('textbox', name='关联数据库')
+        tables = form.get_by_role('textbox', name='关联数据表')
         purpose = form.get_by_role('textbox', name='任务说明')
         save = form.get_by_role('button', name='保存', exact=True)
         expect(project).to_be_visible()
         expect(tables).to_be_visible()
         expect(purpose).to_be_visible()
-        expected_labels = ['关联数据库', '任务说明', '项目目录']
+        self.assert_standard_note_field(form)
+        purpose.fill('生成报表\n汇总订单')
+        expect(purpose).to_have_value('生成报表\n汇总订单')
+        self.assertGreater(purpose.bounding_box()['height'], project.bounding_box()['height'])
+        purpose.fill('')
+        self.assert_standard_note_field(form)
+        expected_labels = ['关联数据表', '任务说明', '项目目录']
         expect(form.locator('.description-heading label')).to_have_text(expected_labels)
-        expect(form.get_by_role('switch', name='创建后启用')).to_be_visible()
+        expect(form.get_by_role('switch', name='启用任务')).to_be_visible()
         form.screenshot(path=STAGE / 'create-blank.png', animations='disabled')
         project.fill('A'*495)
         tables.fill('daily_orders')
@@ -211,7 +272,7 @@ class TaskEditorTests(unittest.TestCase):
             if width == 390:
                 form.screenshot(path=STAGE / 'create-mobile.png', animations='disabled')
         page.set_viewport_size({'width': 1440, 'height': 900})
-        form.get_by_role('switch', name='创建后启用').click()
+        form.get_by_role('switch', name='启用任务').click()
         save.click()
         expect(form).to_have_count(0)
         tasks = page.request.get(self.url + '/api/tasks').json()
@@ -222,7 +283,7 @@ class TaskEditorTests(unittest.TestCase):
         page.locator('tr').filter(has_text=created['name']).get_by_role('button', name='编辑', exact=True).click()
         expect(self.dialog.locator('.description-heading label')).to_have_text(expected_labels)
         expect(self.dialog.get_by_role('textbox', name='项目目录')).to_have_value(folder)
-        expect(self.dialog.get_by_role('textbox', name='关联数据库')).to_have_value('daily_orders、order_items')
+        expect(self.dialog.get_by_role('textbox', name='关联数据表')).to_have_value('daily_orders、order_items')
         expect(self.dialog.get_by_role('textbox', name='任务说明')).to_have_value('汇总昨日订单，更新销售明细')
         self.assertEqual(self.errors, [])
 
@@ -382,7 +443,7 @@ class TaskEditorTests(unittest.TestCase):
             name.fill(title)
             form.get_by_role('button', name='定时', exact=True).click()
             clock.fill('09:30')
-            form.get_by_role('switch', name='创建后启用').click()
+            form.get_by_role('switch', name='启用任务').click()
 
         def tasks():
             return self.page.request.get(self.url + '/api/tasks').json()
@@ -486,7 +547,7 @@ class TaskEditorTests(unittest.TestCase):
         new.click()
         expect(name).to_have_value('')
         expect(form.get_by_role('button', name='手动', exact=True)).to_have_attribute('aria-pressed', 'true')
-        enabled = form.get_by_role('switch', name='创建后启用')
+        enabled = form.get_by_role('switch', name='启用任务')
         enabled.click()
         close.click()
         resume.click()
@@ -521,7 +582,7 @@ class TaskEditorTests(unittest.TestCase):
         for width in (1440, 320):
             page.set_viewport_size({"width": width, "height": 820})
             retry.hover()
-            expect(tip).to_have_text("识别程序用途和入库表，采用后更新任务说明和表名。")
+            expect(tip).to_have_text("识别程序用途和关联数据表，采用后更新任务说明和表名。")
             expect(tip).to_be_in_viewport(ratio=1)
             page.screenshot(path=STAGE/f"recognize-help-{width}.png", animations="disabled")
             page.mouse.move(0, 0)
@@ -777,7 +838,7 @@ class TaskEditorTests(unittest.TestCase):
         expect(busy).to_contain_text('空闲', timeout=8500)
         expect(busy).to_have_attribute('aria-selected', 'true')
         expect(picker).to_contain_text('空闲')
-        expect(hint).to_contain_text('可以接收任务')
+        expect(hint).to_have_count(0)
         rows.extend(dict(id=host_id + n, name='新电脑名称很长的异地数据中心专用机' + str(n),
                          state='idle', approval_status='approved') for n in range(5, 16))
         expect(options).to_have_count(17, timeout=8500)
@@ -857,10 +918,10 @@ class TaskEditorTests(unittest.TestCase):
         expect(points).to_have_count(5)
         expect(points.first).to_contain_text('12/14')
         summary.click()
-        switch = form.get_by_role('switch', name='创建后启用')
+        switch = form.get_by_role('switch', name='启用任务')
         calls = len(previews)
         switch.click()
-        expect(summary).to_contain_text('已停用，启用后按计划执行')
+        expect(summary).to_contain_text('已停用')
         expect(summary.locator('time')).to_have_count(0)
         switch.click()
         expect(summary).to_contain_text('12月14日 周一 09:00 首次执行')
@@ -874,7 +935,26 @@ class TaskEditorTests(unittest.TestCase):
             if width == 320:
                 self.assertIn('2027/01/01 09:00', summary.inner_text())
         select('间隔运行')
-        expect(summary).to_have_text('计时规则')
+        expect(summary).to_have_count(0)
+        interval = form.get_by_role('spinbutton', name='运行间隔')
+        interval.fill('10')
+        unit = form.get_by_role('combobox', name='间隔单位')
+        expect(unit).to_contain_text('分钟')
+        self.assertLess(abs(interval.bounding_box()['y'] - unit.bounding_box()['y']), 3)
+        self.assertTrue(form.locator('.modal-body').evaluate('el => el.scrollWidth <= el.clientWidth + 1'))
+        help_button = form.get_by_role('button', name='计时规则')
+        help_button.hover()
+        tip = form.get_by_role('tooltip')
+        expect(tip).to_contain_text('间隔 10 分钟')
+        expect(tip).to_contain_text('手动运行')
+        expect(tip).to_be_in_viewport()
+        page.keyboard.press('Escape')
+        expect(tip).to_have_count(0)
+        expect(form).to_be_visible()
+        expect(switch).to_have_text('')
+        page.set_viewport_size({'width': 1440, 'height': 960})
+        page.mouse.move(1, 1)
+        form.screenshot(path=STAGE / 'new-interval.png', animations='disabled')
         form.get_by_role('button', name='手动', exact=True).click()
         expect(summary).to_have_count(0)
         self.assertEqual(self.errors, [])
@@ -914,7 +994,7 @@ class TaskEditorTests(unittest.TestCase):
         expect(editor).to_contain_text(self.name)
         expect(editor.get_by_role('combobox', name='选择任务')).to_have_count(0)
         expect(editor.locator('input[type=time]')).to_have_value('09:30')
-        expect(editor.locator('.plan-times summary')).to_contain_text('已停用，启用后按计划执行')
+        expect(editor.locator('.plan-times summary')).to_contain_text('已停用')
         editor.get_by_role('combobox', name='定时方式').click()
         page.get_by_role('option', name='间隔运行', exact=True).click()
         editor.get_by_role('spinbutton').fill('12')
@@ -1055,6 +1135,7 @@ class TaskEditorTests(unittest.TestCase):
         expect(self.dialog.locator('#editing-tables')).to_have_attribute('title', 'public.orders、public.reviews')
         self.dialog.screenshot(path=STAGE / 'edit-order.png', animations='disabled')
         expect(self.dialog.locator('#editing-description')).to_have_value('每日采集评价')
+        self.assert_standard_note_field(self.dialog)
         self.assertEqual(self.errors, [])
 
     def test_activate_then_save_preserves_unsaved_settings(self):

@@ -4,6 +4,7 @@ import { descriptionFields, formatDescription } from '../taskCenter/taskDescript
 import { computed, ref } from 'vue'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection.js'
+import { useVisibleInterval } from '../../lib/useVisibleTimer.js'
 import { useWorkspaceContext } from '../../workspace/context'
 import TaskVersions from '../../TaskVersions.vue'
 import ProgramPanel from './ProgramPanel.vue'
@@ -18,6 +19,7 @@ const {
   isAdmin,
   isSuperAdmin,
   loadAll,
+  loadTargetHosts,
   saveTask,
   saving,
   taskForm,
@@ -41,6 +43,12 @@ const notice = ref(editingTask.value?.description_notice || '')
 const helpPosition = ref(null)
 const preview = ref(null)
 const locked = computed(() => saving.value || publishing.value)
+
+useVisibleInterval(() => {
+  if (isAdmin.value && !offline.value && !locked.value && !preview.value && !reviewing.value) {
+    return loadTargetHosts({ quiet: true })
+  }
+}, 5000)
 
 function showHelp(event) {
   const button = event.currentTarget
@@ -138,7 +146,7 @@ function projectUpdated(result) {
                 @pointerenter="showHelp" @pointerleave="helpPosition = null"
                 @focus="showHelp" @blur="helpPosition = null"
                 @click="recognize">重新识别</button>
-              <span v-show="helpPosition && !preview" id="recognize-help" :class="helpPosition" role="tooltip">识别程序用途和入库表，<span>采用后更新任务说明和表名。</span></span>
+              <span v-show="helpPosition && !preview" id="recognize-help" :class="helpPosition" role="tooltip">识别程序用途和关联数据表，<span>采用后更新任务说明和表名。</span></span>
             </template>
           </TaskDescriptionFields>
           <ProjectVersions v-if="editingTask?.project_entry && isSuperAdmin && !editingTask.target_host_id"

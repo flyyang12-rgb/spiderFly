@@ -2,6 +2,7 @@ import { controllerFetch } from '../../lib/connection.js'
 import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { API, request } from '../../lib/api'
+import { emptyHistoryFilters, historyDates } from './historyFilters.js'
 
 export function createExecutionsState() {
   const EXECUTION_PAGE_SIZE = 10
@@ -15,14 +16,7 @@ export function createExecutionsState() {
   const artifactDownload = reactive({ busy: false, path: '', message: '', error: false })
   const stoppingExecution = ref(null)
   const stoppingBusy = ref(false)
-  const executionFilters = reactive({
-    task_name: '',
-    host: 'all',
-    status: 'all',
-    requester: '',
-    date_from: '',
-    date_to: '',
-  })
+  const executionFilters = reactive(emptyHistoryFilters())
   return {
     EXECUTION_PAGE_SIZE,
     executions,
@@ -71,7 +65,7 @@ export function useExecutions({
   const controllers = new Set()
   const executionHosts = ref([])
   const cancelling = new Set()
-  let appliedFilters = { ...executionFilters }
+  const appliedFilters = reactive({ ...executionFilters })
   const detailTimer = useVisibleTimer(() => refreshExecutionDetail({ quiet: true }))
 
   function sessionToken() { return { generation: sessionGeneration, user: me.value } }
@@ -103,10 +97,6 @@ export function useExecutions({
       .sort((a, b) => (a.queue_position ?? 999999) - (b.queue_position ?? 999999)),
   )
 
-  const completedExecutions = computed(() =>
-    executions.value.filter((item) => !['pending', 'running'].includes(item.status)),
-  )
-
   const orderedActiveExecutions = computed(() => [
     ...(runningExecution.value ? [runningExecution.value] : []),
     ...queuedExecutions.value,
@@ -116,22 +106,14 @@ export function useExecutions({
     Math.max(1, Math.ceil(executionHistoryTotal.value / EXECUTION_PAGE_SIZE)),
   )
 
-  const executionHistoryStart = computed(() =>
-    executionHistoryTotal.value ? (executionHistoryPage.value - 1) * EXECUTION_PAGE_SIZE + 1 : 0,
-  )
-
-  const executionHistoryEnd = computed(() =>
-    Math.min(executionHistoryPage.value * EXECUTION_PAGE_SIZE, executionHistoryTotal.value),
-  )
-
   const executionFiltersActive = computed(() =>
     Boolean(
-      executionFilters.task_name.trim() ||
-      executionFilters.host !== 'all' ||
-      executionFilters.status !== 'all' ||
-      executionFilters.requester.trim() ||
-      executionFilters.date_from ||
-      executionFilters.date_to,
+      appliedFilters.task_name.trim() ||
+      appliedFilters.host !== 'all' ||
+      appliedFilters.status !== 'all' ||
+      appliedFilters.requester.trim() ||
+      appliedFilters.date_from ||
+      appliedFilters.date_to,
     ),
   )
 
@@ -150,8 +132,17 @@ export function useExecutions({
     const generation = ++executionHistoryGeneration
     if (!quiet) {
       executionHistoryLoading.value = true
-      if (!reuseFilters) appliedFilters = { ...executionFilters }
+      if (!reuseFilters) Object.assign(appliedFilters, executionFilters)
     }
+    const dates = historyDates(appliedFilters)
+    if (reuseFilters && dates.date_from !== appliedFilters.date_from) {
+      // A rolling day changed. Never leave yesterday's rows under today's label.
+      page = 1
+      executionHistoryPage.value = 1
+      executionHistory.value = []
+      executionHistoryTotal.value = 0
+    }
+    Object.assign(appliedFilters, dates)
     const params = new URLSearchParams({
       page: String(page),
       page_size: String(EXECUTION_PAGE_SIZE),
@@ -199,6 +190,7 @@ export function useExecutions({
 
   async function applyExecutionFilters() {
     if (
+      executionFilters.dateRange === 'custom' &&
       executionFilters.date_from &&
       executionFilters.date_to &&
       executionFilters.date_from > executionFilters.date_to
@@ -211,14 +203,7 @@ export function useExecutions({
   }
 
   async function resetExecutionFilters() {
-    Object.assign(executionFilters, {
-      task_name: '',
-      host: 'all',
-      status: 'all',
-      requester: '',
-      date_from: '',
-      date_to: '',
-    })
+    Object.assign(executionFilters, emptyHistoryFilters())
     executionHistoryPage.value = 1
     await loadExecutionHistory({ page: 1 })
   }
@@ -226,7 +211,7 @@ export function useExecutions({
   async function goToExecutionPage(page) {
     const target = Math.min(executionHistoryTotalPages.value, Math.max(1, page))
     if (target === executionHistoryPage.value || executionHistoryLoading.value) return
-    await loadExecutionHistory({ page: target })
+    await loadExecutionHistory({ page: target, reuseFilters: true })
   }
 
   async function cancelExecution(item) {
@@ -270,14 +255,14 @@ export function useExecutions({
   }
 
   function taskIsActive(task) {
-    return activeExecutions.value.some((item) => Number(item.task_id) === Number(task.id))
+    return !!task.active_remote_run_id || activeExecutions.value.some((item) => Number(item.task_id) === Number(task.id))
   }
 
   function viewTaskExecution(task) {
     const execution = orderedActiveExecutions.value.find((item) => Number(item.task_id) === Number(task.id))
     if (execution) return openExecution(execution)
     showToast('info', '本次运行已结束', '请到运行记录查看结果')
-    navigateTo('runtime', 'executions')
+    navigateTo('runtime')
   }
 
   async function openExecution(item) {
@@ -383,8 +368,8 @@ export function useExecutions({
     executionHistoryTotal.value = 0; executionHistoryPage.value = 1; executionHistoryError.value = ''
     stoppingExecution.value = null; stoppingBusy.value = false
     executionHosts.value = []
-    Object.assign(executionFilters, { task_name: '', host: 'all', status: 'all', requester: '', date_from: '', date_to: '' })
-    appliedFilters = { ...executionFilters }
+    Object.assign(executionFilters, emptyHistoryFilters())
+    Object.assign(appliedFilters, executionFilters)
   }
 
   watch(me, (user, previous) => { if (user !== previous) resetExecutionSession() }, { flush: 'sync' })
@@ -394,12 +379,7 @@ export function useExecutions({
   return {
     activeExecutions,
     runningExecution,
-    queuedExecutions,
-    completedExecutions,
-    orderedActiveExecutions,
     executionHistoryTotalPages,
-    executionHistoryStart,
-    executionHistoryEnd,
     executionHosts,
     executionFiltersActive,
     detailFinished,

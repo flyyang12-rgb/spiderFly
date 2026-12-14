@@ -46,7 +46,7 @@ export function provideToday({ me, tasks, runRevision, view, handleSessionExpire
     const rows = []
     try {
       for (let page = 1; ; page++) {
-        const result = await request('/executions/history?host=all&date_from=' + date + '&date_to=' + date +
+        const result = await request('/executions/history?host=all&date_basis=activity&date_from=' + date + '&date_to=' + date +
           '&page_size=100&page=' + page, { signal })
         if (signal.aborted || date !== day.value) return
         if (!Array.isArray(result?.items)) throw new Error('运行记录响应不完整')

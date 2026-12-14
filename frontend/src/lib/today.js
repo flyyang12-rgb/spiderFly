@@ -87,6 +87,14 @@ export function entryTime(entry) {
   return entry.time ? formatClock(entry.time) : ''
 }
 
+// 左侧已经显示时间。实际运行时间偏离计划时仍显示原计划。
+export function scheduleCaption(item, time) {
+  const clock = formatClock(time)
+  const schedule = item.schedule || ''
+  const period = clock && schedule.endsWith(' ' + clock) ? schedule.slice(0, -clock.length).trim() : schedule
+  return !period || period === '—' || period === clock ? item.type : item.type + ' · ' + period
+}
+
 // The feed has four rows. Give unused space to the other source.
 export function activityGroups(items, pages, recent) {
   const groups = [

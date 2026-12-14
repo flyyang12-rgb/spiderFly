@@ -278,6 +278,9 @@ def used_budget(conn,cutoff):
     rows=[dict(row) for row in conn.execute('SELECT task_id,elapsed_seconds,reserved_seconds,input_tokens,output_tokens,reserved_tokens FROM task_version_updates WHERE created_at>?',(cutoff,))]
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_maintenance_jobs'").fetchone():
         rows.extend(dict(row) for row in conn.execute('SELECT task_id,elapsed_seconds,reserved_seconds,input_tokens,output_tokens,reserved_tokens FROM remote_maintenance_jobs WHERE COALESCE(started_at,created_at)>?',(cutoff,)))
+    rows.extend(dict(row) for row in conn.execute("""
+        SELECT task_id,elapsed_seconds,reserved_seconds,input_tokens,output_tokens,reserved_tokens
+        FROM maintenance_usage WHERE charged_at>?""", (cutoff,)))
     return rows
 
 
