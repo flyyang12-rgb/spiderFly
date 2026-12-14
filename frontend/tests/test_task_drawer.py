@@ -33,10 +33,12 @@ def prepare(password):
         start = '2026-12-12T09:10:00+08:00'
         run = conn.execute("""INSERT INTO remote_runs(host_id, task_id, task_name, request_id, script, requirements,
             package_hash, timeout_seconds, status, created_at, started_at, finished_at, error, ack_seq)
-            VALUES (?,?,'合成任务','qa','','','qa',60,'failed',?,?,'2026-12-12T09:10:02+08:00','模拟文件读取失败',1)""",
+            VALUES (?,?,'合成任务','qa','','','qa',60,'failed',?,?,'2026-12-12T09:10:02+08:00','模拟文件读取失败',3)""",
             (host, task, start, start)).lastrowid
-        conn.execute("INSERT INTO remote_events VALUES (?,1,?,?)", (run, json.dumps({
-            'kind':'stderr','text':'远程合成输出','seq':1}), start))
+        for seq, (kind, text) in enumerate([('started', '开始执行'), ('stdout', '正在读取文件夹…'),
+                                            ('stderr', '远程合成输出：模拟文件读取失败')], 1):
+            conn.execute("INSERT INTO remote_events VALUES (?,?,?,?)", (run, seq, json.dumps({
+                'kind':kind, 'text':text, 'seq':seq}), start))
         conn.execute("""INSERT INTO tasks(name,description,script_path,enabled,created_at,updated_at)
             VALUES ('空记录测试',?,'empty.py',0,?,?)""", ('仅输出文件。\n入库表\n知识库', now, now))
     return task
@@ -65,14 +67,17 @@ def check(browser, url, password, task, member=False):
     bounds = trigger.bounding_box()
     trigger.click()
     expect(dialog).to_be_visible()
+    dialog.get_by_text('最近记录 〉',exact=True).click()
+    dialog.locator('summary').first.click()
     expect(dialog.locator('.run-row')).to_have_count(10)
     expect(dialog.locator('.stats dd').first).to_have_text('759次')
     expect(dialog.locator('.stats dt')).to_have_text(['调用次数', '关联数据表', '平均耗时'])
     expect(dialog).not_to_contain_text('成功率')
     expect(dialog.locator('.stats dd').nth(1).locator('span')).to_have_text([
-        'example_warehouse.public.product_reviews', 'example_warehouse.public.refund_records'])
+        'product_reviews', 'refund_records'])
+    expect(dialog.locator('.stats dd').nth(1).locator('span').first).to_have_attribute('title', 'example_warehouse.public.product_reviews')
     assert dialog.locator('.description').inner_text().splitlines() == [
-        '按计划处理测试数据。', '入库表　example_warehouse.public.product_reviews', '入库表　example_warehouse.public.refund_records']
+        '按计划处理测试数据。', '入库表　product_reviews', '入库表　refund_records']
     expect(dialog.locator('.description a')).to_have_count(0)
     expect(dialog.locator('.facts')).to_contain_text('结束后间隔 10 分钟')
     expect(dialog.locator('.facts')).to_contain_text('09:20:00')
@@ -91,20 +96,29 @@ def check(browser, url, password, task, member=False):
     page.screenshot(path=case/'task-desktop.png')
     dialog.locator('.run-row').first.click()
     expect(dialog.locator('.task-log')).to_contain_text('远程合成输出')
+    remote_log = dialog.locator('.task-log .run-log')
+    expect(remote_log).to_have_css('background-color', 'rgb(23, 35, 28)')
+    expect(remote_log.locator('pre').nth(1)).to_have_css('color', 'rgb(239, 249, 241)')
+    expect(remote_log.locator('.log-error')).to_have_css('color', 'rgb(255, 181, 156)')
+    remote_log.screenshot(path=case/'agent-log.png', animations='disabled')
     dialog.locator('.run-row').nth(1).get_by_text('查看日志').click()
     expect(dialog.locator('.task-log')).to_contain_text('主控合成输出')
+    expect(dialog.locator('.task-log > pre').first).to_have_css('color', 'rgb(239, 249, 241)')
     page.keyboard.press('Escape')
     expect(dialog).to_have_count(0)
     expect(trigger).to_be_focused()
     assert trigger.bounding_box()==bounds
     expect(query).to_have_value('文件夹')
     trigger.press('Enter')
+    dialog.get_by_text('最近记录 〉',exact=True).click()
+    dialog.locator('summary').first.click()
     expect(dialog.locator('.run-row')).to_have_count(10)
     page.mouse.click(50,400)
     expect(dialog).to_have_count(0)
     query.fill('')
     page.locator('.task-detail-link').filter(has_text='空记录').click()
-    expect(dialog).to_contain_text('暂无运行记录')
+    expect(dialog).to_contain_text('今日暂无运行记录')
+    dialog.locator('summary').first.click()
     expect(dialog.locator('.latest-error')).to_have_count(0)
     expect(dialog.locator('.stats dd')).to_have_text(['0次','-','—'])
     expect(dialog.locator('.related-tables dd span')).to_have_count(0)
@@ -117,6 +131,8 @@ def check(browser, url, password, task, member=False):
     expect(dialog.get_by_role('alert')).to_contain_text('读取出错')
     page.unroute(url+f'/api/tasks/{task}/activity')
     dialog.get_by_text('重试',exact=True).click()
+    dialog.get_by_text('最近记录 〉',exact=True).click()
+    dialog.locator('summary').first.click()
     expect(dialog.locator('.run-row')).to_have_count(10)
     for width in (1101,720,390,320):
         page.set_viewport_size({'width':width,'height':844})
@@ -146,13 +162,14 @@ def check_switch_layout(browser, url, password, task):
     page.goto(url)
     page.get_by_role('button',name='任务中心',exact=True).click()
     row = page.locator(f'[data-object-key="task:{task}"]')
-    switch = row.get_by_role('switch')
-    next_time = row.locator('.plan-time')
+    row.get_by_role('button',name='更多',exact=True).click()
+    switch = page.locator('.plan-expanded').get_by_role('switch')
+    next_time = page.locator('.plan-expanded .next-run')
     expect(switch).to_have_text('已启用')
     page.evaluate('document.fonts.ready')
 
     def bounds():
-        return row.locator('th, td, .plan-state, .plan-state i, .center-object-actions button').evaluate_all(
+        return row.locator('th, td, .center-object-actions button:nth-child(n+2)').evaluate_all(
             'els => els.map(e => { const {x, width, height} = e.getBoundingClientRect(); return [x, width, height] })')
 
     for width in (1704, 1536, 1366, 1280, 1100, 900, 390, 320):
@@ -174,11 +191,11 @@ def check_switch_layout(browser, url, password, task):
         expect(switch).to_have_text('已启用')
         expect(next_time).not_to_have_text('—')
         assert before == after == bounds(), (width, before, after, bounds())
-        row.get_by_role('button', name='更多', exact=True).click()
         expect(page.locator('.plan-expanded')).to_be_visible()
         assert page.locator('.plan-scroll').evaluate('el => el.scrollWidth <= el.clientWidth + 1'), width
         row.get_by_role('button', name='收起', exact=True).click()
         expect(page.locator('.plan-expanded')).to_have_count(0)
+        row.get_by_role('button',name='更多',exact=True).click()
     context.close()
 
 

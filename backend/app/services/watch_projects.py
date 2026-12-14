@@ -35,9 +35,11 @@ def documented(text):
     for raw in text.splitlines():
         line = raw.strip().replace(chr(96), '').replace('*', '').strip('| ').strip()
         line = re.sub(r'^(?:#+|[-+]|[0-9]+[.、])\s*', '', line)
-        match = re.fullmatch(LABEL + r'(?:(?:\s*[:：|]\s*|\s+)(.*))?', line)
+        # Some project notes use a sentence followed by unrelated prose.
+        inline = re.fullmatch(LABEL + r'\s*为\s*([^。]+)(?:。.*)?', line)
+        match = inline or re.fullmatch(LABEL + r'(?:(?:\s*[:：|]\s*|\s+)(.*))?', line)
         if match:
-            section = True
+            section = not inline
             line = (match.group(1) or '').strip().rstrip('。')
         elif raw.strip().startswith('#') or re.match(r'^[^：:|]+[：:]', line):
             section = False
@@ -59,6 +61,34 @@ def documented(text):
             elif token not in results:
                 results.append(token)
     return results, not incomplete and (bool(results) or none)
+
+
+def task_tables(project):
+    """Only a known project may supply database names. Never walk its sources."""
+    try:
+        value = os.path.normcase(project.rstrip('/\\'))
+        if not value or value in ('.', '..'):
+            return []
+        local = [p for p in projects() if not p.startswith(('\\\\', '//'))]
+        if '/' in value or '\\' in value:
+            matches = [p for p in local if os.path.normcase(p) == value]
+        else:
+            matches = [p for p in local if Path(p).name.casefold() == value.casefold()]
+            if not matches and re.match(r'(?i)^project_\d+_', value):
+                matches = [p for p in local if Path(p).name.casefold() == value.casefold() + 'sop']
+        if len(matches) != 1:
+            return []
+        root = Path(matches[0]).resolve()
+        if str(root).startswith('\\\\'):
+            return []
+        doc = root / 'AGENTS.md'
+        if not doc.is_symlink() and doc.is_file() and doc.stat().st_size <= 262144:
+            names, complete = documented(doc.read_text('utf-8-sig', errors='ignore'))
+            if complete and len(names) <= 100:
+                return names
+    except (OSError, ValueError, RuntimeError, sources.SourceError):
+        pass
+    return []
 
 
 def code_tables(content, file):

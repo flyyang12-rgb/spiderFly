@@ -2,29 +2,64 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { request } from '../../lib/api'
 import { lastUpdate, offline } from '../../lib/connection'
-import { formatDuration, formatTime, programStatusLabel, sourceLabel, triggerDetail } from '../../lib/format'
+import { publicTableLabel, tableLabel, formatDuration, formatTime, programStatusLabel, sourceLabel, triggerDetail } from '../../lib/format'
 import { useWorkspaceContext } from '../../workspace/context'
 import TaskHostStatus from './TaskHostStatus.vue'
 import TaskRunLog from './TaskRunLog.vue'
-import { taskDescription } from './taskDescription'
+import { compactTime, shanghaiDateKey, timestampOf } from '../../lib/format'
+import { useToday } from '../../workspace/useToday'
+import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
+import { copyText } from '../localAutomations/watches'
+import { descriptionFields, taskDescription } from './taskDescription'
 
-const props = defineProps({ task: { type: Object, required: true }, nextRun: { type: String, required: true } })
+const props = defineProps({ initialRun:Object, task: { type: Object, required: true }, nextRun: { type: String, required: true } })
 const emit = defineEmits(['close'])
-const { handleSessionExpired, isAdmin } = useWorkspaceContext()
+const { handleSessionExpired, isAdmin, openEdit, taskIsActive, runTask, showToast } = useWorkspaceContext()
 const dialog = ref(null)
 const closing = ref(false)
 const activity = ref(null)
 const loading = ref(false)
 const error = ref('')
+const today = useToday()
+const current = computed(() => today.python.get(props.task.id))
 const expanded = ref('')
+const recent = ref(false)
 const stats = computed(() => activity.value?.stats)
 const failure = computed(() => activity.value?.failure)
 const description = computed(() => taskDescription(props.task.description))
+const displayNote = computed(() => description.value.body.replace(
+  /^([ \t]*(?:入库表|关联数据表?)(?:[^\S\n]*[:：][^\S\n]*|[^\S\n]+))(.+)$/gm,
+  (_, label, names) => label + publicTableLabel(names),
+))
 const schedule = computed(() => props.task.trigger_type === 'cron'
   ? 'Cron · ' + (props.task.trigger_config?.expression || '保留原计划') : triggerDetail(props.task))
 const runKey = run => run.kind + ':' + run.id
 const canView = run => run.kind === 'local' || isAdmin.value
 const status = run => run.status === 'queued' ? '排队中' : programStatusLabel(run.status)
+const project = computed(() => descriptionFields(props.task.description).project)
+const folder = computed(() => project.value.split(/[\\/]+/).filter(Boolean).at(-1) || '—')
+const runs = computed(() => {
+  const latest = activity.value?.items || []
+  if (recent.value) return latest
+  const all = new Map()
+  for (const run of [...latest, ...today.items.filter(r => r.task_id === props.task.id)]) {
+    const time = run.started_at || run.recorded_at || run.created_at
+    if (shanghaiDateKey(time) === today.day) all.set(runKey(run), { ...run, recorded_at:time })
+  }
+  return [...all.values()].sort((a,b) => timestampOf(b.recorded_at) - timestampOf(a.recorded_at) || b.id-a.id)
+})
+const reason = computed(() => current.value?.hint || (failure.value && current.value?.run &&
+  runKey(failure.value) === runKey(current.value.run) && failure.value.reason) || '请查看本次运行日志')
+const blocked = computed(() => offline.value || taskIsActive(props.task))
+function launch(action) {
+  emit('close')
+  action(props.task)
+}
+async function copyFailure() {
+  const copied = await copyText([props.task.name, formatTime(current.value.time), current.value.label, reason.value].join('\n'))
+  showToast(copied ? 'success' : 'error', copied ? '已复制异常信息' : '复制失败，请手动复制')
+}
+watch(() => today.day, () => { expanded.value = ''; recent.value = false; load() })
 let previousFocus
 let previousOverflow
 let controller
@@ -39,8 +74,9 @@ async function load() {
   try {
     const result = await request('/tasks/' + props.task.id + '/activity', { signal })
     if (signal.aborted) return
+    if (!activity.value && props.initialRun && canView(props.initialRun)) expanded.value = runKey(props.initialRun)
     activity.value = result
-    if (!result.items.some(item => runKey(item) === expanded.value)) expanded.value = ''
+    if (!runs.value.some(item => runKey(item) === expanded.value)) expanded.value = ''
     fetchedAt = Date.now()
     error.value = ''
   } catch (failure) {
@@ -108,19 +144,47 @@ onBeforeUnmount(() => {
       </header>
       <div class="modal-body task-detail-body">
         <section class="task-profile" aria-label="基本信息">
-          <div class="task-title">
-            <h3>{{ task.name }}</h3>
-            <span class="task-state" :class="{ enabled: task.enabled }">{{ task.enabled ? '已启用' : '已停用' }}</span>
+          <h3 class="task-title">{{ task.name }}</h3>
+          <div class="result">
+            <span class="run-badge" :class="current.issue ? 'failed' : current.run?.status">{{ today.ready ? current.label : '—' }}</span>
+            <time v-if="current.time">{{ compactTime(current.time) }}</time>
+            <span class="python">Python</span>
           </div>
-          <p v-if="description.body" class="description">{{ description.body }}</p>
-          <dl class="facts">
-            <div><dt>执行程序</dt><dd>{{ task.project_entry || task.script_filename || task.app_name || '—' }}</dd></div>
-            <div><dt>归属人</dt><dd>{{ task.created_by_name || '系统迁移' }}</dd></div>
-            <div><dt>执行电脑</dt><dd><TaskHostStatus :task="task" inline /></dd></div>
-            <div><dt>触发方式</dt><dd>{{ schedule }}</dd></div>
-            <div><dt>上次执行</dt><dd>{{ formatTime(activity?.last_started_at || task.last_run_at) }}</dd></div>
-            <div><dt>下次执行</dt><dd>{{ nextRun }}</dd></div>
+          <div class="latest-error" v-if="current.issue" role="status">{{ reason }}</div>
+          <dl class="metadata">
+            <dt><WorkspaceIcon name="folder"/>项目目录</dt><dd :title="project">{{ folder }}</dd>
+            <dt><WorkspaceIcon name="database"/>关联数据表</dt><dd :title="description.tables.join('、')">{{ tableLabel(description.tables) || '—' }}</dd>
+            <dt><WorkspaceIcon name="clock"/>定时计划</dt><dd>{{ schedule }}</dd>
+            <dt><WorkspaceIcon name="calendar"/>下次运行</dt><dd>{{ nextRun }}</dd>
           </dl>
+          <details>
+            <summary>执行配置 <span>{{ task.target_host_name || (task.target_host_id ? '宿主机' : '主控部署机') }}　·　{{ task.enabled ? '已启用' : '已停用' }}</span></summary>
+            <p v-if="description.body" class="description">{{ displayNote }}</p>
+            <dl class="facts">
+              <div><dt>执行程序</dt><dd>{{ task.project_entry || task.script_filename || task.app_name || '—' }}</dd></div>
+              <div><dt>归属人</dt><dd>{{ task.created_by_name || '系统迁移' }}</dd></div>
+              <div><dt>执行电脑</dt><dd><TaskHostStatus :task="task" inline /></dd></div>
+              <div><dt>触发方式</dt><dd>{{ schedule }}</dd></div>
+              <div><dt>上次执行</dt><dd>{{ formatTime(activity?.last_started_at || task.last_run_at) }}</dd></div>
+              <div><dt>下次执行</dt><dd>{{ nextRun }}</dd></div>
+            </dl>
+            <section v-if="stats" aria-label="近 7 天运行统计">
+              <div class="detail-heading"><h3>运行统计</h3><span>近 7 天 · 北京时间</span></div>
+              <dl class="stats" :class="{ 'with-tables': description.tables.length }">
+                <div><dt>调用次数</dt><dd>{{ stats.calls.toLocaleString() }}<small>次</small></dd></div>
+                <div class="related-tables">
+                  <dt>关联数据表</dt>
+                  <dd v-if="description.tables.length"><span v-for="table in description.tables" :key="table" :title="table">{{ description.tables.length === 1 ? tableLabel(table) : publicTableLabel(table) }}</span></dd>
+                  <dd v-else>-</dd>
+                </div>
+                <div title="仅统计有耗时的已结束运行"><dt>平均耗时</dt><dd>{{ formatDuration(stats.average_ms) }}</dd></div>
+              </dl>
+            </section>
+            <section v-if="failure && !current.issue" class="latest-error" aria-label="最近异常">
+              <div><strong>最近异常 · {{ status(failure) }}</strong><time>{{ formatTime(failure.recorded_at) }}</time></div>
+              <p>{{ failure.reason || (canView(failure) ? '未记录具体原因' : '远程运行详情仅管理员可见') }}</p>
+            </section>
+          </details>
         </section>
 
         <div v-if="offline || error" class="load-error" role="alert">
@@ -129,36 +193,22 @@ onBeforeUnmount(() => {
         </div>
         <p v-else-if="!activity" role="status">正在读取运行记录…</p>
         <template v-if="activity">
-          <section aria-label="近 7 天运行统计">
-            <div class="detail-heading"><h3>运行统计</h3><span>近 7 天 · 北京时间</span></div>
-            <dl class="stats" :class="{ 'with-tables': description.tables.length }">
-              <div><dt>调用次数</dt><dd>{{ stats.calls.toLocaleString() }}<small>次</small></dd></div>
-              <div class="related-tables">
-                <dt>关联数据表</dt>
-                <dd v-if="description.tables.length"><span v-for="table in description.tables" :key="table">{{ table }}</span></dd>
-                <dd v-else>-</dd>
-              </div>
-              <div title="仅统计有耗时的已结束运行"><dt>平均耗时</dt><dd>{{ formatDuration(stats.average_ms) }}</dd></div>
-            </dl>
-          </section>
-          <section v-if="failure" class="latest-error" aria-label="最近异常">
-            <div><strong>最近异常 · {{ status(failure) }}</strong><time>{{ formatTime(failure.recorded_at) }}</time></div>
-            <p>{{ failure.reason || (canView(failure) ? '未记录具体原因' : '远程运行详情仅管理员可见') }}</p>
-          </section>
           <section aria-label="最近运行">
-            <div class="detail-heading"><h3>最近运行</h3><span v-if="activity.items.length">最近 {{ activity.items.length }} 条</span></div>
-            <p v-if="!activity.items.length" class="empty-history">暂无运行记录</p>
+            <div class="detail-heading"><h3>{{ recent ? '最近运行记录' : '今日运行记录' }}</h3>
+              <button class="text-button" @click="recent=!recent; expanded=''">{{ recent ? '返回今日' : '最近记录 〉' }}</button>
+            </div>
+            <p v-if="!runs.length" class="empty-history">{{ recent ? '暂无运行记录' : '今日暂无运行记录' }}</p>
             <div v-else class="history-wrap">
               <table class="task-history" aria-label="任务最近运行">
                 <thead><tr><th>开始时间</th><th>状态</th><th>耗时</th><th>触发方式</th><th>日志</th></tr></thead>
                 <tbody>
-                  <template v-for="run in activity.items" :key="runKey(run)">
+                  <template v-for="run in runs" :key="runKey(run)">
                     <tr class="run-row" :class="{ clickable: canView(run), opened: expanded === runKey(run) }"
                       @click="canView(run) && (expanded = expanded === runKey(run) ? '' : runKey(run))">
-                      <td>{{ run.started_at ? formatTime(run.started_at) : '未开始' }}
+                      <td>{{ run.started_at ? (recent ? formatTime(run.started_at) : compactTime(run.started_at,{showToday:false})) : '未开始' }}
                         <small v-if="!run.started_at">提交于 {{ formatTime(run.recorded_at) }}</small>
                       </td>
-                      <td><span class="run-result"><i class="status-dot" :class="run.status"></i>{{ status(run) }}</span></td>
+                      <td><span class="run-result" :class="run.status"><i class="status-dot" :class="run.status"></i>{{ status(run) }}</span></td>
                       <td>{{ formatDuration(run.duration_ms) }}</td>
                       <td>{{ sourceLabel(run.trigger_source) }}</td>
                       <td>
@@ -178,31 +228,50 @@ onBeforeUnmount(() => {
           </section>
         </template>
       </div>
+      <footer>
+        <button v-if="current.issue" class="text-button copy" @click="copyFailure">复制异常</button>
+        <button class="button secondary" :disabled="blocked" @click="launch(openEdit)">编辑任务</button>
+        <button class="button primary" :disabled="blocked || !task.enabled || (task.target_host_id ? !isAdmin : task.environment_status !== 'ready')"
+          @click="launch(runTask)">{{ current.issue ? '重新运行' : '运行任务' }}</button>
+      </footer>
     </dialog>
   </Teleport>
 </template>
 
 <style scoped>
 .task-drawer {
-  position: fixed; inset: 0 0 0 auto; width: min(960px, 78vw); max-width: 100vw; height: 100dvh; max-height: 100dvh;
-  padding: 0; margin: 0; grid-template-rows: auto minmax(0, 1fr); border: 0; border-left: 1px solid var(--border);
+  position: fixed; inset: 0 0 0 auto; width: min(572px, 100vw); max-width: 100vw; height: 100dvh; max-height: 100dvh;
+  padding: 0; margin: 0; grid-template-rows: auto minmax(0, 1fr) auto; border: 0; border-left: 1px solid var(--border);
   border-radius: 0; box-shadow: -8px 0 32px rgba(17,24,20,.1); animation: task-slide 200ms ease-out;
 }
 .task-drawer:not([open]) { display: none; }
 .task-drawer::backdrop { background: rgba(17,24,20,.42); animation: task-fade 200ms ease-out; }
 .task-drawer.closing { pointer-events: none; animation: task-return 180ms ease-in forwards; }
 .task-drawer.closing::backdrop { animation: task-fade 180ms ease-in reverse forwards; }
-.task-drawer > header { align-items: center; justify-content: flex-start; gap: 12px; min-height: 64px; padding: 16px 24px; }
+.task-drawer > header { align-items: center; justify-content: space-between; flex-direction:row-reverse; gap: 12px; min-height: 64px; padding: 16px 24px; }
 .task-drawer h2 { font-size: 18px; }
 .task-detail-body { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; min-height: 0; align-content: start; padding: 24px; gap: 22px; color: var(--ink); font-size: 14px; font-variant-numeric: tabular-nums; }
 .task-detail-body :is(h3, p, dl, dd) { margin: 0; overflow-wrap: anywhere; }
 .task-detail-body h3 { font-size: 16px; font-weight: 600; }
 .task-profile, .stats, .history-wrap { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .task-title, .detail-heading, .latest-error > div, .load-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.task-title { padding: 12px 16px; background: #f1f9f4; border-bottom: 1px solid var(--border-soft); }
-.task-state { flex: none; font-size: 13px; color: var(--muted); }
-.task-state::before { content: ''; display: inline-block; width: 7px; height: 7px; margin: 0 6px 2px 0; border-radius: 50%; background: currentColor; }
-.task-state.enabled { color: var(--brand-strong); }
+.task-detail-body .task-title {font-size:19px}
+.task-profile,.history-wrap {border:none;border-radius:0}
+.task-profile .result {display:flex;gap:16px;color:var(--muted);align-items:center;margin:9px 0 16px}
+.python {background:#ecf3ee;padding:2px 9px;border-radius:5px;font-size:12px}
+.task-detail-body .metadata {display:grid;grid-template-columns:105px 1fr;gap:14px;margin:22px 0}
+.metadata dt {display:flex;align-items:center;gap:7px}
+.task-detail-body .metadata dt {font-size:14px;margin:0}
+.metadata svg {width:16px;height:16px}
+details {border-block:1px solid var(--border-soft);padding:14px 0}
+summary {cursor:pointer;color:var(--muted);font-size:13px}
+summary span {float:right}
+details section {margin-top:16px}
+.task-drawer footer {display:flex;gap:9px;align-items:center;justify-content:flex-end;border-top:1px solid var(--border);padding:18px 24px;flex-wrap:wrap}
+.copy {margin-right:auto}
+.history-wrap {border-top:1px solid var(--border-soft)}
+.run-row .run-result.failed,.run-row .run-result.timeout {color:var(--state-failed)}
+.run-row .run-result.success {color:var(--state-success)}
 .description { padding: 12px 16px; border-bottom: 1px solid var(--border-soft); color: var(--muted); white-space: pre-wrap; }
 .facts, .stats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
 .facts > div, .stats > div { min-width: 0; padding: 12px 16px; }
@@ -220,12 +289,12 @@ onBeforeUnmount(() => {
 .latest-error time { font-size: 12px; }
 .latest-error p { margin-top: 6px; max-height: 100px; overflow-y: auto; white-space: pre-wrap; }
 .task-history { font-size: 14px; table-layout: fixed; }
-.task-history th { height: 38px; font-weight: 500; }
-.task-history td { padding: 8px 14px; height: 46px; overflow-wrap: anywhere; }
+.task-history thead {display:none}
+.task-history td { padding: 8px 2px; height: 46px; overflow-wrap: anywhere; }
 .task-history th:first-child { width: 29%; }
 .task-history :is(th, td):last-child:not([colspan]) { text-align: right; }
 .run-row.clickable { cursor: pointer; }
-.run-row.opened td { background: var(--brand-soft); }
+.run-row td {background:transparent}
 .run-row small { display: block; color: var(--muted); }
 .run-result { display: inline-flex; align-items: center; gap: 6px; }
 .run-row .text-button { min-height: 30px; padding: 3px 0; border: 0; background: transparent; font-size: 13px; }
@@ -235,7 +304,7 @@ onBeforeUnmount(() => {
 @keyframes task-slide { from { transform: translateX(100%); } to { transform: none; } }
 @keyframes task-return { from { transform: none; } to { transform: translateX(100%); } }
 @keyframes task-fade { from { opacity: 0; } to { opacity: 1; } }
-@media (max-width: 960px) { .task-drawer { width: 100vw; } }
+@media (max-width: 960px) { .task-drawer { width: min(572px,100vw); } }
 @media (max-width: 720px) {
   .task-drawer > header, .task-detail-body { padding: 14px; }
   .task-detail-body { gap: 16px; }
@@ -260,4 +329,7 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .task-drawer, .task-drawer.closing, .task-drawer::backdrop, .task-drawer.closing::backdrop { animation: none; }
 }
+.task-history {width:100%;min-width:0}
+.task-history td {white-space:normal}
+@media(max-width:500px){.task-drawer footer{padding:12px}.task-drawer footer .button{padding-inline:9px}}
 </style>

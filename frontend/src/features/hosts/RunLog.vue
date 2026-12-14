@@ -32,7 +32,7 @@ const blocks = computed(() => {
 <style scoped>
 .run-log { max-height: max(280px, calc(100dvh - 300px)); overflow: auto; padding: 14px 16px; border: 1px solid var(--host-border); border-radius: 8px; background: var(--host-soft); overscroll-behavior: contain; }
 .run-log pre { margin: 0; padding: 0; max-height: none; border: 0; border-radius: 0; background: transparent; color: var(--host-text); font: var(--log-font-size)/var(--log-line-height) Consolas, monospace; white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere; }
-.run-log .log-error { color: #a53721; }
+.run-log .log-error { color: var(--host-log-error, #a53721); }
 .run-log:focus-visible { outline: 2px solid var(--control-focus); outline-offset: 2px; }
 .log-empty { color: var(--host-muted); font-size: var(--workspace-caption); }
 </style>

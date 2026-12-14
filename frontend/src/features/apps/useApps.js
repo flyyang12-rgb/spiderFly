@@ -4,7 +4,7 @@ import { emptyPlan, planBody, validatePlan, creationRequestId } from '../../lib/
 
 function emptyForm() {
   return { name: '', name_from_file: false, description: '', requirements_text: '', requirements_filename: '', script: null, project_entry: '', project_entries: [], project_loading: false,
-    dependency_decisions: [], dependency_status: '',
+    dependency_decisions: [], dependency_status: '', table_scan: undefined,
     enabled: true,
     ...emptyPlan(), target_host_id: '' }
 }
@@ -80,6 +80,7 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, tasks, task
     appForm.project_entries = []
     appForm.project_loading = false
     appForm.dependency_status = ''
+    appForm.table_scan = undefined
     appForm.dependency_decisions = []
     // A manual name can be identical to the previous filename.
     if (file && (appForm.name_from_file || !appForm.name.trim())) {
@@ -178,6 +179,7 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, tasks, task
     if (!pendingUpload) {
     form.append('name', appForm.name.trim())
     form.append('description', appForm.description.trim())
+    if (appForm.table_scan) form.append('fill_description', 'true')
     form.append('requirements_text', appForm.requirements_text.trim())
     form.append('dependency_decisions', JSON.stringify(appForm.dependency_decisions || []))
     const plan = planBody(appForm)

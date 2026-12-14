@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from typing import Annotated
 from .. import project_packages, security
@@ -25,8 +25,16 @@ from ..services import task_descriptions as descriptions
 router = APIRouter()
 
 
+def _local_project(request, user):
+    from .my_automations import can_read_local
+    origin = request.headers.get('origin')
+    return origin == f'{request.url.scheme}://{request.url.netloc}' and can_read_local(request, user)
+
+
 @router.post('/api/tasks/{task_id}/description-preview')
-def preview_saved_description(task_id: int, version: int, user: dict = Depends(admin_user)):
+def preview_saved_description(task_id: int, version: int, request: Request,
+                              project_hint: str = Body('', embed=True, max_length=500),
+                              user: dict = Depends(admin_user)):
     """Manual retry. Load only this task's active managed file. Saving remains an explicit PATCH."""
     from .. import database, environments, maintenance
     try:
@@ -42,11 +50,13 @@ def preview_saved_description(task_id: int, version: int, user: dict = Depends(a
         else:
             content = maintenance.read_source(task).encode('utf-8')
             entry = app['script_filename']
-        data = descriptions.analyze(content, entry, bool(project), task['name'])
+        hint = project_hint if project_hint and _local_project(request, user) else ''
+        data = descriptions.analyze(content, entry, bool(project), task['name'], project_hint=hint)
         current = fetch_all('SELECT version FROM tasks WHERE id=? AND archived=0', (task_id,))
         if not current or current[0]['version'] != version:
             raise HTTPException(409, '版本已变化，请重新打开任务')
-        return dict(description=descriptions.for_task(data, task), notice=data['notice'])
+        return dict(description=descriptions.for_task(data, task), notice=data['notice'],
+                    candidates=data['candidates'])
     except (ValueError, OSError) as exc:
         raise HTTPException(400, '无法读取当前程序，请检查任务版本') from exc
 
@@ -54,6 +64,7 @@ def preview_saved_description(task_id: int, version: int, user: dict = Depends(a
 @router.post('/api/apps/analyze-dependencies')
 async def analyze_dependencies(
     script: UploadFile = File(...), requirements_text: str = Form(default=''),
+    preview_tables: bool = Form(False),
     dependency_decisions: str = Form(default='[]', max_length=60000),
     target_host_id: int | None = Form(default=None), task_id: int | None = Form(default=None),
     user: dict = Depends(admin_user),
@@ -71,8 +82,11 @@ async def analyze_dependencies(
                 target_host_id = task['target_host_id']
             validate_target_host(conn, target_host_id)
         context = await asyncio.to_thread(target_context, target_host_id)
-        return await asyncio.to_thread(analyze, source, filename, requirements_text,
-                                       json.loads(dependency_decisions), context)
+        result = await asyncio.to_thread(analyze, source, filename, requirements_text,
+                                         json.loads(dependency_decisions), context)
+        if preview_tables:
+            result['table_scan'] = await asyncio.to_thread(descriptions.table_preview, source.encode(), filename, False)
+        return result
     except (ValueError, UnicodeError) as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -80,6 +94,7 @@ async def analyze_dependencies(
 @router.post('/api/apps/analyze-project-dependencies')
 async def analyze_project_dependencies(
     project_archive: UploadFile = File(...), project_entry: str = Form(..., max_length=200),
+    preview_tables: bool = Form(False),
     requirements_text: str = Form(default=''), dependency_decisions: str = Form(default='[]', max_length=60000),
     target_host_id: int | None = Form(default=None), user: dict = Depends(admin_user),
 ):
@@ -93,8 +108,11 @@ async def analyze_project_dependencies(
         if len(content) > project_packages.MAX_ARCHIVE_BYTES:
             raise ValueError('项目 ZIP 超过 50 MB')
         context = await asyncio.to_thread(target_context, target_host_id)
-        return await asyncio.to_thread(project_packages.analyze_dependencies, content, project_entry,
-                                       requirements_text, json.loads(dependency_decisions), context)
+        result = await asyncio.to_thread(project_packages.analyze_dependencies, content, project_entry,
+                                         requirements_text, json.loads(dependency_decisions), context)
+        if preview_tables:
+            result['table_scan'] = await asyncio.to_thread(descriptions.table_preview, content, project_entry, True)
+        return result
     except (ValueError, UnicodeError, project_packages.BadZipFile) as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -187,6 +205,7 @@ async def create_app(
     project_entry: Annotated[str, Form(max_length=200)] = "",
     template: UploadFile | None = File(default=None),
     description: Annotated[str, Form()] = "",
+    fill_description: Annotated[bool, Form()] = False,
     trigger_type: Annotated[str, Form()] = "manual",
     trigger_config: Annotated[str, Form()] = "{}",
     target_host_id: Annotated[int | None, Form()] = None,
@@ -246,9 +265,10 @@ async def create_app(
             if matches:
                 return JSONResponse({'duplicate_tasks': matches})
         summary = None
-        if not clean_description:
-            summary = await asyncio.to_thread(descriptions.analyze,
-                project_content if project else content, project["entry"] if project else filename, bool(project), name)
+        if not clean_description or fill_description:
+            summary = await asyncio.to_thread(descriptions.for_creation,
+                project_content if project else content, project["entry"] if project else filename, bool(project),
+                name, clean_description, fill_description and _local_project(request, user))
 
         def created_callback(conn, task_id):
             # Keep idempotency based on the user's original form, not a model response.

@@ -180,6 +180,10 @@ def check_hosts(browser, url, password):
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.on('request', lambda r: calls.append((r.method, urlsplit(r.url).path)))
     page.goto(url)
+    # Opening the landing page reads its date-scoped activity. The hosts
+    # view and its direct deep link must not start a history request.
+    expect(page.locator('.figure strong').first).not_to_have_text('—')
+    calls.clear()
     page.get_by_role('button', name='管理中心', exact=True).click()
     page.get_by_role('button', name='宿主机', exact=True).click()
     host = page.locator('.host-card').filter(has_text='QA-PC')

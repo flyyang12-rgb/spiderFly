@@ -1,7 +1,7 @@
 <script setup>
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { request } from '../../lib/api'
-const props = defineProps({ script: Object, manualInput: { type: Boolean, default: true }, requirements: { type: String, default: '' },
+const props = defineProps({ script: Object, previewTables: Boolean, manualInput: { type: Boolean, default: true }, requirements: { type: String, default: '' },
   projectEntry: { type: String, default: '' }, target: [String, Number], taskId: Number,
   modelValue: { type: Array, default: () => [] }, disabled: Boolean })
 const emit = defineEmits(['update:modelValue', 'update:requirements', 'state', 'unauthorized'])
@@ -19,6 +19,7 @@ async function analyze() {
   const form = new FormData(), project = /\.zip$/i.test(props.script.name)
   form.append(project ? 'project_archive' : 'script', props.script)
   if (project) form.append('project_entry', props.projectEntry)
+  if (props.previewTables) form.append('preview_tables', 'true')
   form.append('requirements_text', props.requirements)
   form.append('dependency_decisions', JSON.stringify(props.modelValue))
   if (props.taskId) form.append('task_id', String(props.taskId))

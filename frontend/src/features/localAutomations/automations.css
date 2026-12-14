@@ -15,7 +15,7 @@
 .setup-panel + .auto-table { margin-top:14px }
 .auto-line {
  display:grid; align-items:center; gap:14px; padding:0 22px;
- grid-template-columns:15% minmax(0,1.47fr) minmax(86px,12%) minmax(96px,12%) minmax(0,1fr) 108px;
+ grid-template-columns:12% minmax(0,1.47fr) minmax(123px,14%) minmax(0,1fr) minmax(86px,11%) 108px;
 }
 .auto-labels { font-size:var(--workspace-caption); min-height:47px; color:var(--muted); background:#f0f4f1 }
 .auto-labels button { text-align:left }
@@ -46,7 +46,7 @@
 .auto-note { font-size:13px; color:var(--muted); margin:0 0 12px; overflow-wrap:anywhere }
 .auto-empty { display:flex; justify-content:center; gap:12px; align-items:center; min-height:170px; font-size:14px; color:var(--muted) }
 @media(max-width:1240px){
- .auto-line { grid-template-columns:114px minmax(0,1.5fr) 90px 88px minmax(0,1fr) 104px; gap:10px; padding:0 14px }
+ .auto-line { grid-template-columns:114px minmax(0,1.5fr) 110px minmax(0,1fr) 86px 104px; gap:10px; padding:0 14px }
  .auto-operation .row-action { padding:0 6px; gap:4px }
  .auto-toolbar .center-query { width:185px }
  .auto-periods button { padding:6px 8px }
@@ -76,3 +76,16 @@
  .auto-status { max-width:105px }
  .auto-empty { min-height:120px }
 }
+
+.auto-row.abnormal {background:#fff9f7}
+.auto-row .auto-tables {font-family:Consolas,monospace; font-size:13px}
+.auto-status span:first-child:not(.run-badge) {font-size:14px;font-variant-numeric:tabular-nums}
+.auto-operation .row-action {background:transparent;border:0;color:var(--brand-strong)}
+.auto-operation .row-action:hover {background:var(--brand-soft)}
+.my-automations .auto-toolbar .center-actions {padding-bottom:0}
+.auto-toolbar .center-query {max-width:100%}
+
+.my-automations .table-summary,.my-automations .update-time{color:var(--muted);font-size:13px}
+.my-automations .table-summary{display:flex;justify-content:space-between;margin:14px 0;flex-wrap:wrap;gap:5px}
+.my-automations .center-actions{min-width:0}
+@media(max-width:780px){.my-automations .update-time{display:none}}

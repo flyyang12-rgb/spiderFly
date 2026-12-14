@@ -1,9 +1,12 @@
 <script setup>
-import { offline } from '../../lib/connection.js'
+import { lastUpdate, offline } from '../../lib/connection.js'
 import UiSelect from '../../components/UiSelect.vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
-import { formatTime, taskOwnerKey, triggerDetail, triggerLabel } from '../../lib/format'
+import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
+import { useToday } from '../../workspace/useToday'
+import { entryTime } from '../../lib/today'
+import { tableLabel, formatClock, formatTime, taskOwnerKey, triggerDetail, triggerLabel } from '../../lib/format'
 import PlanEditor from '../schedule/PlanEditor.vue'
 import CreationDialog from './CreationDialog.vue'
 import TaskHostStatus from './TaskHostStatus.vue'
@@ -14,22 +17,25 @@ const { me, isAdmin, tasks, tasksLoaded, tasksLoadError,
   loadAll, resetFilters, openCreate, openAi, openEdit, taskIsActive, viewTaskExecution, runTask, toggleTask,
   deletingTask, rebuildTaskEnvironment } = useWorkspaceContext()
 const refreshBusy = ref(false)
-const filterIsMobile = ref(false)
+const today = useToday()
+const ascending = ref(true)
+const errorsOnly = ref(false)
 const filtersExpanded = ref(false)
-let filterMedia = null
-function updateFilterViewport(event) { filterIsMobile.value = event.matches }
-onMounted(() => {
-  if (typeof window.matchMedia !== 'function') return
-  filterMedia = window.matchMedia('(max-width: 720px)')
-  updateFilterViewport(filterMedia)
-  if (filterMedia.addEventListener) filterMedia.addEventListener('change', updateFilterViewport)
-  else filterMedia.addListener?.(updateFilterViewport)
+const openRun = ref(null)
+const tabs = computed(() => {
+  const enabled = tasks.value.filter(t => t.enabled).length
+  return [['all','全部',tasks.value.length], ['enabled','已启用',enabled], ['disabled','已停用',tasks.value.length-enabled]]
 })
-onBeforeUnmount(() => {
-  if (filterMedia?.removeEventListener) filterMedia.removeEventListener('change', updateFilterViewport)
-  else filterMedia?.removeListener?.(updateFilterViewport)
-  filterMedia = null
-})
+const periods = [['all','全部周期'], ['daily','每日'], ['weekly','每周'], ['monthly','每月'], ['manual','手动']]
+const info = task => today.python.get(task.id)
+function openDetail(row, log = false) {
+  openRun.value = log ? info(row).run : null
+  detailId.value = row.id
+}
+function setPeriod(value) {
+  errorsOnly.value = false
+  filters.trigger_type = value
+}
 const targetFilter = ref('all')
 const activeFilterCount = computed(() => Number(targetFilter.value !== 'all')
   + Number(Boolean(filters.name.trim())) + Number(filters.trigger_type !== 'all')
@@ -53,20 +59,34 @@ const rows = computed(() => {
   const items = []
   for (const task of tasks.value) {
     if (targetFilter.value !== 'all' && String(task.target_host_id || 'local') !== targetFilter.value) continue
-    if (query && !String(task.name || '').toLowerCase().includes(query)) continue
+    if (query && ![task.name, ...info(task).tables].some(t => t.toLowerCase().includes(query))) continue
+    if (errorsOnly.value && !info(task).issue) continue
     if (filters.trigger_type !== 'all' && task.trigger_type !== filters.trigger_type) continue
     if (filters.enabled !== 'all' && Boolean(task.enabled) !== (filters.enabled === 'enabled')) continue
     if (filters.owner !== 'all' && taskOwnerKey(task) !== filters.owner) continue
     items.push(task)
   }
-  return items.sort((left, right) => nameCollator.compare(String(left.name || ''), String(right.name || ''))
-    || left.id - right.id)
+  return items.sort((a,b) => {
+    const left = a.trigger_config?.time || '', right = b.trigger_config?.time || ''
+    return Number(!!right) - Number(!!left) || (ascending.value ? 1 : -1) * left.localeCompare(right)
+      || nameCollator.compare(a.name, b.name) || a.id - b.id
+  })
 })
+watch(() => today.intent, intent => {
+  if (intent?.target !== 'tasks') return
+  resetCenterFilters()
+  errorsOnly.value = intent.action === 'issues'
+  if (intent.entry) {
+    openRun.value = intent.action === 'log' ? intent.entry.run : null
+    detailId.value = intent.entry.key
+  }
+  today.intent = null
+}, { immediate:true })
 const countLabel = computed(() => complete.value ? `共 ${rows.value.length} 项` : `已加载 ${rows.value.length} 项`)
 function scheduleText(object) {
   if (object.trigger_type === 'manual') return '手动'
   if (object.trigger_type === 'cron') return triggerLabel('cron')
-  return triggerDetail(object)
+  return triggerDetail(object).replace(/^每天/, '每日').replace(/^周/, '每周')
 }
 function nextRunText(object) {
   if (!object.enabled || object.trigger_type === 'manual') return '—'
@@ -77,10 +97,11 @@ function nextRunText(object) {
 async function refreshAll() {
   if (refreshBusy.value) return
   refreshBusy.value = true
-  try { await loadAll({ quiet: true, includeAdmin: false }) }
+  try { await Promise.all([loadAll({ quiet: true, includeAdmin: false }), today.refresh()]) }
   finally { refreshBusy.value = false }
 }
 function resetCenterFilters() {
+  errorsOnly.value = false
   resetFilters()
   targetFilter.value = 'all'
 }
@@ -95,54 +116,71 @@ watch(me, (user, previous) => {
 
 <template>
   <section class="view-stack task-center-page">
-    <section class="panel center-objects">
-      <header class="panel-heading">
-        <div class="center-count" role="status">{{ countLabel }}</div>
-        <div class="center-header-actions"><button v-if="isAdmin" class="button secondary compact" type="button" @click="openAi()" :disabled="offline">AI 创建</button><button v-if="isAdmin" class="button primary compact" type="button" :disabled="offline" @click="openCreate()">新建</button></div>
-      </header>
-      <div class="center-filter-region">
-        <div v-if="filterIsMobile" class="center-mobile-filter-tools">
-          <button class="button secondary compact" type="button" :aria-expanded="filtersExpanded" aria-controls="task-center-filters" @click="filtersExpanded = !filtersExpanded">{{ filtersExpanded ? '收起筛选' : '筛选' }}{{ activeFilterCount ? ' · ' + activeFilterCount : '' }}</button>
-          <button class="button ghost compact" type="button" :disabled="offline || refreshBusy" @click="refreshAll">{{ refreshBusy ? '刷新中…' : '刷新' }}</button>
-        </div>
-        <div id="task-center-filters" class="filter-bar center-filter-bar" :hidden="filterIsMobile && !filtersExpanded">
-          <label class="filter-field"><span>任务名称</span><input v-model="filters.name" type="search" placeholder="搜索任务名称" /></label>
-          <label class="filter-field"><span>触发方式</span><UiSelect v-model="filters.trigger_type" label="触发方式" :options="[{value:'all',label:'全部'}, ...triggerOptions]" /></label>
-          <label class="filter-field"><span>启用状态</span><UiSelect v-model="filters.enabled" label="启用状态" :options="[{value:'all',label:'全部状态'},{value:'enabled',label:'已启用'},{value:'disabled',label:'已停用'}]" /></label>
-          <label class="filter-field"><span>归属人</span><UiSelect v-model="filters.owner" label="归属人" :options="[{value:'all',label:'全部'}, ...ownerOptions]" /></label>
-          <label class="filter-field"><span>执行电脑</span><UiSelect v-model="targetFilter" label="执行电脑" :options="[{value:'all',label:'全部'},{value:'local',label:'主控部署机'}, ...targetOptions.map(([value,label]) => ({value,label}))]" /></label>
-          <div class="filter-actions"><button v-if="!filterIsMobile" class="button secondary compact" type="button" :disabled="offline || refreshBusy" @click="refreshAll">{{ refreshBusy ? '刷新中…' : '刷新' }}</button><button class="button ghost compact" type="button" @click="resetCenterFilters">清空筛选</button></div>
-        </div>
+    <Teleport defer to="#workspace-tools">
+      <div v-if="isAdmin" class="center-header-actions">
+        <button class="button secondary compact" type="button" @click="openAi()" :disabled="offline">AI 创建</button>
+        <button class="button primary compact" type="button" :disabled="offline" @click="openCreate()"><WorkspaceIcon name="add" />新建任务</button>
       </div>
-
+    </Teleport>
+    <div class="center-header">
+      <nav class="center-tabs" aria-label="启用状态">
+        <button v-for="[id,name,count] in tabs" :key="id" :aria-pressed="filters.enabled===id" :class="{active:filters.enabled===id}"
+          @click="filters.enabled=id">{{ name }} <span>{{ count }}</span></button>
+      </nav>
+      <span v-if="lastUpdate" class="update-time">今日 {{ formatClock(lastUpdate) }} 更新　·　北京时间</span>
+    </div>
+    <div class="auto-toolbar">
+      <div class="auto-periods" aria-label="执行周期">
+        <button v-for="[id,name] in periods" :key="id" :aria-pressed="!errorsOnly && filters.trigger_type===id" @click="setPeriod(id)">{{ name }}</button>
+        <button class="auto-fail" :aria-pressed="errorsOnly" @click="errorsOnly ? setPeriod('all') : today.go('tasks','issues')">今日异常 <b>{{ today.ready ? today.issues.tasks : '—' }}</b></button>
+      </div>
+      <div class="filter-tools">
+        <label class="center-query"><WorkspaceIcon name="search" />
+          <input v-model="filters.name" type="search" placeholder="搜索任务名称或表名" aria-label="搜索任务名称">
+        </label>
+        <UiSelect v-model="targetFilter" label="执行电脑" :options="[{value:'all',label:'执行电脑'},{value:'local',label:'主控部署机'}, ...targetOptions.map(([value,label]) => ({value,label}))]" />
+        <button class="center-icon" type="button" title="更多筛选" aria-label="更多筛选" :aria-expanded="filtersExpanded" :class="{selected:filters.owner!=='all'||!periods.some(p=>p[0]===filters.trigger_type)}" @click="filtersExpanded=!filtersExpanded"><WorkspaceIcon name="settings"/></button>
+        <button class="center-icon" type="button" title="刷新" aria-label="刷新" :disabled="offline || refreshBusy" @click="refreshAll"><WorkspaceIcon name="refresh"/></button>
+      </div>
+    </div>
+    <div v-if="filtersExpanded" id="task-center-filters" class="filter-bar center-filter-bar">
+      <label class="filter-field"><span>触发方式</span><UiSelect :model-value="filters.trigger_type" @update:model-value="setPeriod" label="触发方式" :options="[{value:'all',label:'全部'}, ...triggerOptions]" /></label>
+      <label class="filter-field"><span>归属人</span><UiSelect v-model="filters.owner" label="归属人" :options="[{value:'all',label:'全部'}, ...ownerOptions]" /></label>
+      <button class="button ghost compact" type="button" @click="resetCenterFilters">清空筛选（{{ activeFilterCount }}）</button>
+    </div>
+    <section class="panel center-objects">
+      <div v-if="today.error" class="center-feedback error" role="alert">{{ today.error }}<button class="text-button" @click="refreshAll">重试</button></div>
       <div v-if="tasksLoadError || !tasksLoaded" class="center-feedback error" role="alert">{{ tasksLoadError ? '任务加载失败：' + tasksLoadError : '正在加载任务…' }}<span v-if="tasks.length">显示上次结果。</span><button class="text-button" type="button" :disabled="refreshBusy" @click="refreshAll">重试</button></div>
       <div v-if="rows.length" class="plan-scroll" tabindex="0" aria-label="任务计划表格">
         <table class="plans-table">
           <colgroup>
-            <col />
-            <col class="program-col" />
-            <col class="trigger-col" />
-            <col class="state-col" />
-            <col class="time-col" />
-            <col class="host-col" />
-            <col class="actions-col" />
+            <col class="trigger-col" /><col/><col class="time-col" /><col class="program-col" /><col class="host-col" /><col class="actions-col" />
           </colgroup>
-          <thead><tr><th scope="col">任务名称</th><th scope="col">执行程序</th><th scope="col">触发方式</th><th scope="col">启用状态</th><th scope="col">下次执行</th><th scope="col">执行电脑</th><th scope="col">操作</th></tr></thead>
+          <thead><tr>
+            <th scope="col" :aria-sort="ascending ? 'ascending' : 'descending'"><button class="sort" @click="ascending=!ascending">定时计划 {{ ascending ? '↑' : '↓' }}</button></th>
+            <th scope="col">任务名称</th><th scope="col">今日运行</th><th scope="col">关联数据表</th><th scope="col">执行电脑</th><th scope="col">操作</th>
+          </tr></thead>
           <tbody>
             <template v-for="row in rows" :key="row.id">
-              <tr :data-object-key="'task:' + row.id">
+              <tr :class="{abnormal:info(row).issue}" :data-object-key="'task:' + row.id">
+                <td class="trigger-cell" :title="'下次执行 ' + nextRunText(row)">{{ scheduleText(row) }}</td>
                 <th scope="row" class="task-name-cell">
                   <button type="button" class="plan-name task-detail-link"
                     :title="row.name + ' · 查看任务详情'" aria-haspopup="dialog"
-                    @click="detailId = row.id"><span>{{ row.name }}</span></button>
+                    @click="openDetail(row)"><span>{{ row.name }}</span></button>
                 </th>
-                <td class="program-cell"><span class="plan-program" :title="row.project_entry || row.script_filename">{{ row.project_entry || row.script_filename || '—' }}</span></td>
-                <td class="trigger-cell">{{ scheduleText(row) }}</td>
-                <td class="state-cell"><button class="plan-state" :class="{ enabled: row.enabled }" type="button" role="switch" :aria-checked="row.enabled" :aria-label="row.name + '启用状态'" @click="toggleTask(row)" :disabled="offline"><i></i>{{ row.enabled ? '已启用' : '已停用' }}</button></td>
-                <td class="plan-time">{{ nextRunText(row) }}</td>
+                <td class="plan-time">
+                  <button class="auto-status" @click="openDetail(row,true)" :title="info(row).hint || '查看今日运行记录'">
+                    <time v-if="info(row).time">{{ entryTime(info(row)) }}</time>
+                    <span class="run-badge" :class="info(row).issue ? 'failed' : info(row).run?.status">{{ today.ready ? info(row).label : '—' }}</span>
+                  </button>
+                </td>
+                <td class="program-cell"><span class="plan-program" :title="info(row).tables.join('、')">{{ tableLabel(info(row).tables) || '—' }}</span></td>
                 <td class="host-cell"><TaskHostStatus :task="row" /></td>
                 <td class="actions-cell"><div class="center-object-actions">
                   <button v-if="taskIsActive(row)" type="button" class="row-action accent" @click="viewTaskExecution(row)">查看运行</button>
+                  <button v-else-if="info(row).issue" class="row-action accent" @click="openDetail(row,true)">{{ info(row).run.kind === 'remote' && !isAdmin ? '查看详情' : '查看日志' }}</button>
+                  <button v-else-if="!row.enabled" class="row-action accent" :disabled="offline" @click="toggleTask(row)">启用</button>
                   <button v-else type="button" class="row-action accent" :disabled="offline || (!row.enabled || (row.target_host_id ? !isAdmin : row.environment_status !== 'ready'))" @click="runTask(row)">
                     <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 3.6a1 1 0 0 1 1.5-.87l7.3 4.4a1 1 0 0 1 0 1.74l-7.3 4.4a1 1 0 0 1-1.5-.87Z" /></svg>运行
                   </button>
@@ -150,10 +188,13 @@ watch(me, (user, previous) => {
                   <button class="row-action quiet" type="button" :aria-expanded="expandedRow === row.id" @click="expandedRow = expandedRow === row.id ? '' : row.id">{{ expandedRow === row.id ? '收起' : '更多' }}</button>
                 </div></td>
               </tr>
-              <tr v-if="expandedRow === row.id" class="plan-expanded"><td colspan="7">
+              <tr v-if="expandedRow === row.id" class="plan-expanded"><td colspan="6">
                 <div class="plan-details">
                   <p v-if="row.description" class="center-description">{{ row.description }}</p>
                   <div class="center-object-facts">
+                    <button class="plan-state" :class="{ enabled: row.enabled }" type="button" role="switch" :aria-checked="row.enabled" :aria-label="row.name + '启用状态'" @click="toggleTask(row)" :disabled="offline"><i></i>{{ row.enabled ? '已启用' : '已停用' }}</button>
+                    <span>执行程序　{{ row.project_entry || row.script_filename || '—' }}</span>
+                    <span>下次执行　<span class="next-run">{{ nextRunText(row) }}</span></span>
                     <span>{{ row.target_host_id ? '运行时准备环境' : envStatusLabel(row.environment_status) }}</span>
                     <span>归属人：{{ row.created_by_name || '系统迁移' }}</span>
                     <span v-if="row.last_status">最近：{{ statusLabel(row.last_status) }}</span>
@@ -171,11 +212,12 @@ watch(me, (user, previous) => {
           </tbody>
         </table>
       </div>
-      <div v-else class="empty-state compact-empty"><strong>{{ !complete ? '暂无匹配结果' : tasks.length ? '没有匹配的记录' : '还没有任务' }}</strong><p>{{ !complete ? '加载未完成，请重试。' : tasks.length ? '请调整筛选条件。' : '点击“新建”，上传 Python 脚本或项目 ZIP。' }}</p></div>
+      <div v-else class="empty-state compact-empty"><strong>{{ !complete ? '暂无匹配结果' : tasks.length ? '没有匹配的记录' : '还没有任务' }}</strong><p>{{ !complete ? '加载未完成，请重试。' : tasks.length ? '请调整筛选条件。' : '点击“新建任务”，上传 Python 脚本或项目 ZIP。' }}</p></div>
     </section>
+    <div class="table-summary"><span class="center-count" role="status">{{ countLabel }}</span><span>已启用 {{ tabs[1][2] }} 项　·　已停用 {{ tabs[2][2] }} 项</span></div>
     <CreationDialog v-if="createObjectOpen && isAdmin" @created="refreshAll" @view-existing="detailId = $event" />
-    <TaskDetailDrawer v-if="detailTask" :key="detailTask.id" :task="detailTask"
-      :next-run="nextRunText(detailTask)" @close="detailId = null" />
+    <TaskDetailDrawer v-if="detailTask" :key="detailTask.id" :task="detailTask" :initial-run="openRun"
+      :next-run="nextRunText(detailTask)" @close="detailId = null; openRun=null" />
     <PlanEditor v-if="planTarget" :task-id="planTarget" @close="planTarget = null" @saved="refreshAll" />
   </section>
 </template>
@@ -183,18 +225,29 @@ watch(me, (user, previous) => {
 <style scoped>
 .task-center-page { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .task-center-page > .panel { min-width: 0; max-width: 100%; overflow: visible; }
-.center-objects > .panel-heading { min-height: 64px; padding: 14px 20px; border-bottom: 0; }
-.center-filter-region { container-type: inline-size; border-top: 1px solid var(--border-soft); border-bottom: 1px solid var(--border-soft); }
-.center-filter-bar { grid-template-columns: repeat(5, minmax(0, 1fr)) auto; gap: 12px; padding: 18px 20px 20px; }
-.center-filter-bar .filter-actions { grid-column: auto; justify-content: flex-end; }
-.center-filter-bar .filter-field > span { font-size: 13px; font-weight: 400; color: var(--muted); line-height: 20px; }
-.center-filter-bar .filter-field { gap: 8px; }
-.center-filter-bar .filter-field input { height: var(--control-height); }
-.center-filter-bar :deep(.ui-select-trigger) { min-height: var(--control-height); height: var(--control-height); padding: 7px 11px; }
-.center-filter-bar .filter-actions .button { min-height: var(--control-height); height: var(--control-height); font-size: 14px; }
+.task-center-page {gap:0}
+.filter-tools,.table-summary {display:flex;align-items:center;gap:8px}
+.filter-tools {min-width:0;flex-wrap:wrap}
+.filter-tools :deep(.ui-select) {width:130px}
+.filter-tools .selected {color:var(--brand);background:var(--brand-soft)}
+.update-time,.table-summary {font-size:13px;color:var(--muted)}
+.table-summary {justify-content:space-between;margin-top:14px}
+.center-filter-bar {display:flex;flex-wrap:wrap;align-items:end;gap:12px;padding:14px;background:white;border-radius:10px;margin-bottom:16px}
+.center-filter-bar .filter-field {min-width:160px}
+.sort,.auto-periods button,.auto-status {padding:0;border:none;background:none;font:inherit;cursor:pointer;color:inherit}
+.auto-periods button {padding:6px 12px}
+.task-center-page .center-objects {overflow:hidden}
+.plans-table :deep(button.task-host) {background:none;border:none;padding:0}
+.plans-table .center-object-actions [aria-expanded]::after {border-color:currentColor}
+.plans-table .auto-status {font-size:14px}
+.plans-table th:last-child {text-align:right}
+.plans-table .abnormal {background:#fff9f7}
+.plans-table .plan-program {font:13px Consolas,monospace}
+.plans-table .row-action {border:0;background:none;color:var(--brand-strong);min-width:0}
+.plans-table .row-action[aria-expanded] {color:var(--muted)}
+.plans-table .task-detail-link::after {display:none}
+@media(max-width:780px){.update-time{display:none}.filter-tools .center-query{flex:1 1 100%}.center-header-actions .button{font-size:13px;min-height:34px;padding-inline:9px}}
 .center-objects > .center-feedback { margin: 12px 18px; }
-.center-mobile-filter-tools { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 14px; }
-.center-filter-bar[hidden] { display: none; }
 .center-filter-bar input, .center-filter-bar select { font-size: var(--workspace-body, 13px); }
 .center-count { color: var(--muted); font-size: var(--workspace-caption, 12px); }
 .center-header-actions, .center-object-actions { display: flex; align-items: center; gap: 8px; }
@@ -203,10 +256,10 @@ watch(me, (user, previous) => {
 /* 任务名称使用余下空间，操作列按“查看运行、编辑、更多”预留。 */
 .program-col { width: 15%; }
 .trigger-col { width: 13%; }
-.state-col { width: 10%; }
+
 .time-col { width: 15%; }
 .host-col { width: 12.5%; }
-.actions-col { width: 216px; }
+.actions-col { width: 190px; }
 .plans-table :deep(.task-host) { max-width: 100%; margin: 0; }
 .plans-table th, .plans-table td { padding: 12px; border-bottom: 1px solid var(--border-soft); }
 .plans-table :is(th, td):first-child { padding-left: 20px; }
@@ -236,7 +289,7 @@ watch(me, (user, previous) => {
 .plans-table .plan-state { width: max-content; white-space: nowrap; }
 .plan-time, .center-object-actions { white-space: nowrap; }
 .plan-time { font-size: 14px; font-variant-numeric: tabular-nums; }
-.center-object-actions { justify-content: space-between; gap: 4px; }
+.center-object-actions { justify-content: flex-end; gap: 4px; }
 .center-object-actions .row-action { padding-inline: 6px; }
 .center-object-actions .accent { min-width: 72px; }
 .center-object-actions .quiet { border-color: transparent; background: transparent; color: var(--ink); }
@@ -260,21 +313,19 @@ watch(me, (user, previous) => {
   .plans-table :is(th, td) { padding-inline: 8px; }
   .plans-table :is(th, td):first-child { padding-left: 16px; }
   .plans-table :is(th, td):last-child { padding-right: 12px; }
-  .actions-col { width: 200px; }
+  .actions-col { width: 180px; }
   .trigger-col { width: 14%; }
   .time-col { width: 16%; }
   .host-col { width: 11.5%; }
   .plan-time, .plan-program, .trigger-cell { font-size: 13px; }
 }
 @container (width < 960px) {
-  .center-filter-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .center-filter-bar .filter-actions .button { flex: 1; }
   .plans-table, .plans-table tbody { display: block; }
   .plans-table thead, .plans-table colgroup { display: none; }
   .plans-table tbody tr {
     display: grid; align-items: center; padding: 14px 16px; gap: 6px 16px;
     grid-template-columns: minmax(0, 1fr) 190px 122px 180px;
-    grid-template-areas: "name trigger host actions" "program time state actions";
+    grid-template-areas: "name trigger host actions" "program time . actions";
     border-bottom: 1px solid var(--border-soft);
   }
   .plans-table tbody tr:last-child { border-bottom: 0; }
@@ -282,22 +333,21 @@ watch(me, (user, previous) => {
   .task-name-cell { grid-area: name; }
   .program-cell { grid-area: program; }
   .trigger-cell { grid-area: trigger; }
-  .state-cell { grid-area: state; }
+
   .host-cell { grid-area: host; }
   .actions-cell { grid-area: actions; }
   .plan-time { grid-area: time; color: var(--muted); }
-  .plan-time::before { content: '下次执行 '; }
+  .plan-time {display:flex;gap:8px;align-items:center}
+  .plan-time::before { content: '今日运行 '; }
   .plans-table tbody .plan-expanded { grid-template: auto / minmax(0, 1fr); }
 }
 @container (max-width: 740px) {
-  .center-filter-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px 14px 16px; }
   .plans-table tbody tr {
     grid-template-columns: minmax(0, 1fr) minmax(88px, 35%);
-    grid-template-areas: "name state" "program program" "trigger host" "time time" "actions actions";
+    grid-template-areas: "name name" "program program" "trigger host" "time time" "actions actions";
   }
   .plan-name { white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
-  .state-cell, .host-cell { text-align: right; }
+  .host-cell { text-align: right; }
   .center-object-actions { justify-content: flex-start; gap: 12px; margin-top: 5px; }
 }
-@container (max-width: 420px) { .center-filter-bar { grid-template-columns: minmax(0, 1fr); } }
 </style>

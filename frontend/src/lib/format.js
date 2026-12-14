@@ -1,4 +1,15 @@
-import { triggerOptions, weekdayOptions } from './constants'
+import { triggerOptions, weekdayOptions } from './constants.js'
+
+// Shorten public schema names only in the UI. Searches and saves use the original values.
+export function publicTableLabel(text) {
+  return text.replace(/(^|[,，、;；\r\n])([ \t]*)(?:[^.,，、;；\s]+\.)?public\.(?=[^,，、;；\s])/gi, '$1$2')
+}
+
+export function tableLabel(value, separator = '、') {
+  const text = Array.isArray(value) ? value.join(separator) : value || ''
+  if (/[,，、;；\r\n]/.test(text)) return publicTableLabel(text)
+  return text.trim().split('.').at(-1)?.trim() || text
+}
 
 export function triggerConfig(form) {
   if (form.trigger_type === 'interval') return { value: Number(form.interval_value), unit: form.interval_unit }

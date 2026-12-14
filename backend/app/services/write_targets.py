@@ -212,7 +212,7 @@ def reachable(files, start):
     return nodes, hints, overrides
 
 
-def inspect(content, entry, project, title):
+def inspect(content, entry, project, title, *, declared=None):
     nodes, hints, overrides = reachable(*sources(content, entry, project))
     # Resolve unambiguous constants across modules. Conflicting names stay unknown.
     constants, locals_by_func, databases, writes, temporary = {}, {}, set(), set(), set()
@@ -280,7 +280,14 @@ def inspect(content, entry, project, title):
             table = literal(n.args[0], values) if n.args else opt.get('name', UNKNOWN)
             record((opt['schema']+'.' if 'schema' in opt else '') + table, 'TO_SQL')
             continue
-        if name in ('callproc', 'bulk_save_objects', 'bulk_insert_mappings', 'copy_from','copy_records_to_table'):
+        if name in ('copy_from', 'copy_records_to_table'):
+            opt = {kw.arg: literal(kw.value, values) for kw in n.keywords}
+            idx = 1 if name == 'copy_from' else 0
+            key = 'table' if name == 'copy_from' else 'table_name'
+            table = literal(n.args[idx], values) if len(n.args) > idx else opt.get(key, UNKNOWN)
+            record((opt['schema_name']+'.' if 'schema_name' in opt else '') + table, 'COPY')
+            continue
+        if name in ('callproc', 'bulk_save_objects', 'bulk_insert_mappings'):
             unknown = True
         if name not in ('execute','executemany','execute_values','execute_batch','executescript','exec_driver_sql','copy_expert','read_sql'):
             continue
@@ -304,7 +311,7 @@ def inspect(content, entry, project, title):
             else:
                 unknown = True
     db = next(iter(databases)) if len(databases) == 1 else ''
-    targets = {}
+    targets, candidates = {}, []
     for table in sorted(writes - temporary):
         if not re.fullmatch(IDENT+r'(?:\.'+IDENT+r'){0,2}', table):
             unknown = True
@@ -317,9 +324,22 @@ def inspect(content, entry, project, title):
         elif re.fullmatch(IDENT, db) and (not pg or '.' in table):
             target = db+'.'+table
         else:
-            unknown = True
+            # A real write can be visible even when the connection is provided
+            # at runtime. Keep the SQL identifier separate from confirmed names.
+            candidates.append(table)
             continue
         targets.setdefault(target, set()).update(operations[table])
+    documented = []
+    if candidates and declared and pg and not mysql and not (databases - {UNKNOWN}):
+        # A project can mention read-only tables too. Require a matching
+        # schema.table in a write and a unique database in the declaration.
+        names = {t for t in declared() if re.fullmatch(IDENT + r'(?:\.' + IDENT + r'){2}', t)}
+        for table in candidates.copy():
+            matches = [name for name in names if name.endswith('.' + table)]
+            if table.count('.') == 1 and len(matches) == 1:
+                targets.setdefault(matches[0], set()).update(operations[table])
+                documented.append(matches[0])
+                candidates.remove(table)
     def words(text):
         text = text.lower()
         return [word for word, variants in TERMS.items() if any(x in text for x in variants)]
@@ -329,4 +349,5 @@ def inspect(content, entry, project, title):
     evidence += [['SELECT']] * min(8,len(reads - writes))
     evidence += [['TEMP']] * min(4,len(temporary))
     return dict(primary=primary, secondary=secondary, tables=sorted(targets),
-                operations=evidence, uncertain=bool(unknown))
+                candidates=candidates, documented=documented,
+                operations=evidence, uncertain=bool(unknown or candidates))

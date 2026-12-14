@@ -1,6 +1,17 @@
 <script setup>
 defineProps({ name: { type: String, required: true } })
 const paths = {
+  calendar:'M4 5h16v14H4z M8 3v4 M16 3v4 M4 10h16',
+  tasks:'M8 5h13 M8 12h13 M8 19h13 M3 5h.01 M3 12h.01 M3 19h.01',
+  clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+  database:'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0M3 6v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0',
+  check:'M5 12l4 4 10-11',
+  plusfile:'M14 2H5a1 1 0 0 0-1 1v18a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V8zM14 2v6h6M9 14h6m-3-3v6',
+  pluscalendar:'M4 5h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1M8 3v4M16 3v4M4 10h16M12 13v5M9.5 15.5h5',
+  history:'M3 11a9 9 0 1 1 2.7 7M3 5v6h6M12 7v5l3.5 2.3',
+  clockalert:'M8 2h8M12 2v3m6 2 2-2m-8 4v4l3 1.5M20 13a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
+  bad:'M12 8v5m0 3v.1M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
+  arrowright:'M4 12h16m-6-6 6 6-6 6',
   refresh: 'M20 10a8 8 0 1 0-.9 6M20 4v6h-6',
   add: 'M12 4v16M4 12h16',
   settings: 'M3 7h4m5 0h9M3 17h9m5 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M17 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0',

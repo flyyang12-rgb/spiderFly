@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch, onUnmounted } from 'vue'
-import { offline } from '../../lib/connection.js'
+import { lastUpdate, offline } from '../../lib/connection.js'
 import { useWorkspaceContext } from '../../workspace/context'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import UiDialog from '../../components/UiDialog.vue'
@@ -9,15 +9,18 @@ import AutomationDetail from './AutomationDetail.vue'
 import WatchEditor from './WatchEditor.vue'
 import AutomationSettings from './AutomationSettings.vue'
 import DesktopSetup from './DesktopSetup.vue'
-import { taskKey, useLocalAutomations } from './useLocalAutomations'
-import { codexRow, watchRows, useWatches, timeText, contextText, runLogs, post, copyText } from './watches'
+import { taskKey } from './useLocalAutomations'
+import { useAutomationRows } from '../../workspace/useToday'
+import { tableLabel, formatClock } from '../../lib/format'
+import { entryTime } from '../../lib/today'
+import { timeText, contextText, runLogs, post, copyText } from './watches'
 import './automations.css'
 
-const emit = defineEmits(['issue-count'])
+const { rows, today, cloud, local } = useAutomationRows()
 const { handleSessionExpired, showToast } = useWorkspaceContext()
-const { snapshot, error, refreshing, refresh, rejudgeBusy, rejudgeError, rejudge } = useLocalAutomations(handleSessionExpired)
+const { snapshot, error, refreshing, refresh, rejudgeBusy, rejudgeError, rejudge } = local
 const { watches, connected, personalDesktop, personalError, readingDesktop, error: watchError, loaded, load,
-  setupMode, configuring, setupDownloaded } = useWatches(handleSessionExpired)
+  setupMode, configuring, setupDownloaded } = cloud
 const sources = [{ id: 'all', name: '全部' }, { id: 'yingdao', name: '影刀' }, { id: 'codex', name: 'Codex' }]
 const periods = ['全部周期', '每日', '每周', '每月', '不定时']
 const software = ref('all'), frequency = ref('全部周期'), errorsOnly = ref(false), search = ref(''), ascending = ref(true)
@@ -37,12 +40,26 @@ const codexMessage = computed(() => {
   if (info?.coverage === 'local_only') return info.coverage_message
   return ''
 })
-const rows = computed(() => [
-  ...watches.value.flatMap(w => watchRows(w, connected.value)),
-  ...(snapshot.value?.tasks || []).filter(t => t.source_id === 'codex').map(t => codexRow(t, snapshot.value.viewer)),
-])
-const exception = r => r.state.kind === 'failed' || r.failures > 0
-watch(() => rows.value.filter(exception).length, count => emit('issue-count', count), { immediate: true })
+const exception = r => r.today.issue
+const initialJob = ref('')
+watch([() => today.intent, rows, loaded, refreshing], ([intent]) => {
+  if (intent?.target !== 'local-automations') return
+  if (intent.entry && !rows.value.some(row => row.key === intent.entry.key)) {
+    if (!loaded.value || refreshing.value || (!snapshot.value && !error.value)) return
+    showToast('info', '该应用当前不可用，请刷新列表')
+  } else if (intent.entry) {
+    selectedKey.value = intent.entry.key
+    initialJob.value = intent.entry.job || ''
+  } else if (intent.action === 'create') edit()
+  else {
+    software.value = 'all'
+    search.value = ''
+    setPeriod('全部周期')
+    errorsOnly.value = intent.action === 'issues'
+  }
+  today.intent = null
+}, { immediate:true })
+watch(selectedKey, key => { if (!key) initialJob.value = '' })
 const relevant = computed(() => rows.value.filter(r => software.value === 'all' || r.source === software.value))
 const failed = computed(() => relevant.value.filter(exception))
 const personalUnavailable = computed(() => software.value !== 'codex' && !!personalError.value)
@@ -50,7 +67,7 @@ const visible = computed(() => {
   const query = search.value.trim().toLowerCase()
   return (errorsOnly.value ? failed.value : relevant.value).filter(row =>
     (errorsOnly.value || frequency.value === '全部周期' || row.periods.includes(frequency.value)) &&
-    row.name.toLowerCase().includes(query)).sort((a,b) => {
+    [row.name,...row.tables].some(text => text.toLowerCase().includes(query))).sort((a,b) => {
       if (!a.clock || !b.clock) return Number(!!b.clock) - Number(!!a.clock)
       return (ascending.value ? 1 : -1) * a.clock.localeCompare(b.clock)
     })
@@ -120,25 +137,29 @@ async function openFailure(row, run = row.watch.latest) {
         <button v-for="s in sources" :key="s.id" :class="{ active: software === s.id }" :aria-pressed="software === s.id"
           @click="software=s.id">{{ s.name }} <span>{{ s.id === 'all' ? rows.length : rows.filter(r=>r.source===s.id).length }}</span></button>
       </nav>
-      <div class="center-actions">
-        <button class="center-icon" aria-label="刷新" title="刷新列表" :disabled="offline || refreshing || readingDesktop" @click="refresh(true);load()">
-          <WorkspaceIcon name="refresh" />
-        </button>
-        <button class="center-icon" aria-label="自动化设置" title="自动化设置" @click="modal='settings'">
-          <WorkspaceIcon name="settings" />
-        </button>
-        <button class="button primary compact" :disabled="offline" @click="edit()"><WorkspaceIcon name="add" />新增关注</button>
-      </div>
+      <span v-if="lastUpdate" class="update-time">今日 {{ formatClock(lastUpdate) }} 更新　·　北京时间</span>
+      <Teleport defer to="#workspace-tools">
+        <div class="center-actions">
+          <button class="center-icon" aria-label="自动化设置" title="自动化设置" @click="modal='settings'">
+            <WorkspaceIcon name="settings" />
+          </button>
+          <button class="button primary compact" :disabled="offline" @click="edit()"><WorkspaceIcon name="add" />新增关注</button>
+        </div>
+      </Teleport>
     </div>
     <div class="auto-toolbar">
       <div class="auto-periods" aria-label="执行周期">
         <button v-for="p in periods" :key="p" :aria-pressed="!errorsOnly && frequency === p" @click="setPeriod(p)">{{ p }}</button>
-        <button class="auto-fail" :aria-pressed="errorsOnly" title="最近失败或今天存在失败记录，跨周期查看" @click="errorsOnly=!errorsOnly">异常 <b>{{ personalUnavailable && !failed.length ? '—' : failed.length }}</b></button>
+        <button class="auto-fail" :aria-pressed="errorsOnly" title="今天最近一次运行异常，跨周期查看" @click="errorsOnly=!errorsOnly">今日异常 <b>{{ personalUnavailable && !failed.length ? '—' : failed.length }}</b></button>
       </div>
-      <label class="center-query">
+      <div class="center-actions"><label class="center-query">
         <WorkspaceIcon name="search" />
-        <input v-model="search" type="search" placeholder="搜索应用名称" aria-label="搜索应用名称">
+        <input v-model="search" type="search" placeholder="搜索应用名称或表名" aria-label="搜索应用名称">
       </label>
+        <button class="center-icon" aria-label="刷新" title="刷新列表" :disabled="offline || refreshing || readingDesktop" @click="refresh(true);load()">
+          <WorkspaceIcon name="refresh" />
+        </button>
+      </div>
     </div>
     <p v-if="software!=='codex' && watchError" class="auto-note" role="alert">{{ watchError }}</p>
     <p v-else-if="software!=='codex' && loaded && !connected && watches.some(w=>w.origin!=='personal')" class="auto-note">云触发器尚未连接，关注已保留。<button @click="modal='settings'">去连接</button></p>
@@ -149,25 +170,26 @@ async function openFailure(row, run = row.watch.latest) {
     </div>
     <div v-if="!showSetup || relevant.length || search.trim() || errorsOnly || frequency !== '全部周期'" class="auto-table">
       <div class="auto-line auto-labels">
-        <button @click="ascending=!ascending" :aria-label="ascending?'计划运行时间，升序':'计划运行时间，降序'">计划运行时间 {{ ascending ? '↑' : '↓' }}</button>
-        <span>应用名称</span><span class="trigger-heading">触发器</span><span>最近状态</span><span>关联数据表</span><span>操作</span>
+        <button @click="ascending=!ascending" :aria-label="ascending?'计划运行时间，升序':'计划运行时间，降序'">定时计划 {{ ascending ? '↑' : '↓' }}</button>
+        <span>应用名称</span><span>今日运行</span><span>关联数据表</span><span class="trigger-heading">触发器</span><span>操作</span>
       </div>
-      <article v-for="row in visible" :key="row.key" class="auto-line auto-row" :aria-label="row.name">
+      <article v-for="row in visible" :key="row.key" class="auto-line auto-row" :class="{abnormal:row.today.issue}" :aria-label="row.name">
         <time :datetime="row.clock || undefined" :title="row.time ? '最近运行 ' + timeText(row.time,true) : row.schedule">{{ row.schedule }}</time>
         <button class="auto-title" :title="row.name" @click="selectedKey=row.key">
           <HarnessIcon :family="row.source"/><span>{{ row.name }}</span>
         </button>
+        <button class="auto-status" :title="row.state.hint || '查看运行记录'" @click="selectedKey=row.key">
+          <span v-if="row.today.time">{{ entryTime(row.today) }}</span>
+          <span class="run-badge" :class="row.today.time ? row.state.kind : 'neutral'">{{ row.today.label }}</span>
+          <small v-if="row.disabled && row.today.time">已停用</small>
+        </button>
+        <span class="auto-tables" :title="row.tables.join('、')">{{ tableLabel(row.tables) || '—' }}</span>
         <span class="auto-trigger">
           <small v-if="row.watch" class="trigger-tag" :class="{ personal:row.watch.origin==='personal' }">{{ row.triggerLabel }}</small>
           <span v-else class="no-trigger">—</span>
         </span>
-        <button class="auto-status" :title="row.state.hint || '查看运行记录'" @click="selectedKey=row.key">
-          <span class="run-badge" :class="row.state.kind">{{ row.state.label }}</span>
-          <small v-if="row.disabled && row.watch.latest">已停用</small>
-        </button>
-        <span class="auto-tables" :title="row.tables.join('、')">{{ row.tables.join('、') || '—' }}</span>
         <div class="auto-operation">
-          <button v-if="row.watch && row.state.kind==='failed'" class="row-action accent" :disabled="copying" @click="openFailure(row)">
+          <button v-if="row.watch && row.today.time && row.state.kind==='failed'" class="row-action accent" :disabled="copying" @click="openFailure(row)">
             <WorkspaceIcon name="copy" />{{ row.link.url ? '复制并打开' : '复制异常' }}
           </button>
           <a v-else-if="row.link.url" class="row-action" :href="row.link.url" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
@@ -189,9 +211,11 @@ async function openFailure(row, run = row.watch.latest) {
         <template v-else>还没有关注的应用<button @click="edit()">新增关注</button></template>
       </div>
     </div>
+    <div v-if="visible.length" class="table-summary"><span>共 {{ visible.length }} 项</span>
+      <span>云触发器 {{ visible.filter(r=>r.watch && r.watch.origin!=='personal').length }} 项　·　个人触发器 {{ visible.filter(r=>r.watch?.origin==='personal').length }} 项　·　Codex {{ visible.filter(r=>r.task).length }} 项</span></div>
   </section>
   <Teleport to="body">
-    <AutomationDetail v-if="selected" :key="selected.key + (selected.watch?.day || '')" :row="selected" :copying="copying"
+    <AutomationDetail v-if="selected" :key="selected.key + (today.day)" :row="selected" :initial-job="initialJob" :copying="copying"
       :local="!snapshot?.viewer?.host_id" :rejudge-busy="rejudgeBusy"
       :rejudge-error="selected.task && rejudgeError?.key === taskKey(selected.task) ? rejudgeError.message : ''"
       @close="selectedKey=''" @edit="edit" @remove="remove" @open="openFailure" @rejudge="rejudge" @expired="handleSessionExpired"/>

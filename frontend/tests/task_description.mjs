@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { tableLabel } from '../src/lib/format.js'
 import { taskDescription } from '../src/features/taskCenter/taskDescription.js'
 
 test('保留两行说明和完整表名，不展示旧版链接', () => {
@@ -26,4 +27,18 @@ test('普通知识库引用和非网页地址仅显示文字', () => {
     const line = '知识库　' + label
     assert.deepEqual(taskDescription(line), { body: line, tables: [] })
   }
+})
+
+test('单表显示末段，多表隐藏 public 前缀，原始值不变', () => {
+  const one = ['warehouse.public.orders']
+  assert.equal(tableLabel(one), 'orders')
+  assert.deepEqual(one, ['warehouse.public.orders'])
+  assert.equal(tableLabel('public.orders'), 'orders')
+  assert.equal(tableLabel('orders'), 'orders')
+  assert.equal(tableLabel([]), '')
+  assert.equal(tableLabel(['a.public.orders', 'b.public.items']), 'orders、items')
+  assert.equal(tableLabel('public.orders, demo.PUBLIC.reviews，audit.events'), 'orders, reviews，audit.events')
+  assert.equal(tableLabel('a.public.orders\npublic.items'), 'orders\nitems')
+  assert.equal(tableLabel('notpublic.orders、public.items'), 'notpublic.orders、items')
+  assert.equal(tableLabel('a.orders，b.orders'), 'a.orders，b.orders')
 })

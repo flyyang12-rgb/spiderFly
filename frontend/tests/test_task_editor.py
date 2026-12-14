@@ -82,6 +82,8 @@ class TaskEditorTests(unittest.TestCase):
         })
         self.assertEqual(response.status, 201, response.text())
         self.task_id = response.json()['task_id'] if 'task_id' in response.json() else response.json()['task']['id']
+        self.page.route('**/api/local-automations*',lambda r:r.fulfill(json=dict(tasks=[],sources=[],viewer={})))
+        self.page.route('**/api/my-automations',lambda r:r.fulfill(json=dict(watches=[],connected=False)))
         self.page.goto(self.url)
         self.page.get_by_role('button', name='任务中心', exact=True).click()
         self.page.locator('tr').filter(has_text=self.name).get_by_role('button', name='编辑', exact=True).click()
@@ -90,9 +92,143 @@ class TaskEditorTests(unittest.TestCase):
         expect(self.dialog.locator('.program-file code')).to_have_text('probe.py')
         expect(self.dialog.locator('.program-panel .version')).to_have_text('v1')
 
+    def test_table_evidence_in_zip_and_safe_reidentification(self):
+        from unittest.mock import patch
+        from app.services import watch_projects
+        folder = STAGE / 'Project_18_订单汇总sop'
+        folder.mkdir()
+        (folder / 'AGENTS.md').write_text('- 涉及表为 demo.public.orders、demo.public.source。只取昨日订单。', encoding='utf8')
+        self.enterContext(patch.object(watch_projects, 'projects', return_value=[str(folder)]))
+        page = self.page
+        self.dialog.get_by_role('button', name='取消', exact=True).click()
+        page.get_by_role('button', name='新建任务', exact=True).click()
+        form = page.get_by_role('dialog', name='新建任务')
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as archive:
+            archive.writestr('main.py', "import psycopg2\nc=psycopg2.connect(**settings)\n"
+                             "c.execute('INSERT INTO public.orders SELECT * FROM public.source')\n")
+            archive.writestr('requirements.txt', "psycopg2-binary\n")
+        form.locator('.script-upload input').set_input_files(
+            {'name':'每日_订单汇总.zip', 'mimeType':'application/zip', 'buffer':data.getvalue()})
+        expect(form.locator('.scan-note')).to_contain_text('写入 orders')
+        expect(form.locator('.scan-note')).to_have_attribute('title', 'public.orders')
+        form.get_by_role('textbox', name='项目目录').fill('Project_18_订单汇总')
+        form.get_by_role('switch', name='创建后启用').click()
+        form.get_by_role('button', name='保存', exact=True).click()
+        expect(form).to_have_count(0)
+        title = '每日_订单汇总'
+        page.locator('tr').filter(has_text=title).get_by_role('button', name='编辑', exact=True).click()
+        dialog = self.dialog
+        project = dialog.get_by_role('textbox', name='项目目录')
+        tables = dialog.get_by_role('textbox', name='关联数据库')
+        expect(tables).to_have_value('orders')
+        expect(tables).to_have_attribute('title', 'demo.public.orders')
+        expect(project).to_have_value('Project_18_订单汇总')
+        tables.focus()
+        expect(tables).to_have_value('demo.public.orders')
+        tables.blur()
+        expect(tables).to_have_value('orders')
+        tables.fill('orders')
+        purpose = dialog.get_by_role('textbox', name='任务说明')
+        purpose.fill('汇总昨日订单')
+        retry = dialog.get_by_role('button', name='重新识别')
+        preview = page.get_by_role('dialog', name='识别结果')
+        retry.click()
+        expect(preview.locator('.found-tables strong')).to_have_text('orders')
+        expect(preview.locator('.found-tables strong')).to_have_attribute('title', 'demo.public.orders')
+        option = preview.get_by_role('checkbox')
+        expect(option).not_to_be_checked()
+        preview.screenshot(path=STAGE / 'table-verified.png', animations='disabled')
+        preview.get_by_role('button', name='采用说明').click()
+        expect(tables).to_have_value('orders')
+        expect(tables).to_have_attribute('title', 'orders')
+        retry.click()
+        option.check()
+        preview.get_by_role('button', name='全部采用').click()
+        expect(tables).to_have_value('orders')
+        expect(tables).to_have_attribute('title', 'demo.public.orders')
+        purpose.fill('汇总昨日订单')
+        tables.fill('orders')
+        retry.click()
+        preview.get_by_role('button', name='仅采用表名').click()
+        expect(purpose).to_have_value('汇总昨日订单')
+        expect(tables).to_have_value('orders')
+        expect(tables).to_have_attribute('title', 'demo.public.orders')
+        project.fill('未登记目录')
+        retry.click()
+        expect(preview.locator('.unconfirmed')).to_contain_text('写入 orders')
+        expect(preview.locator('.unconfirmed')).to_have_attribute('title', 'public.orders')
+        expect(preview.get_by_text('保留现有表名', exact=False)).to_be_visible()
+        preview.screenshot(path=STAGE / 'table-incomplete.png', animations='disabled')
+        preview.get_by_role('button', name='采用说明').click()
+        expect(tables).to_have_value('orders')
+        expect(tables).to_have_attribute('title', 'demo.public.orders')
+        expect(project).to_have_value('未登记目录')
+        purpose.fill('不改变表名')
+        dialog.get_by_role('button', name='保存', exact=True).click()
+        expect(dialog).to_have_count(0)
+        task = next(t for t in page.request.get(self.url + '/api/tasks').json() if t['name'] == title)
+        self.assertIn('入库表　demo.public.orders', task['description'])
+        self.assertEqual(self.errors, [])
+
+    def test_create_structured_description(self):
+        page = self.page
+        self.dialog.get_by_role('button', name='取消', exact=True).click()
+        page.get_by_role('button', name='新建任务', exact=True).click()
+        form = page.get_by_role('dialog', name='新建任务')
+        project = form.get_by_role('textbox', name='项目目录')
+        tables = form.get_by_role('textbox', name='关联数据库')
+        purpose = form.get_by_role('textbox', name='任务说明')
+        save = form.get_by_role('button', name='保存', exact=True)
+        expect(project).to_be_visible()
+        expect(tables).to_be_visible()
+        expect(purpose).to_be_visible()
+        expected_labels = ['关联数据库', '任务说明', '项目目录']
+        expect(form.locator('.description-heading label')).to_have_text(expected_labels)
+        expect(form.get_by_role('switch', name='创建后启用')).to_be_visible()
+        form.screenshot(path=STAGE / 'create-blank.png', animations='disabled')
+        project.fill('A'*495)
+        tables.fill('daily_orders')
+        expect(form.get_by_role('alert')).to_contain_text('合计超过 500 字')
+        expect(save).to_be_disabled()
+        folder = r'D:\业务示例\Project_15_订单汇总'
+        project.fill(folder)
+        tables.fill('daily_orders，order_items')
+        purpose.fill('汇总昨日订单，更新销售明细')
+        form.locator('.script-upload input').set_input_files({
+            'name': '每日_渠道部_订单汇总.py', 'mimeType':'text/x-python',
+            'buffer': b'print("daily report")\n'})
+        form.get_by_role('button', name='定时', exact=True).click()
+        form.locator('input[type=time]').fill('07:30')
+        expect(form.locator('.plan-times summary')).to_contain_text('07:30')
+        expect(save).to_be_enabled()
+        form.locator('h3').first.click()
+        form.screenshot(path=STAGE / 'create-filled.png', animations='disabled')
+        for width in (1440, 390, 320):
+            page.set_viewport_size({'width': width, 'height': 900})
+            self.assertTrue(form.locator('.modal-body').evaluate('el => el.scrollWidth <= el.clientWidth + 1'))
+            expect(save).to_be_in_viewport()
+            if width == 390:
+                form.screenshot(path=STAGE / 'create-mobile.png', animations='disabled')
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        form.get_by_role('switch', name='创建后启用').click()
+        save.click()
+        expect(form).to_have_count(0)
+        tasks = page.request.get(self.url + '/api/tasks').json()
+        created = next(row for row in tasks if row['name'] == '每日_渠道部_订单汇总')
+        self.assertEqual(created['trigger_config']['time'], '07:30')
+        self.assertFalse(created['enabled'])
+        self.assertEqual(created['description'].replace('\r\n','\n'), '汇总昨日订单，更新销售明细\n入库表　daily_orders\n入库表　order_items\n项目目录　' + folder)
+        page.locator('tr').filter(has_text=created['name']).get_by_role('button', name='编辑', exact=True).click()
+        expect(self.dialog.locator('.description-heading label')).to_have_text(expected_labels)
+        expect(self.dialog.get_by_role('textbox', name='项目目录')).to_have_value(folder)
+        expect(self.dialog.get_by_role('textbox', name='关联数据库')).to_have_value('daily_orders、order_items')
+        expect(self.dialog.get_by_role('textbox', name='任务说明')).to_have_value('汇总昨日订单，更新销售明细')
+        self.assertEqual(self.errors, [])
+
     def test_create_name_follows_files_only_until_edited(self):
         self.dialog.get_by_role('button', name='取消', exact=True).click()
-        new = self.page.get_by_role('button', name='新建', exact=True)
+        new = self.page.get_by_role('button', name='新建任务', exact=True)
         new.click()
         form = self.page.get_by_role('dialog', name='新建任务')
         name = form.get_by_role('textbox', name='任务名称', exact=True)
@@ -153,7 +289,7 @@ class TaskEditorTests(unittest.TestCase):
         database.execute('UPDATE tasks SET name=? WHERE id=?', (title, self.task_id))
         page.get_by_role('button', name='刷新', exact=True).click()
         expect(page.locator('tr').filter(has_text=title)).to_have_count(1)
-        page.get_by_role('button', name='新建', exact=True).click()
+        page.get_by_role('button', name='新建任务', exact=True).click()
         form = page.get_by_role('dialog', name='新建任务')
         name = form.get_by_role('textbox', name='任务名称', exact=True)
         field = form.locator('.task-name-field')
@@ -211,7 +347,7 @@ class TaskEditorTests(unittest.TestCase):
     def test_name_taken_during_save_can_be_corrected_without_reuploading(self):
         self.dialog.get_by_role('button', name='取消', exact=True).click()
         page = self.page
-        page.get_by_role('button', name='新建', exact=True).click()
+        page.get_by_role('button', name='新建任务', exact=True).click()
         form = page.get_by_role('dialog', name='新建任务')
         name = form.get_by_role('textbox', name='任务名称', exact=True)
         save = form.get_by_role('button', name='保存', exact=True)
@@ -241,12 +377,11 @@ class TaskEditorTests(unittest.TestCase):
         source = {'name': 'renamed.py', 'mimeType': 'text/x-python', 'buffer': b'print("synthetic-v1")\n'}
 
         def open_draft(title):
-            page.get_by_role('button', name='新建', exact=True).click()
+            page.get_by_role('button', name='新建任务', exact=True).click()
             form.locator('.script-upload input').set_input_files(source)
             name.fill(title)
             form.get_by_role('button', name='定时', exact=True).click()
             clock.fill('09:30')
-            form.locator('.run-options > summary').click()
             form.get_by_role('switch', name='创建后启用').click()
 
         def tasks():
@@ -301,7 +436,7 @@ class TaskEditorTests(unittest.TestCase):
     def test_create_exit_only_prompts_for_unsaved_settings(self):
         self.dialog.get_by_role('button', name='取消', exact=True).click()
         page = self.page
-        new = page.get_by_role('button', name='新建', exact=True)
+        new = page.get_by_role('button', name='新建任务', exact=True)
         form = page.get_by_role('dialog', name='新建任务')
         confirm = page.get_by_role('dialog', name='任务尚未保存')
         name = form.get_by_role('textbox', name='任务名称', exact=True)
@@ -310,7 +445,6 @@ class TaskEditorTests(unittest.TestCase):
         discard = confirm.get_by_role('button', name='放弃修改')
         resume = confirm.get_by_role('button', name='继续编辑')
         new.click()
-        form.locator('.run-options > summary').click()
         form.get_by_role('combobox', name='运行电脑').click()
         page.keyboard.press('Escape')
         expect(form).to_be_visible()
@@ -352,7 +486,6 @@ class TaskEditorTests(unittest.TestCase):
         new.click()
         expect(name).to_have_value('')
         expect(form.get_by_role('button', name='手动', exact=True)).to_have_attribute('aria-pressed', 'true')
-        form.locator('.run-options > summary').click()
         enabled = form.get_by_role('switch', name='创建后启用')
         enabled.click()
         close.click()
@@ -363,7 +496,7 @@ class TaskEditorTests(unittest.TestCase):
         expect(form.get_by_role('checkbox', name='成功时通知')).to_have_count(0)
         expect(form.get_by_role('checkbox', name='失败时通知')).to_have_count(0)
         note = form.get_by_role('textbox', name='任务说明')
-        expect(note).to_have_attribute('placeholder', '简述执行时间和用途')
+        expect(note).to_have_attribute('placeholder', '简述任务用途')
         note.fill('草稿说明\n入库表')
         expect(note).to_have_value('草稿说明\n入库表')
         cancel.click()
@@ -388,7 +521,7 @@ class TaskEditorTests(unittest.TestCase):
         for width in (1440, 320):
             page.set_viewport_size({"width": width, "height": 820})
             retry.hover()
-            expect(tip).to_have_text("识别程序用途和入库表，采用后替换原文。")
+            expect(tip).to_have_text("识别程序用途和入库表，采用后更新任务说明和表名。")
             expect(tip).to_be_in_viewport(ratio=1)
             page.screenshot(path=STAGE/f"recognize-help-{width}.png", animations="disabled")
             page.mouse.move(0, 0)
@@ -398,7 +531,7 @@ class TaskEditorTests(unittest.TestCase):
         expect(tip).to_be_in_viewport(ratio=1)
         self.assertGreater(tip.bounding_box()["y"], retry.bounding_box()["y"])
         page.mouse.move(0, 0)
-        text.focus()
+        self.dialog.locator("#editing-tables").focus()
         page.keyboard.press("Shift+Tab")
         expect(retry).to_be_focused()
         expect(tip).to_be_visible()
@@ -427,12 +560,12 @@ class TaskEditorTests(unittest.TestCase):
     def test_auto_description_and_private_retry(self):
         from unittest.mock import patch
         from app import ai_settings
-        self.enterContext(patch.object(ai_settings, "settings", return_value={"key_configured": True}))
+        self.enterContext(patch.object(ai_settings, "settings", return_value={"key_configured": True, "model": "test-model"}))
         response = lambda text: {"choices":[{"message":{"content":json.dumps({"business":text,"table_ids":[1]})}}]}
         model = self.enterContext(patch.object(ai_settings, "model_request", return_value=response("采集昨日京东自营评价")))
         self.dialog.get_by_role("button", name="取消", exact=True).click()
         page = self.page
-        page.get_by_role("button", name="新建", exact=True).click()
+        page.get_by_role("button", name="新建任务", exact=True).click()
         form = page.get_by_role("dialog", name="新建任务", exact=True)
         title = "采集昨日京东自营评价-" + secrets.token_hex(4)
         form.locator(".script-upload input").set_input_files({
@@ -443,7 +576,9 @@ class TaskEditorTests(unittest.TestCase):
         page.locator("tr").filter(has_text=title).get_by_role("button",name="编辑",exact=True).click()
         dialog = self.dialog
         text = dialog.get_by_role("textbox",name="任务说明")
-        expected = "手动采集昨日京东自营评价\n入库表　demo.public.feedback"
+        expected = "手动采集昨日京东自营评价"
+        expect(dialog.locator('#editing-tables')).to_have_value('feedback')
+        expect(dialog.locator('#editing-tables')).to_have_attribute('title', 'demo.public.feedback')
         expect(text).to_have_value(expected)
         model.assert_called_once()
         model.return_value = response("同步京东自营评价")
@@ -461,7 +596,9 @@ class TaskEditorTests(unittest.TestCase):
         expect(preview.locator(".suggestion")).to_be_visible()
         page.screenshot(path=STAGE/"automatic-description.png",animations="disabled")
         preview.get_by_role("button", name="采用说明").click()
-        expect(text).to_have_value("手动同步京东自营评价\n入库表　demo.public.feedback")
+        expect(text).to_have_value("手动同步京东自营评价")
+        expect(dialog.locator('#editing-tables')).to_have_value('feedback')
+        expect(dialog.locator('#editing-tables')).to_have_attribute('title', 'demo.public.feedback')
         dialog.get_by_role("button", name="保存",exact=True).click()
         expect(dialog).to_have_count(0)
         tasks = page.request.get(self.url + "/api/tasks").json()
@@ -556,7 +693,7 @@ class TaskEditorTests(unittest.TestCase):
     def test_keep_zip_entry_and_save_without_exit_prompt(self):
         self.dialog.get_by_role('button', name='取消', exact=True).click()
         page = self.page
-        page.get_by_role('button', name='新建', exact=True).click()
+        page.get_by_role('button', name='新建任务', exact=True).click()
         form = page.get_by_role('dialog', name='新建任务')
         confirm = page.get_by_role('dialog', name='任务尚未保存')
         name = form.get_by_role('textbox', name='任务名称', exact=True)
@@ -613,7 +750,7 @@ class TaskEditorTests(unittest.TestCase):
         health = {'status': 'ok', 'mode': 'shared-central-python', 'queue_worker': 'running'}
         page.route(self.url + '/health', lambda route: route.fulfill(json=health))
         page.get_by_role('button', name='刷新', exact=True).click()
-        page.get_by_role('button', name='新建', exact=True).click()
+        page.get_by_role('button', name='新建任务', exact=True).click()
         form = page.get_by_role('dialog', name='新建任务')
         picker = form.get_by_role('combobox', name='运行电脑')
         hint = form.locator('.schedule-target-field small')
@@ -691,7 +828,7 @@ class TaskEditorTests(unittest.TestCase):
         page.route(self.url + '/api/schedules/preview-plan', preview)
         page.goto(self.url)
         page.get_by_role('button', name='任务中心', exact=True).click()
-        page.get_by_role('button', name='新建', exact=True).click()
+        page.get_by_role('button', name='新建任务', exact=True).click()
         form = page.get_by_role('dialog', name='新建任务')
         summary = form.locator('.plan-times summary')
         points = form.locator('.plan-times li')
@@ -720,7 +857,6 @@ class TaskEditorTests(unittest.TestCase):
         expect(points).to_have_count(5)
         expect(points.first).to_contain_text('12/14')
         summary.click()
-        form.locator('.run-options > summary').click()
         switch = form.get_by_role('switch', name='创建后启用')
         calls = len(previews)
         switch.click()
@@ -746,7 +882,7 @@ class TaskEditorTests(unittest.TestCase):
     def test_plan_summary_rolls_over_at_next_slot_and_beijing_midnight(self):
         page = self.page
         self.dialog.get_by_role('button', name='取消', exact=True).click()
-        page.get_by_role('button', name='新建', exact=True).click()
+        page.get_by_role('button', name='新建任务', exact=True).click()
         form = page.get_by_role('dialog', name='新建任务')
         summary = form.locator('.plan-times summary')
         # Advance the preview clock without changing the browser or the scheduler clock.
@@ -861,13 +997,15 @@ class TaskEditorTests(unittest.TestCase):
                 route.abort('connectionrefused')
             else:
                 route.continue_()
-        for path in ('/api/tasks', '/api/executions?limit=100', '/health'):
+        for path in ('/api/tasks', '/api/executions?limit=100&history_snapshot=true', '/health'):
             page.route(self.url + path, intercept)
         refresh.click()
         banner = page.locator('.connection-notice')
         expect(banner).to_have_count(1)
         expect(edit).to_be_disabled()
-        expect(row.get_by_role('switch')).to_be_disabled()
+        row.get_by_role('button',name='更多').click()
+        expect(page.locator('.plan-expanded').get_by_role('switch')).to_be_disabled()
+        row.get_by_role('button',name='收起').click()
         expect(page.locator('.center-feedback.error')).to_have_count(0)
         self.assertEqual(original, row.bounding_box())
         page.screenshot(path=str(STAGE / 'offline.png'))
@@ -902,10 +1040,27 @@ class TaskEditorTests(unittest.TestCase):
         self.assertTrue(response.ok, response.text())
         return next(task for task in response.json() if task['id'] == self.task_id)
 
+    def test_metadata_round_trip(self):
+        full = r'D:\业务\Project_15_评价'
+        self.dialog.get_by_label('项目目录', exact=True).fill(full)
+        self.dialog.locator('#editing-tables').fill('public.orders,public.reviews')
+        self.dialog.get_by_role('textbox', name='任务说明').fill('每日采集评价')
+        self.dialog.get_by_role('button', name='保存', exact=True).click()
+        expect(self.dialog).to_have_count(0)
+        self.assertEqual(self.saved_task()['description'],
+                         '每日采集评价\n入库表　public.orders\n入库表　public.reviews\n项目目录　' + full)
+        self.page.locator('tr').filter(has_text=self.name).get_by_role('button',name='编辑',exact=True).click()
+        expect(self.dialog.get_by_label('项目目录',exact=True)).to_have_value(full)
+        expect(self.dialog.locator('#editing-tables')).to_have_value('orders、reviews')
+        expect(self.dialog.locator('#editing-tables')).to_have_attribute('title', 'public.orders、public.reviews')
+        self.dialog.screenshot(path=STAGE / 'edit-order.png', animations='disabled')
+        expect(self.dialog.locator('#editing-description')).to_have_value('每日采集评价')
+        self.assertEqual(self.errors, [])
+
     def test_activate_then_save_preserves_unsaved_settings(self):
         description = '待保存的说明\n入库表　demo.public.orders'
         note = self.dialog.get_by_role('textbox', name='任务说明')
-        expect(note).to_have_attribute('placeholder', '简述执行时间和用途')
+        expect(note).to_have_attribute('placeholder', '简述任务用途')
         note.fill(description)
         self.dialog.locator('input[type=time]').fill('09:45')
         self.activate()

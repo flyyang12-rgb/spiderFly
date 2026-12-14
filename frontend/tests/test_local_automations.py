@@ -379,7 +379,13 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         with self.page.expect_file_chooser(timeout=4000) as chooser:
             form.get_by_role('button',name='选择文件夹',exact=True).click()
         chooser.value.set_files(str(folder))
-        expect(form.locator('#watch-tables')).to_have_value('示例.业务.订单')
+        tables = form.locator('#watch-tables')
+        expect(tables).to_have_value('订单')
+        expect(tables).to_have_attribute('title', '示例.业务.订单')
+        tables.focus()
+        expect(tables).to_have_value('示例.业务.订单')
+        tables.blur()
+        expect(tables).to_have_value('订单')
         expect(self.page.get_by_role('dialog',name='识别结果')).to_have_count(0)
         expect(project).to_have_value(path)
 
@@ -506,8 +512,8 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         expect(form).not_to_be_visible()
 
     def test_two_daily_triggers_sort_by_schedule_and_show_separate_results(self):
-        early = dict(job_uuid='one',state='success',started='2026-12-02T16:45:00+08:00')
-        late = dict(job_uuid='two',state='failed',started='2026-12-02T16:32:00+08:00')
+        early = dict(job_uuid='one',state='success',started='2026-12-03T16:45:00+08:00')
+        late = dict(job_uuid='two',state='failed',started='2026-12-03T16:32:00+08:00')
         common = dict(origin='personal',project='',tables=['缺补单'],failures=0,selection='desktop')
         app = dict(common,id='first',name='企微收发缺补单（微）',latest=early,plans=[
             dict(id='p1',frequency='每日',name='缺补单',rule='0 30 16 * * ?',clock='16:30',latest=late),
@@ -589,9 +595,10 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         expect(binding).not_to_be_visible()
         item.locator('.auto-title').click()
         detail=self.page.get_by_role('dialog',name='订单每日采集')
+        detail.locator('summary').click()
         expect(detail).to_contain_text('SpiderFly 联调测试')
         expect(detail).to_contain_text('每月 1 日 08:00')
-        for hidden in [app,'UUID','0 0 8 1 * ?','最近同步','暂无运行记录']:
+        for hidden in [app,'UUID','0 0 8 1 * ?','最近同步']:
             expect(detail).not_to_contain_text(hidden)
         self.page.screenshot(path=str(STAGE/'personal-clean.png'),animations='disabled')
         expect(detail.get_by_text('取消关注')).to_have_count(0)
@@ -602,8 +609,8 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.keyboard.press('Escape')
         desktop['watches'][0]['latest']=dict(job_uuid='old',state='failed',started='2026-11-01T08:00:00+08:00')
         self.refresh()
-        expect(item.locator('.run-badge')).to_have_text('失败')
-        expect(item).to_contain_text('已停用')
+        expect(item.locator('.run-badge')).to_have_text('已停用')
+        expect(item).not_to_contain_text('失败')
         expect(item.locator('time')).to_have_attribute('datetime','08:00')
         expect(item.locator('time')).to_have_attribute('title','最近运行 2026-11-01 08:00')
         desktop['watches']=[]
@@ -615,7 +622,7 @@ class LocalAutomationBrowserTests(unittest.TestCase):
     def test_personal_latest_returns_after_unavailable_without_false_all_clear(self):
         row = dict(id='personal-test',origin='personal',name='个人计划',project='',tables=[],failures=0,
                    plans=[dict(name='个人计划',enabled=True,frequency='每周')],
-                   latest=dict(job_uuid='old',state='failed',started='2026-12-01T08:00:00+08:00'))
+                   latest=dict(job_uuid='old',state='failed',started='2026-12-03T08:00:00+08:00'))
         self.page.route('**/api/my-automations',lambda r:r.fulfill(json=dict(connected=False,personal_available=True,watches=[])))
         unavailable = False
         def read(route):
@@ -658,7 +665,7 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.refresh()
         self.page.get_by_text('补单', exact=True).click()
         expect(drawer.locator('article')).to_have_count(1)
-        expect(drawer.locator('article')).to_contain_text('2026-12-03 00:00')
+        expect(drawer.locator('article')).to_contain_text('00:00:00')
         expect(drawer).not_to_contain_text('更早记录')
         self.page.clock.fast_forward(16 * 3600 * 1000)
         expect(drawer).to_contain_text('今日暂无运行记录')
@@ -682,10 +689,10 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.route('**/api/my-automations/2/jobs/*/logs*', cloud_logs)
         self.refresh()
         expect(self.page.locator('.auto-row')).to_have_count(7)
-        expect(self.page.locator('#automation-issues')).to_contain_text('2')
+        expect(self.page.locator('#local-automations-issues')).to_contain_text('1')
         expect(self.page.locator('.trigger-heading')).to_have_text('触发器')
         expect(self.page.locator('.auto-status').filter(has_text='今日失败')).to_have_count(0)
-        expect(self.page.locator('.auto-row').filter(has_text='商品经营明细').locator('.auto-status')).to_have_text('失败')
+        expect(self.page.locator('.auto-row').filter(has_text='商品经营明细').locator('.auto-status')).to_contain_text('08:12失败')
         expect(self.page.locator('.auto-trigger')).to_have_count(7)
         expect(self.page.locator('.auto-title .trigger-tag')).to_have_count(0)
         expect(self.page.locator('.auto-trigger .personal')).to_have_count(2)
@@ -702,7 +709,7 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.get_by_role('button',name='每周',exact=True).click()
         expect(self.page.locator('.auto-row')).to_have_count(1)
         self.page.locator('.auto-fail').click()
-        expect(self.page.locator('.auto-row')).to_have_count(2)
+        expect(self.page.locator('.auto-row')).to_have_count(1)
         self.page.get_by_text('商品经营明细',exact=True).click()
         self.page.get_by_text('查看日志',exact=True).click()
         log = self.page.locator('.log pre')
@@ -723,9 +730,9 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.assertIn('商品经营明细',self.page.evaluate('window.copied'))
         self.assertNotIn('synthetic', self.page.evaluate('window.copied'))
         self.page.get_by_role('button', name='管理中心', exact=True).click()
-        expect(self.page.locator('#automation-issues')).to_contain_text('2')
+        expect(self.page.locator('#local-automations-issues')).to_contain_text('1')
         self.page.get_by_role('button', name='退出登录', exact=True).click()
-        expect(self.page.locator('#automation-issues')).to_have_count(0)
+        expect(self.page.locator('#local-automations-issues')).to_have_count(0)
 
 if __name__ == '__main__':
     unittest.main()

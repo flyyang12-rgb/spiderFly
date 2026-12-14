@@ -1,5 +1,7 @@
 """Static inspection and upload lifecycle. Only synthetic archives and mocked models."""
 from contextlib import closing
+from pathlib import Path
+import tempfile
 import json
 import unittest
 from unittest.mock import patch
@@ -13,7 +15,7 @@ from tests import test_app_api as fixtures
 from tests.test_project_import import archive
 
 
-def bundle(table="events"):
+def bundle(table="events", external=False):
     return archive({
         "daily.py": "from jobs import run\nif __name__ == '__main__': run()\n",
         "jobs.py": "from store import save\ndef run(): save()\ndef dead(): cursor.execute('DELETE FROM public.unused')",
@@ -35,6 +37,10 @@ def save():
     store.upsert()
 """.replace("TARGET", table),
         "config.py": """import psycopg2
+def pg_connect():
+    config = read_setting('PG_CONFIG')
+    return psycopg2.connect(**config)
+""" if external else """import psycopg2
 PG_CONFIG={'dbname':'demo','password':'DUMMY_SECRET_DO_NOT_SEND'}
 def pg_connect(): return psycopg2.connect(**PG_CONFIG)
 """,
@@ -67,6 +73,40 @@ class DescriptionTests(unittest.TestCase):
                          [{'id':1,'actions':['INSERT']},{'id':2,'actions':['SELECT']}])
         for word in ('DUMMY', 'demo','events','postgres','execute','config.py','daily.py','template','SELECT *','public.source'):
             self.assertNotIn(word, msg)
+
+    def test_external_database_preserves_evidence_and_uses_only_matching_documented_writes(self):
+        from app.services import watch_projects
+        archive = bundle(external=True)
+        result = d.table_preview(archive, 'daily.py', True)
+        self.assertEqual(result, dict(tables=[], candidates=['public.events'], uncertain=True))
+        self.model.assert_not_called()
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'Project_12_订单sop'
+        folder.mkdir()
+        doc = folder / 'AGENTS.md'
+        doc.write_text('- 涉及表为 demo.public.events、demo.public.source。其他备注。\n'
+                       '- 运行时检查调度状态。\n- 独立的开发说明。', encoding='utf8')
+        with patch.object(watch_projects, 'projects', return_value=[str(folder)]) as known:
+            result = d.analyze(archive, 'daily.py', True, '昨日京东自营评价采集', project_hint='Project_12_订单')
+            self.assertEqual(result['tables'], ['demo.public.events'])
+            self.assertEqual(result['candidates'], [])
+            self.assertIn('AGENTS.md', result['notice'])
+            self.assertNotIn('public.events', str(self.model.call_args))
+            self.assertNotIn('Project_12', str(self.model.call_args))
+            self.assertEqual(watch_projects.task_tables('../' + folder.name), [])
+            doc.write_text('入库表：a.public.events、b.public.events', encoding='utf8')
+            result = d.analyze(archive, 'daily.py', True, '', use_ai=False, project_hint=str(folder))
+            self.assertEqual(result['tables'], [])
+            self.assertEqual(result['candidates'], ['public.events'])
+            known.return_value.append(str(folder.parent / 'other' / folder.name))
+            self.assertEqual(watch_projects.task_tables(folder.name), [])
+
+    def test_copy_targets_and_partial_names_are_not_fabricated(self):
+        source = b"import psycopg2\nc.copy_from(buf, 'public.reviews')\nc.execute('UPDATE items SET x=1')"
+        result = d.table_preview(source, 'main.py', False)
+        self.assertEqual(result['candidates'], ['items', 'public.reviews'])
+        self.assertEqual(result['tables'], [])
+        self.assertEqual(d.table_preview(b"conn=connect(dbname='demo')\nconn.copy_records_to_table('orders', schema_name='sales', records=data)", 'main.py', False)['tables'], ['demo.sales.orders'])
+        self.model.assert_not_called()
 
     def test_read_only_dynamic_and_multiple_targets(self):
         def scan(s):
@@ -132,6 +172,23 @@ class DescriptionApiTests(unittest.TestCase):
         self.client = self.enterContext(closing(TestClient(app, cookies={security.SESSION_COOKIE_NAME:cookie})))
         self.enterContext(patch.object(ai_settings,'settings',return_value={'key_configured':True}))
         self.model=self.enterContext(patch.object(ai_settings,'model_request',return_value=answer()))
+
+    def test_structured_creation_fills_only_blanks_without_second_save(self):
+        files={'script':('main.py',b"db=connect(dbname='demo')\nc.execute('INSERT INTO public.events VALUES (1)')")}
+        result=self.client.post('/api/apps/analyze-dependencies',data={'preview_tables':'true'},files=files)
+        self.assertEqual(result.json()['table_scan']['tables'], ['demo.public.events'])
+        self.model.assert_not_called()
+        data=dict(name='采集昨日京东自营评价',description='项目目录　Project_30',fill_description='true')
+        one=self.client.post('/api/apps',data=data,files=files)
+        self.assertEqual(one.status_code,201,one.text)
+        self.assertEqual(one.json()['task']['description'],'手动采集昨日京东自营评价\n入库表　demo.public.events\n项目目录　Project_30')
+        self.model.assert_called_once()
+        two=self.client.post('/api/apps', data=dict(data,name='自定义',description='手写用途\n项目目录　abc'),files=files)
+        self.assertEqual(two.json()['task']['description'],'手写用途\n入库表　demo.public.events\n项目目录　abc')
+        three=self.client.post('/api/apps', data=dict(data,name='手写',description='自定义说明\n入库表　我填的表'),files=files)
+        self.assertEqual(three.json()['task']['description'],'自定义说明\n入库表　我填的表')
+        self.model.assert_called_once()
+        self.assertEqual(db.fetch_all('SELECT id FROM executions'),[])
 
     def test_create_reschedule_retry_and_keep_explicit_text(self):
         data=dict(name='采集昨日京东自营评价',trigger_type='daily',trigger_config='{"time":"07:00"}')

@@ -61,33 +61,25 @@ const computerHint = computed(() => {
 </script>
 
 <template>
-  <section :class="creating ? 'create-settings' : 'editor-aside task-run-settings'" aria-label="运行设置">
-    <div v-if="!creating" class="editor-section-heading"><h3>运行设置</h3></div>
-    <div :class="{ 'program-target': creating }">
-      <h3 v-if="creating">执行程序与电脑</h3>
-      <slot name="program" />
-      <label v-if="showTarget" class="field schedule-target-field" :class="{ 'computer-picker': creating }"><span>运行电脑</span>
-        <UiSelect v-model="form.target_host_id" label="运行电脑" :disabled="disabled || hostsLoading" :options="computers">
-          <template v-if="creating" #option="{ option }">
-            <span class="computer-option">
-              <span class="computer-name" :title="option.label">{{ option.label }}</span>
-              <span class="computer-state" :data-state="option.state">{{ stateLabels[option.state] || '已移除' }}</span>
-            </span>
-          </template>
-        </UiSelect>
-        <small>{{ computerHint }}</small>
-      </label>
-    </div>
+  <section class="editor-aside task-run-settings" aria-label="运行设置">
+    <div class="editor-section-heading"><h3>运行设置</h3></div>
+    <label v-if="showTarget" class="field schedule-target-field" :class="{ 'computer-picker': creating }"><span>运行电脑</span>
+      <UiSelect v-model="form.target_host_id" label="运行电脑" :disabled="disabled || hostsLoading" :options="computers">
+        <template v-if="creating" #option="{ option }">
+          <span class="computer-option">
+            <span class="computer-name" :title="option.label">{{ option.label }}</span>
+            <span class="computer-state" :data-state="option.state">{{ stateLabels[option.state] || '已移除' }}</span>
+          </span>
+        </template>
+      </UiSelect>
+      <small>{{ computerHint }}</small>
+    </label>
     <PlanFields :form="form" :creating="creating" :enabled="form.enabled" :remote="Boolean(form.target_host_id)" :disabled="disabled" :identity="identity" @unauthorized="emit('unauthorized')" />
-    <component :is="creating ? 'details' : 'div'" class="run-options">
-      <summary v-if="creating">高级设置</summary>
-      <slot name="advanced" />
-      <div class="editor-enable-row">
-        <span>{{ creating ? '创建后启用' : '启用任务' }}</span>
-        <button class="switch-row" type="button" role="switch" :aria-label="creating ? '创建后启用' : '启用任务'" :aria-checked="form.enabled" :disabled="disabled" @click="form.enabled = !form.enabled"><i :class="{ active: form.enabled }"><b></b></i><span>{{ form.enabled ? '已启用' : '已停用' }}</span></button>
-      </div>
-    </component>
-    <p v-if="!creating" class="editor-footnote">最长运行 10 分钟，排队不计时。</p>
+    <div class="editor-enable-row">
+      <span>{{ creating ? '创建后启用' : '启用任务' }}</span>
+      <button class="switch-row" type="button" role="switch" :aria-label="creating ? '创建后启用' : '启用任务'" :aria-checked="form.enabled" :disabled="disabled" @click="form.enabled = !form.enabled"><i :class="{ active: form.enabled }"><b></b></i><span>{{ form.enabled ? '已启用' : '已停用' }}</span></button>
+    </div>
+    <p class="editor-footnote">最长运行 10 分钟，排队不计时。</p>
   </section>
 </template>
 
@@ -95,13 +87,6 @@ const computerHint = computed(() => {
 .task-run-settings { gap: 10px; padding: 16px 18px; }
 .editor-enable-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--border); padding-top: 10px; font-size: var(--workspace-body); }
 .editor-enable-row .switch-row { height: 28px; font-size: var(--workspace-body); }
-.create-settings, .program-target, .run-options { display: grid; gap: 12px; min-width: 0; }
-.create-settings { gap: 20px; }
-.program-target { padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; }
-.program-target h3 { margin: 0; font-size: var(--ui-heading); }
-details.run-options { display: block; border-top: 1px solid var(--border-soft); padding-top: 12px; }
-details.run-options > summary { cursor: pointer; font-size: var(--workspace-body); font-weight: 600; }
-details.run-options[open] > :not(summary) { margin-top: 12px; }
 .computer-picker :deep(.ui-select-option) { position: relative; padding-right: 34px; }
 .computer-picker :deep(.ui-select-option > b) { position: absolute; right: 10px; }
 .computer-option { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
@@ -112,4 +97,7 @@ details.run-options[open] > :not(summary) { margin-top: 12px; }
 .computer-state[data-state="idle"]::before { background: var(--brand); }
 .computer-state:is([data-state="running"], [data-state="stopping"], [data-state="upgrading"], [data-state="uncertain"]) { color: #945800; }
 .computer-state:is([data-state="running"], [data-state="stopping"], [data-state="upgrading"], [data-state="uncertain"])::before { background: #dc8a19; }
+@media (max-width: 420px) {
+  .task-run-settings { padding: 14px 10px; }
+}
 </style>

@@ -1,4 +1,6 @@
 <script setup>
+import { useTableInput } from '../../lib/useTableInput'
+import { tableLabel } from '../../lib/format'
 import { computed, ref, watch } from 'vue'
 import UiDialog from '../../components/UiDialog.vue'
 import UiSelect from '../../components/UiSelect.vue'
@@ -6,7 +8,7 @@ import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import HarnessIcon from './HarnessIcon.vue'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection'
-import { base, post, splitTables, projectUrl, plainText } from './watches'
+import { planLabel, base, post, splitTables, projectUrl, plainText } from './watches'
 import { useProjectTables } from './useProjectTables'
 
 const props = defineProps({ watch: Object, connected: Boolean, existing: Array, paused: Boolean })
@@ -15,6 +17,7 @@ const w = props.watch
 const personal = w?.origin === 'personal'
 const uuid = ref(w?.app_uuid || ''), name = ref(w?.name || ''), project = ref(w?.project || '')
 const tables = ref(w?.tables.join('、') || ''), apps = ref([])
+const { tableInput, focusTables, blurTables } = useTableInput(tables)
 const busy = ref(false), picker = ref(null)
 const error = ref(''), directoryError = ref('')
 const { checking, needsFolder, note, suggestion, preview, manualInput, apply, filesPicked } =
@@ -109,10 +112,14 @@ async function save() {
         <button v-else-if="suggestion" class="recognize" type="button" aria-haspopup="dialog" @click="preview = suggestion">查看识别结果</button>
         <small v-else-if="note" role="status">{{ note }}</small>
       </div>
-      <textarea id="watch-tables" v-model="tables" rows="3" placeholder="填好项目目录后自动识别，也可手填" @input="manualInput"></textarea>
+      <textarea id="watch-tables" v-model="tableInput" :title="tables" @focus="focusTables" @blur="blurTables" rows="3" placeholder="填好项目目录后自动识别，也可手填" @input="manualInput"></textarea>
       <small v-if="needsFolder && note" role="status">{{ note }}</small>
       <input :key="project" ref="picker" type="file" hidden tabindex="-1" webkitdirectory multiple @change="filesPicked">
       <p v-if="error" class="problem" role="alert">{{ error }}</p>
+      <div v-if="w" class="watch-schedule">
+        <strong><WorkspaceIcon name="calendar"/>定时计划</strong><small>由影刀管理</small>
+        <span>{{ w.plans.map(planLabel).join('、') || w.plan_error || '暂无计划记录' }}</span>
+      </div>
     </form>
     <template #footer>
       <button class="button secondary" :disabled="busy" @click="emit('close')">取消</button>
@@ -121,7 +128,7 @@ async function save() {
   </UiDialog>
   <UiDialog v-if="preview" class="recognition-dialog" title="识别结果" @close="preview = null">
     <div class="description-preview" aria-live="polite">
-      <p>{{ preview.tables.join('\n') }}</p><small>来自 {{ preview.source }}{{ preview.partial ? '，请核对表名是否完整' : '' }}</small>
+      <p :title="preview.tables.join('、')">{{ tableLabel(preview.tables, '\n') }}</p><small>来自 {{ preview.source }}{{ preview.partial ? '，请核对表名是否完整' : '' }}</small>
     </div>
     <template #footer>
       <button class="button secondary" @click="preview = null">保留原文</button>
@@ -131,6 +138,11 @@ async function save() {
 </template>
 
 <style scoped>
+.watch-schedule {display:grid;grid-template-columns:1fr auto;gap:7px;font-size:14px}
+.watch-schedule strong {display:flex;align-items:center;gap:8px}
+.watch-schedule svg {color:var(--brand-strong)}
+.watch-schedule span {grid-column:1/-1;padding:10px 12px;background:var(--surface-subtle);border-radius:8px;overflow-wrap:anywhere}
+
 .watch-edit :deep(.ui-dialog){width:min(528px,100%)}
 form { display:grid; gap:8px; min-width:0; grid-template-columns:minmax(0,1fr) }
 .app-summary { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; padding:15px; background:#f3faf5; border:1px solid #d8ebde; border-radius:12px }

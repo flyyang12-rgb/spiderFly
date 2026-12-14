@@ -126,6 +126,7 @@ export function useWorkspaceData({
 
   function clearSharedData() {
     invalidateRequests()
+    runRevision.value = null
     lastUpdate.value = null
     window.clearTimeout(toastTimer)
     toastQueue.length = 0
@@ -180,6 +181,7 @@ export function useWorkspaceData({
   })
   let currentLoad
   let historySnapshot
+  const runRevision = ref(null)
   const poll = useVisibleTimer(resumed => {
     if (!offline.value) loadAll({ quiet: true, periodic: !resumed })
   })
@@ -210,10 +212,11 @@ export function useWorkspaceData({
     const current = () => currentRequest(owner, session, generation) && scope.value === page
     const read = path => request(path, { signal: controller.signal })
     try {
-      const reads = { executions: read(page === 'executions'
+      const trackRuns = page === 'executions' || ['overview','tasks'].includes(page) || tasks.value.length > 0
+      const reads = { executions: read(trackRuns
         ? '/executions?limit=100&history_snapshot=true' : '/executions?limit=100') }
-      if (page === 'overview') reads.overview = read('/overview')
-      if (['overview', 'tasks'].includes(page)) reads.tasks = read('/tasks')
+      if (page === 'statistics') reads.overview = read('/overview')
+      if (['overview', 'tasks', 'statistics'].includes(page)) reads.tasks = read('/tasks')
       if (page === 'tasks') reads.worker = readWorker(controller.signal)
       if (!periodic && includeAdmin && isAdmin.value) {
         if (page === 'services') reads.users = read('/users')
@@ -235,7 +238,13 @@ export function useWorkspaceData({
       const payload = data.executions.value
       const recent = Array.isArray(payload) ? payload : payload?.items
       const hasExecutions = Array.isArray(recent)
-      if (hasExecutions) executions.value = recent
+      if (hasExecutions) {
+        executions.value = recent
+        // A single revision check covers local runs and Agent reports. Unchanged
+        // queue polls don't need to read all pages of the day's history again.
+        if (trackRuns) runRevision.value = JSON.stringify([payload.remote_revision,
+          recent.map(r => [r.id, r.status, r.started_at, r.ended_at])])
+      }
       if (data.worker) settings.value.queue_worker = hasExecutions ? data.worker.value : undefined
       if (data.overview?.value) overview.value = data.overview.value
       if (data.settings?.value) settings.value = data.settings.value
@@ -328,6 +337,7 @@ export function useWorkspaceData({
 
   return {
     navItems,
+    runRevision,
     pageTitle,
     recentExecutions,
     showToast,

@@ -1,5 +1,6 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { provideToday } from './workspace/useToday'
+import TodayPage from './pages/TodayPage.vue'
 import { offline } from './lib/connection.js'
 import { useWorkspace } from './workspace/useWorkspace'
 import AiAssistant from './AiAssistant.vue'
@@ -55,6 +56,7 @@ const {
   remoteRunTarget,
   roleLabel,
   runningExecution,
+  runRevision,
   runtimeTab,
   runtimeTabs,
   settings,
@@ -67,9 +69,7 @@ const {
   view,
 } = useWorkspace()
 
-// Keep only the last count for this session. Desktop sources are read on their own page.
-const automationIssues = ref(0)
-watch(() => me.value?.id, () => { automationIssues.value = 0 }, { flush: 'sync' })
+const today = provideToday({ me, view, tasks, runRevision, handleSessionExpired, navigateTo })
 
 const initialRemoteRun = Number(new URLSearchParams(window.location.search).get('remote_run'))
 const navIcons = {
@@ -128,8 +128,8 @@ function closeAccountMenu(event) {
           :key="item.id"
           type="button"
           :aria-label="item.label"
-          :title="item.id === 'local-automations' && automationIssues ? '上次读取有 ' + automationIssues + ' 项异常' : item.label"
-          :aria-describedby="item.id === 'local-automations' && automationIssues ? 'automation-issues' : undefined"
+          :title="today.issues[item.id] ? '今日异常 ' + today.issues[item.id] + ' 项' : item.label"
+          :aria-describedby="today.issues[item.id] ? item.id + '-issues' : undefined"
           :class="{ active: view === item.id }"
           :aria-current="view === item.id ? 'page' : undefined"
           @click="navigateTo(item.id)"
@@ -137,8 +137,9 @@ function closeAccountMenu(event) {
           <svg class="nav-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="navIcons[item.id]" /></svg>
           <span>{{ item.label }}</span>
           <i v-if="item.id === 'runtime' && activeExecutions.length">{{ activeExecutions.length }}</i>
-          <i v-if="item.id === 'local-automations' && automationIssues" id="automation-issues" class="issue-count">
-            <span class="sr-only">上次读取有</span>{{ automationIssues }}<span class="sr-only">项异常</span>
+          <i v-if="today.issues[item.id]" :id="item.id + '-issues'" class="issue-count"
+             title="筛选今日异常" @click.stop="today.go(item.id, 'issues')">
+            <span class="sr-only">今日异常</span>{{ today.issues[item.id] }}<span class="sr-only">项</span>
           </i>
         </button>
       </nav>
@@ -187,6 +188,7 @@ function closeAccountMenu(event) {
             ><i class="status-dot" :class="runningExecution ? 'running' : 'success'"></i
             >{{ runningExecution ? '主控运行中' : '主控空闲' }}</span
           >
+          <div id="workspace-tools"></div>
           <details class="mobile-account" @keydown.esc.prevent.stop="closeAccountMenu">
             <summary aria-label="我的账号"><span class="avatar">{{ (me.display_name || me.username).slice(0, 1) }}</span></summary>
             <div class="account-popover">
@@ -221,11 +223,10 @@ function closeAccountMenu(event) {
 
       <div v-else class="workspace-body">
         <ActiveQueue v-if="view === 'runtime' && runtimeTab === 'active'" />
-        <OverviewPage v-if="view === 'overview'" />
-
+        <TodayPage v-if="view === 'overview'" :key="me.id" />
+        <OverviewPage v-else-if="view === 'runtime' && runtimeTab === 'statistics'" />
         <TaskCenterPage v-else-if="view === 'tasks'" />
-        <LocalAutomationsPage v-else-if="view === 'local-automations'" :key="me.id"
-          @issue-count="automationIssues = $event" />
+        <LocalAutomationsPage v-else-if="view === 'local-automations'" :key="me.id" />
 
         <RunHistoryPage v-else-if="view === 'runtime' && runtimeTab === 'executions'" />
 
@@ -270,3 +271,20 @@ function closeAccountMenu(event) {
   <ConnectionNotice />
   <ToastNotice v-if="toast.visible" />
 </template>
+
+<style>
+#workspace-tools:empty {display:none}
+#workspace-tools {display:flex;align-items:center;gap:10px}
+#workspace-tools .center-actions,.auto-toolbar .center-actions {padding:0}
+#workspace-tools .center-icon,.auto-toolbar .center-icon,.filter-tools .center-icon {
+  display:grid; place-items:center; width:36px; height:36px; border-radius:8px; padding:0; flex:none;
+  border:1px solid var(--border);background:white;color:var(--muted);cursor:pointer
+}
+#workspace-tools .center-icon:hover,.auto-toolbar .center-icon:hover {background:#eaf0eb}
+@media(max-width:620px){
+  .workspace .workspace-header:has(#workspace-tools:not(:empty)){display:grid;grid-template-columns:1fr auto auto;row-gap:12px}
+  .workspace-header:has(#workspace-tools:not(:empty)) .header-actions {display:contents}
+  .workspace-header #workspace-tools:not(:empty){grid-area:2 / 1 / 3 / -1;justify-content:end}
+  .workspace-header .live-state {grid-area:2 / 1 / 3 / 2}
+}
+</style>

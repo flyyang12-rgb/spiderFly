@@ -27,6 +27,9 @@ def check(browser, url, password):
 
     def count(request):
         path = urlsplit(request.url).path
+        if path == '/api/executions/history' and 'page_size=100' in request.url:
+            assert 'date_from=' in request.url and 'date_to=' in request.url and request.method == 'GET'
+            path += '/today'
         if path.startswith('/api/') or path == '/health':
             calls[path] += 1
             if in_runtime:
@@ -56,17 +59,19 @@ def check(browser, url, password):
     page.clock.install(time=now)
     page.clock.pause_at(now + timedelta(seconds=2))
     page.goto(url)
-    expect(page.locator('.overview-metrics')).to_be_visible()
+    expect(page.locator('.welcome')).to_be_visible()
     tick()
     overview, tasks, settings = '/api/overview', '/api/tasks', '/api/settings'
     queue, history, workflows = '/api/executions', '/api/executions/history', '/api/workflows'
-    assert calls[overview] == calls[tasks] == calls[queue] == 1 and not calls[settings], calls
+    assert not calls[overview] and calls[tasks] == calls[queue] == 1 and not calls[settings], calls
+    assert calls[history+'/today'] == 1, calls
     calls.clear()
     tick(14999)
     assert not calls[overview] and not calls[tasks] and not calls[queue], calls
     tick(1)
-    assert calls[overview] == calls[tasks] == calls[queue] == 1, calls
+    assert not calls[overview] and calls[tasks] == calls[queue] == 1, calls
 
+    assert not calls[history+'/today'], calls
     calls.clear()
     click('任务中心')
     expect(page.locator('.task-host').first).to_be_visible()
@@ -98,7 +103,7 @@ def check(browser, url, password):
     in_runtime = True
     click('运行中心')
     tabs = page.get_by_role('navigation', name='运行中心功能')
-    expect(tabs.get_by_role('button')).to_have_count(2)
+    expect(tabs.get_by_role('button')).to_have_count(3)
     expect(tabs.get_by_role('button', name='定时计划')).to_have_count(0)
     expect(tabs.get_by_role('button', name='运行队列')).to_have_attribute('aria-current', 'page')
     expect(page.locator('.queue-row.current')).to_contain_text('#' + str(run))
@@ -168,7 +173,7 @@ def check(browser, url, password):
     assert calls[settings] == 1, calls
     calls.clear()
     click('工作台')
-    assert calls[overview] == calls[queue] == calls[tasks] == 1, calls
+    assert not calls[overview] and calls[queue] == calls[tasks] == 1, calls
 
     # A manual run's receipt must still be tracked while normal polls sleep.
     user = database.fetch_one("SELECT id FROM users WHERE username='trend-qa'")['id']
@@ -176,7 +181,7 @@ def check(browser, url, password):
     page.evaluate("""([user, id]) => sessionStorage.setItem('spiderfly.run-feedback.' + user,
         JSON.stringify([{kind: 'local', id, name: '合成执行', created: Date.now()}]))""", [user, run])
     page.reload()
-    expect(page.locator('.overview-metrics')).to_be_visible()
+    expect(page.locator('.welcome')).to_be_visible()
     tick(1)
     hidden(True)
     calls.clear()
@@ -185,7 +190,7 @@ def check(browser, url, password):
     expect(page.locator('.toast strong')).to_have_text('运行成功')
     assert calls == {queue + '/' + str(run): 1}, calls
     hidden(False)
-    assert calls[overview] == calls[tasks] == calls[queue] == 1, calls
+    assert not calls[overview] and calls[tasks] == calls[queue] == 1, calls
     assert not errors and not writes, (errors, writes)
     context.close()
 

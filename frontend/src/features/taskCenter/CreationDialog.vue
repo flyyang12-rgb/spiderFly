@@ -1,4 +1,5 @@
 <script setup>
+import { descriptionLength } from './taskDescription'
 import { offline } from '../../lib/connection.js'
 import { useVisibleInterval } from '../../lib/useVisibleTimer.js'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
@@ -12,7 +13,7 @@ const emit = defineEmits(['created', 'view-existing'])
 const { me, isAdmin, tasks, targetHosts, loadTargetHosts, loadAll, appForm, createObjectOpen, uploadApp, uploading, uploadUncertain,
   requirementsReading, resetCreateSession, resolveUpload, taskNameConflict } = useWorkspaceContext()
 const saveDisabled = computed(() => uploading.value || uploadUncertain.value || requirementsReading.value
-  || appForm.project_loading || Boolean(appForm.dependency_status && !['ready', 'idle'].includes(appForm.dependency_status)))
+  || descriptionLength(appForm.description, true) > 500 || appForm.project_loading || Boolean(appForm.dependency_status && !['ready', 'idle'].includes(appForm.dependency_status)))
 const confirmDiscard = ref(false)
 const cancelButton = ref(null)
 let previousControl
@@ -90,7 +91,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <UiDialog v-show="!matches.length && !confirmDiscard" title="新建任务" :close-disabled="uploading" @close="close">
+  <UiDialog v-show="!matches.length && !confirmDiscard" title="新建任务" wide :close-disabled="uploading" @close="close">
     <CreateTaskPage embedded form-id="unified-create-task" :disabled="uploading" @submit="finish(() => uploadApp({ warnDuplicates: true }))" />
     <div v-if="uploadUncertain" class="creation-recovery">
       <button type="button" class="button secondary" :disabled="offline || uploading" @click="finish(resolveUpload)">核对创建结果</button>

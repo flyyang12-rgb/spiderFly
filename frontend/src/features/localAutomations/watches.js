@@ -109,7 +109,7 @@ export function watchRow(w, connected) {
     : { kind: 'neutral', label: personal ? (disabled ? '已停用' : '等待触发') : !connected ? '未连接' : w.synced_at ? '今日未运行' : '同步中' }
   return { key: 'yingdao:' + w.id, source: 'yingdao', triggerLabel: triggerLabel(w), name: plainText(w.name) || '未命名应用', watch: w, state, disabled, tables: w.tables,
     clock, schedule: plan && (clock || plan.frequency === '不定时') ? planTime(plan) : '—',
-    time: run?.started, link: { url: projectUrl(w.project) }, failures: w.failures,
+    time: run?.started || run?.triggered, link: { url: projectUrl(w.project) }, failures: w.failures,
     periods: w.plans.length ? [...new Set(w.plans.map(p => p.frequency))] : w.plan_error ? [] : ['不定时'] }
 }
 
@@ -128,7 +128,7 @@ export async function copyText(text) {
   const field = document.createElement('textarea')
   field.value = text
   field.style.cssText = 'position:fixed;top:0;left:-9999px;'
-  const container = document.querySelector('.automation-drawer[open]') || document.body
+  const container = document.querySelector('dialog[open]') || document.body
   container.appendChild(field)
   field.select()
   try { return document.execCommand('copy') } catch { return false } finally { field.remove() }

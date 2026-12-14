@@ -48,10 +48,12 @@ def schedule(kind, raw):
 def render(data, kind, config):
     if 'custom' in data:
         return data['custom']
-    lines = [schedule(kind, config) + data['business']]
+    lines = [data.get('purpose') or schedule(kind, config) + data['business']]
     lines.extend('入库表　' + name for name in data['tables'])
     if len(lines) == 1:
         lines.append('入库表')
+    if data.get('project'):
+        lines.append('项目目录　' + data['project'])
     return '\n'.join(lines)
 
 
@@ -116,10 +118,12 @@ def _local(words, writes):
     return (action + when + ''.join(terms))[:30]
 
 
-def analyze(content, entry, project, title, *, use_ai=True):
+def analyze(content, entry, project, title, *, use_ai=True, project_hint='', purpose='', manual_tables=()):
     notices = []
     try:
-        facts = write_targets.inspect(content, entry, project, title)
+        from . import watch_projects
+        declared = (lambda: watch_projects.task_tables(project_hint)) if project_hint else None
+        facts = write_targets.inspect(content, entry, project, title, declared=declared)
     except Exception:
         # Exceptions from parsing must never expose source fragments in the UI/log.
         facts = dict(primary=[], secondary=[], tables=[], uncertain=True)
@@ -127,18 +131,50 @@ def analyze(content, entry, project, title, *, use_ai=True):
     if sum(len(t)+5 for t in tables) > 350:
         tables = []
         facts['uncertain'] = True
-    if facts['uncertain']:
+    candidates = [] if manual_tables else facts.get('candidates', [])[:8]
+    uncertain = not manual_tables and facts['uncertain']
+    if candidates:
+        notices.append('入库目标待核实，请补全库名或模式名：' + '、'.join(candidates))
+    elif uncertain:
         notices.append('入库目标待核实，仅列已确认的表')
+    if facts.get('documented'):
+        notices.append('库名已按项目 AGENTS.md 补全')
     words = {k:[w for w in facts[k] if w in write_targets.TERMS] for k in ('primary','secondary')}
     business = _local(words, tables)
-    if use_ai and any(words.values()) and facts.get('operations') is not None and len(facts['operations']) <= 64:
+    if not purpose and use_ai and any(words.values()) and facts.get('operations') is not None and len(facts['operations']) <= 64:
         try:
             business = _ask(words, list(range(1,len(tables)+1)), facts['operations'])
         except Exception:
             notices.append('已使用本地说明，可重新识别')
-    if business == '处理业务数据':
+    if not purpose and business == '处理业务数据':
         notices.append('业务用途待核实')
-    return dict(business=business, tables=tables, notice='。'.join(notices))
+    return dict(business=business, purpose=purpose, tables=manual_tables or tables,
+                candidates=candidates, uncertain=uncertain, notice='。'.join(notices))
+
+
+def table_preview(content, entry, project):
+    """The upload form needs only local evidence, never a model call."""
+    data = analyze(content, entry, project, '', use_ai=False)
+    return {key: data[key] for key in ('tables', 'candidates', 'uncertain')}
+
+
+def for_creation(content, entry, project, title, text, local):
+    """Only the new structured form opts in to filling individual empty fields."""
+    purpose, tables, folder = [], [], ''
+    for line in text.splitlines():
+        if line.startswith('项目目录　'):
+            folder = line.removeprefix('项目目录　').strip()
+        elif line.startswith('入库表　'):
+            tables.append(line.removeprefix('入库表　').strip())
+        else:
+            purpose.append(line)
+    purpose = '\n'.join(purpose).strip()
+    if purpose and tables:
+        return None
+    data = analyze(content, entry, project, title, purpose=purpose, manual_tables=tables,
+                   project_hint=folder if local and not tables else '')
+    data['project'] = folder
+    return data
 
 
 def get(conn, version_id):
@@ -170,6 +206,8 @@ def created(conn, task_id, data):
         JOIN maintenance_policies p ON p.task_id=t.id WHERE t.id=?''',(task_id,)).fetchone()
     if row:
         text = render(data, row['trigger_type'], row['trigger_config'])
+        if len(text) > 500:
+            raise ValueError('补全后的目录、表名和说明超过 500 字，请精简后保存')
         conn.execute('UPDATE tasks SET description=? WHERE id=?',(text, task_id))
         put(conn, row['active_version_id'], data)
 

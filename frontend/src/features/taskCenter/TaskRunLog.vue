@@ -62,7 +62,8 @@ onBeforeUnmount(() => controller?.abort())
 
 <style scoped>
 .task-log {
-  --host-border: var(--border); --host-soft: var(--surface); --host-text: var(--ink); --host-muted: var(--muted);
+  --host-border: transparent; --host-soft: #17231c; --host-text: #eff9f1; --host-muted: var(--muted);
+  --host-log-error: #ffb59c;
   --control-focus: var(--brand); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px;
   background: var(--surface-subtle); overflow-wrap: anywhere; font-size: 13px;
 }
@@ -71,6 +72,8 @@ onBeforeUnmount(() => controller?.abort())
 .log-caption button { margin-left: auto; }
 .task-log p { margin: 0; color: var(--muted); }
 .task-log > pre, .task-log :deep(.run-log) { margin: 0; max-height: 300px; padding: 12px; overflow: auto; overscroll-behavior: contain;
-  border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
-.task-log > .log-error, .task-log p[role="alert"] { color: #a53721; }
+  border: 0; border-radius: 8px; background: var(--host-soft); color: var(--host-text); color-scheme: dark;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-log > .log-error { color: var(--host-log-error); }
+.task-log p[role="alert"] { color: #a53721; }
 </style>

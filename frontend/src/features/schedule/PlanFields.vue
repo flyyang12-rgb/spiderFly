@@ -102,7 +102,7 @@ onBeforeUnmount(invalidate)
             <time :datetime="times[0]" :title="firstTime.label"><span v-if="firstTime.compact" class="short-date">{{ firstTime.compact }}</span><span :class="{ 'long-date': firstTime.compact }">{{ firstTime.label }}</span></time>
             {{ creating ? '首次执行' : '下次执行' }}
           </span>
-          <span v-if="!enabled || loading || firstTime"> · </span>未来 5 次
+          <span :class="{ 'more-times': !enabled || loading || firstTime }"><span v-if="!enabled || loading || firstTime"> · </span>未来 5 次</span>
         </summary>
         <ol v-if="times.length"><li v-for="point in times" :key="point">{{ formatTime(point) }}</li></ol>
       </details>
@@ -130,6 +130,9 @@ onBeforeUnmount(invalidate)
 .plan-times { container-type: inline-size; }
 .plan-times time { color: var(--brand-strong); font-weight: 500; }
 .plan-times .short-date { display: none; }
+@container (max-width: 248px) {
+  .plan-times .more-times { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 @container (max-width: 300px) {
   .plan-times .short-date { display: inline; }
   .plan-times .long-date { display: none; }

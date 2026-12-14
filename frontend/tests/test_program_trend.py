@@ -64,6 +64,8 @@ def check(browser, url, password):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.goto(url)
+    page.get_by_role('button',name='运行中心',exact=True).click()
+    page.get_by_role('button',name='程序统计',exact=True).click()
     area = page.locator('.queue-overview')
     chart = page.locator('.usage-chart')
     tip = page.get_by_role('tooltip')
