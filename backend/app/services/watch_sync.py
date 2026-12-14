@@ -7,7 +7,7 @@ import time
 from uuid import uuid4
 
 from .. import ai_settings, database as db
-from .yingdao_read import Client, CN, Unavailable
+from .yingdao_read import Client, CN, Unavailable, scheduled_plans
 
 _clients = {}
 _lock = threading.RLock()
@@ -128,6 +128,28 @@ def sync_plans(owner, watches):
                     conn.execute("UPDATE automation_watches SET plan_error='计划暂未同步' WHERE id=?", (watch['id'],))
 
 
+def _plan_results(conn, row, today):
+    # Cloud jobs lack a schedule ID. Only a unique trigger time can identify
+    # a plan. The drawer still provides the complete application history.
+    by_time = {}
+    for plan in row['plans']:
+        plan.update(latest=None, failures=0)
+        clock = plan['clock']
+        if clock:
+            by_time[clock] = None if clock in by_time else plan
+    if not any(by_time.values()):
+        return
+    for job in conn.execute("""SELECT * FROM automation_jobs WHERE watch_id=? AND triggered IS NOT NULL
+            ORDER BY coalesce(started,triggered) DESC,triggered DESC""", (row['id'],)):
+        plan = by_time.get(job['triggered'][11:16])
+        if plan is None:
+            continue
+        if plan['latest'] is None:
+            plan['latest'] = dict(job)
+        if job['state'] == 'failed' and (job['started'] or job['triggered'])[:10] == today:
+            plan['failures'] += 1
+
+
 def watch_rows(owner):
     rows = db.fetch_all('SELECT * FROM automation_watches WHERE owner=? ORDER BY id DESC', (owner,))
     today = datetime.now(CN).date().isoformat()
@@ -135,7 +157,9 @@ def watch_rows(owner):
         for row in rows:
             row.pop('owner')
             row['origin'] = 'cloud'
-            row['plans'] = json.loads(row.pop('plans_json'))
+            row['plans'] = list(scheduled_plans(json.loads(row.pop('plans_json'))))
+            if len(row['plans']) > 1:
+                _plan_results(conn, row, today)
             row['tables'] = json.loads(row.pop('tables_json'))
             last = conn.execute("""SELECT * FROM automation_jobs WHERE watch_id=?
                     ORDER BY coalesce(started,triggered) DESC,triggered DESC LIMIT 1""", (row['id'],)).fetchone()

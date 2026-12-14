@@ -120,6 +120,66 @@ class LocalAutomationBrowserTests(unittest.TestCase):
     def refresh(self):
         self.page.get_by_role('button', name='刷新', exact=True).click()
 
+    def test_setup_link_opens_my_automations_and_shows_desktop_without_agent(self):
+        self.page.route('**/api/local-automations*',lambda r:r.fulfill(status=409,
+            json=dict(detail='请在这台电脑连接 Agent 后刷新')))
+        self.page.route('**/api/my-automations',lambda r:r.fulfill(json=dict(
+            connected=False,personal_desktop=True,personal_available=True,watches=[])))
+        desktop = dict(watches=[dict(id='personal-test',name='本机日报',origin='personal',project='',tables=[],
+            failures=0,latest=None,plans=[dict(name='每日',enabled=True,frequency='每日')])])
+        self.page.route('**/api/my-automations/personal-apps',lambda r:r.fulfill(json=desktop))
+        self.page.goto(self.url+'/?from=setup#my-automations')
+        expect(self.page.get_by_text('本机日报',exact=True)).to_be_visible()
+        expect(self.page.locator('.auto-note').filter(has_text='连接 Agent')).to_have_count(0)
+        desktop['watches']=[]
+        self.refresh()
+        expect(self.page.get_by_text('本机日报',exact=True)).not_to_be_visible()
+        self.page.get_by_role('button',name='Codex 0').click()
+        expect(self.page.locator('.auto-note').filter(has_text='连接 Agent')).to_be_visible()
+
+    def test_setup_download_and_automatic_return_without_agent(self):
+        overview = dict(connected=False,personal_desktop=False,personal_available=False,watches=[])
+        self.page.route('**/api/local-automations*',lambda r:r.fulfill(status=409,
+            json=dict(detail='请在这台电脑连接 Agent 后刷新')))
+        self.page.route('**/api/my-automations',lambda r:r.fulfill(json=overview))
+        self.page.route('**/api/my-automations/personal-apps',lambda r:r.fulfill(json=dict(watches=[dict(
+            id='personal-lan',origin='personal',name='本机配置成功后的日报',project='',tables=[],latest=None,failures=0,
+            plans=[dict(name='晨报',frequency='每日',clock='09:00')])])))
+        # Native browser downloads can bypass page.route. Exercise the real handler with a harmless fixture.
+        package = STAGE / 'test-download.bin'
+        package.write_bytes(b'synthetic download only')
+        self.stack.enter_context(patch('app.api.yingdao_desktop.SETUP',package))
+        self.refresh()
+        panel = self.page.locator('.setup-panel')
+        link = panel.get_by_role('link',name='下载配置工具')
+        expect(link).to_have_attribute('href','/api/yingdao-lan/download')
+        expect(self.page.locator('.auto-note').filter(has_text='连接 Agent')).to_have_count(0)
+        self.page.get_by_role('button',name='Codex 0').click()
+        expect(panel).to_have_count(0)
+        self.page.get_by_role('button',name='影刀 0').click()
+        for width in (320,1440):
+            self.page.set_viewport_size({'width':width,'height':845})
+            expect(link).to_be_visible()
+            self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width+1)
+            self.page.screenshot(path=str(STAGE/f'setup-first-{width}.png'))
+        with self.page.expect_download() as event:
+            link.click()
+        download = event.value
+        self.assertEqual(download.suggested_filename,'SpiderFly-Yingdao.exe')
+        self.assertEqual(download.path().read_bytes(),b'synthetic download only')
+        expect(panel).to_contain_text('SpiderFly-Yingdao.exe')
+        expect(self.page.locator('.auto-row')).to_have_count(0)
+        overview.update(personal_desktop=True,personal_available=True)
+        self.page.clock.fast_forward(3000)
+        expect(self.page.get_by_text('本机配置成功后的日报', exact=True)).to_be_visible()
+        expect(panel).to_have_count(0)
+        self.page.get_by_role('button',name='自动化设置').click()
+        dialog = self.page.get_by_role('dialog',name='自动化设置')
+        expect(dialog.get_by_role('link',name='下载配置工具')).to_have_attribute('download','SpiderFly-Yingdao.exe')
+        expect(dialog.locator('.desktop-setup p')).to_have_text('换网后无法读取时，用工具修复。')
+        expect(dialog).to_contain_text('HTTPS')
+        self.page.screenshot(path=str(STAGE/'setup-configured.png'),animations='disabled')
+
     def test_every_role_can_open_and_read_local_automations(self):
         for role in ('operator', 'admin', 'super_admin'):
             with self.subTest(role=role):
@@ -198,9 +258,21 @@ class LocalAutomationBrowserTests(unittest.TestCase):
             self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), width)
         self.assertFalse(any('/feishu' in url for url in calls))
 
-    def test_settings_only_connect_shadowbot_cloud(self):
+    def test_settings_offer_installer_and_keep_cloud_credentials_separate(self):
+        expect(self.page.locator('.setup-panel')).to_have_count(0)
         self.page.get_by_role('button',name='自动化设置').click()
         dialog = self.page.get_by_role('dialog', name='自动化设置')
+        expect(dialog.get_by_role('link',name='下载配置工具')).to_have_attribute('href','/api/yingdao-lan/download')
+        hint = dialog.locator('.desktop-setup p')
+        expect(hint).to_have_text('本机免配置，其他电脑运行一次即可。')
+        for width in (320,390,520,1440):
+            self.page.set_viewport_size({'width':width,'height':900})
+            self.assertTrue(hint.evaluate('e=>e.offsetHeight<=parseFloat(getComputedStyle(e).lineHeight)+1'))
+            self.assertTrue(dialog.evaluate('e=>e.scrollWidth<=e.clientWidth+1'))
+            if width==320:
+                self.page.screenshot(path=str(STAGE/'settings-320.png'),animations='disabled')
+        expect(dialog).not_to_contain_text('HTTPS')
+        self.page.screenshot(path=str(STAGE/'setup-controller.png'),animations='disabled')
         expect(dialog.get_by_label('Access Key ID')).to_be_visible()
         expect(dialog.get_by_label('Access Key Secret')).to_be_visible()
         link = dialog.get_by_role('link', name='去影刀查看密钥')
@@ -220,18 +292,7 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.keyboard.press('Escape')
         expect(dialog).not_to_be_visible()
 
-    def paste_reference(self, form, key):
-        link = form.get_by_label('应用链接')
-        link.evaluate("""(el, key) => {
-            const clipboardData = new DataTransfer()
-            clipboardData.setData('text/plain', 'https://example.test/app/' + key)
-            el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles:true, cancelable:true }))
-        }""",key)
-        expect(link).to_have_value('已识别应用')
-        expect(form.get_by_placeholder('应用 UUID')).to_have_count(0)
-        self.assertNotIn(key, form.inner_text())
-
-    def test_draft_survives_settings_and_link_never_submits(self):
+    def test_manual_project_survives_settings_and_application_requires_directory(self):
         from urllib.parse import parse_qs, urlparse
         path = r'D:\项目\订单 & 退款'
         uid = 'a5b9f86d-c79d-477b-a30f-8ba2cdc34f43'
@@ -240,22 +301,38 @@ class LocalAutomationBrowserTests(unittest.TestCase):
             state['connected'] = True
             route.fulfill(json={'connected': True})
         self.page.route('**/api/my-automations', lambda r: r.fulfill(json=state))
-        self.page.route('**/api/my-automations/projects', lambda r: r.fulfill(json=[]))
+        project_requests=[]
+        def projects(route):
+            project_requests.append(route.request.url)
+            route.fulfill(json=[path])
+        self.page.route('**/api/my-automations/projects',projects)
+        self.page.route('**/api/my-automations/recognize',lambda r:r.fulfill(
+            json=dict(tables=['自动候选表'],source='AGENTS.md',partial=False)))
         self.page.route('**/api/my-automations/connect', connect)
         self.page.route('**/api/my-automations/apps', lambda r: r.fulfill(json=[dict(name='日报', id=uid)]))
         self.page.get_by_role('button', name='新增关注', exact=True).first.click()
         form = self.page.locator('#watch-edit')
-        name = form.locator('#watch-name')
-        form.get_by_role('button',name='手动添加').click()
         project = form.locator('#watch-path')
         tables = form.locator('#watch-tables')
-        name.fill('手动输入的名称')
-        self.paste_reference(form, uid)
+        expect(form.locator('input#watch-path')).to_be_editable()
+        expect(form.get_by_text('手动添加', exact=True)).to_have_count(0)
+        expect(form.get_by_label('应用链接')).to_have_count(0)
+        expect(form.locator('.ui-select')).to_have_count(0)
+        expect(self.page.get_by_role('button',name='保存',exact=True)).to_be_disabled()
+        for width in (320,390,1440):
+            self.page.set_viewport_size({'width':width,'height':900})
+            self.assertTrue(form.evaluate('el=>el.scrollWidth<=el.clientWidth+1'))
+            self.assertTrue(form.locator('.app-copy p').evaluate('el=>el.offsetHeight<=parseFloat(getComputedStyle(el).lineHeight)+1'))
+            self.page.screenshot(path=str(STAGE/f'watch-new-{width}.png'),animations='disabled')
         project.fill('相对目录')
         link = form.get_by_role('link', name='试打开')
         expect(link).to_have_count(0)
+        self.page.clock.fast_forward(700)
+        self.assertEqual(project_requests,[])
         project.fill(path)
         tables.fill('订单、退款')
+        self.page.clock.fast_forward(700)
+        expect(form.get_by_text('查看识别结果')).to_be_visible()
         expect(link).to_be_visible()
         parsed = urlparse(link.get_attribute('href'))
         self.assertEqual((parsed.scheme, parsed.netloc, parse_qs(parsed.query)), ('codex','new',{'path':[path]}))
@@ -271,42 +348,117 @@ class LocalAutomationBrowserTests(unittest.TestCase):
             if save:
                 settings.get_by_label('Access Key ID').fill('fake-id')
                 settings.get_by_label('Access Key Secret').fill('fake-secret')
-                settings.get_by_role('button',name='连接影刀').click()
-                expect(form.get_by_text('从目录选择')).to_be_visible()
+                self.page.get_by_role('dialog',name='自动化设置').get_by_role('button',name='连接影刀').click()
+                expect(form.get_by_role('combobox',name='选择影刀应用')).to_be_visible()
+                expect(form.get_by_role('combobox')).to_have_count(1)
+                expect(form.get_by_text('手动添加', exact=True)).to_have_count(0)
+                expect(form.get_by_text('最近项目', exact=True)).to_have_count(0)
             else:
                 self.page.keyboard.press('Escape')
-            expect(name).to_have_value('手动输入的名称')
-            expect(form.get_by_label('应用链接')).to_have_value('已识别应用')
             expect(project).to_have_value(path)
             expect(tables).to_have_value('订单、退款')
+        self.assertEqual(len(project_requests),1)
         self.assertFalse(database.fetch_all('SELECT id FROM automation_watches'))
         self.page.keyboard.press('Escape')
         self.page.get_by_role('button',name='新增关注',exact=True).first.click()
         expect(form.locator('#watch-tables')).to_have_value('')
         expect(link).to_have_count(0)
 
+    def test_table_recognition_keeps_the_typed_path_for_a_lan_folder(self):
+        path = r'D:\项目\本机合成测试'
+        folder = STAGE / '本机合成测试'
+        folder.mkdir(exist_ok=True)
+        (folder/'AGENTS.md').write_text('## 入库表\n- 示例.业务.订单\n',encoding='utf-8')
+        self.page.route('**/api/my-automations/projects',lambda r:r.fulfill(json=[]))
+        self.page.get_by_role('button',name='新增关注',exact=True).first.click()
+        form = self.page.locator('#watch-edit')
+        project = form.get_by_label('Codex 项目目录')
+        project.fill(path)
+        self.page.clock.fast_forward(700)
+        expect(form.get_by_role('button',name='识别',exact=True)).to_have_count(0)
+        with self.page.expect_file_chooser(timeout=4000) as chooser:
+            form.get_by_role('button',name='选择文件夹',exact=True).click()
+        chooser.value.set_files(str(folder))
+        expect(form.locator('#watch-tables')).to_have_value('示例.业务.订单')
+        expect(self.page.get_by_role('dialog',name='识别结果')).to_have_count(0)
+        expect(project).to_have_value(path)
+
+    def test_auto_tables_switch_clear_and_ignore_late_result(self):
+        paths = [r'D:\项目\订单', r'D:\项目\库存', r'D:\项目\空项目', r'D:\项目\无权限']
+        sent, pending = [], []
+        def recognize(route):
+            path = route.request.post_data_json['project']
+            sent.append(path)
+            if path == paths[0]:
+                pending.append(route)
+            elif path == paths[3]:
+                route.fulfill(status=409,json={'detail':'目录已变更'})
+            else:
+                route.fulfill(json=dict(tables=['库存明细'] if path==paths[1] else [],partial=False,source='AGENTS.md'))
+        self.page.route('**/api/my-automations/projects',lambda r:r.fulfill(json=paths))
+        self.page.route('**/api/my-automations/recognize',recognize)
+        self.page.get_by_role('button',name='新增关注',exact=True).first.click()
+        form = self.page.locator('#watch-edit')
+        project,box = form.locator('#watch-path'), form.locator('#watch-tables')
+        project.fill(paths[1])
+        project.fill(paths[0])
+        self.page.clock.fast_forward(650)
+        for _ in range(50):
+            if pending: break
+            self.page.wait_for_timeout(20)
+        self.assertEqual(sent,[paths[0]])
+        project.fill('d:/项目/库存/')
+        self.page.clock.fast_forward(650)
+        expect(box).to_have_value('库存明细')
+        self.assertEqual(sent,paths[:2])
+        pending[0].fulfill(json=dict(tables=['过期表'],partial=False,source='AGENTS.md'))
+        expect(box).to_have_value('库存明细')
+        project.fill(paths[2])
+        expect(box).to_have_value('')
+        self.page.clock.fast_forward(650)
+        expect(form.get_by_text('项目不涉及数据表')).to_be_visible()
+        box.fill('手填内容')
+        project.fill(paths[3])
+        self.page.clock.fast_forward(650)
+        expect(form.get_by_role('button',name='选择文件夹')).to_be_visible()
+        project.fill('')
+        expect(box).to_have_value('手填内容')
+        expect(form.get_by_role('button',name='选择文件夹')).to_have_count(0)
+        self.assertFalse(database.fetch_all('SELECT id FROM automation_watches'))
+
     def test_add_preview_edit_remove(self):
         path = r'D:\项目\订单同步'
         calls = []
+        self.page.route('**/api/my-automations',lambda r:r.fulfill(json=dict(connected=True,watches=[])))
+        self.page.route('**/api/my-automations/apps',lambda r:r.fulfill(json=[dict(
+            id='a5b9f86d-c79d-477b-a30f-8ba2cdc34f43',name='订单同步')]))
         self.page.route('**/api/my-automations/projects',lambda route:route.fulfill(json=[path]))
         def preview(route):
             calls.append(1)
             route.fulfill(json={'tables':['订单', '退款'], 'source':'AGENTS.md', 'partial':False})
         self.page.route('**/api/my-automations/recognize',preview)
+        self.refresh()
         self.page.get_by_text('新增关注',exact=True).first.click()
         form = self.page.locator('#watch-edit')
-        form.get_by_role('button',name='手动添加').click()
-        form.get_by_placeholder('应用名称',exact=True).fill('订单同步')
-        self.paste_reference(form,'a5b9f86d-c79d-477b-a30f-8ba2cdc34f43')
-        form.locator('.ui-select button').first.click()
-        self.page.get_by_role('option',name=path).click()
+        form.get_by_role('combobox',name='选择影刀应用').click()
+        self.page.get_by_role('option',name='订单同步',exact=True).click()
+        self.page.unroute('**/api/my-automations')
+        expect(form.locator('input#watch-path')).to_be_editable()
+        project = form.locator('#watch-path')
+        project.fill(path)
         box = form.locator('textarea')
+        expect(box).to_have_value('订单、退款')
+        expect(self.page.get_by_role('dialog',name='识别结果')).to_have_count(0)
+        self.assertEqual(len(calls),1)
+        self.page.screenshot(path=str(STAGE/'watch-auto-tables.png'),animations='disabled')
+        project.fill('')
+        expect(box).to_have_value('')
+        project.fill(path)
         box.fill('原表')
-        self.assertFalse(calls)
-        form.get_by_text('重新识别').click()
+        form.get_by_text('查看识别结果').click()
         self.page.get_by_text('保留原文').click()
         expect(box).to_have_value('原表')
-        form.get_by_text('重新识别').click()
+        form.get_by_text('查看识别结果').click()
         expect(self.page.get_by_text('采用表名')).to_be_visible()
         self.page.screenshot(path=str(STAGE/'preview.png'), animations='disabled')
         self.page.get_by_text('采用表名').click()
@@ -316,7 +468,14 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         expect(row).to_be_visible()
         expect(row.get_by_text('打开项目')).to_have_attribute('href','codex://new?path=D%3A%5C%E9%A1%B9%E7%9B%AE%5C%E8%AE%A2%E5%8D%95%E5%90%8C%E6%AD%A5')
         row.locator('.auto-title').click()
+        directory = self.page.locator('.automation-drawer .project-name')
+        expect(directory).to_have_text('订单同步')
+        expect(directory).to_have_attribute('title', path)
+        self.page.locator('.automation-drawer').screenshot(path=str(STAGE/'project-detail.png'))
         self.page.get_by_text('编辑关注').click()
+        expect(form.locator('input#watch-path')).to_have_value(path)
+        expect(form.get_by_role('combobox')).to_have_count(0)
+        self.page.screenshot(path=str(STAGE/'watch-edit.png'),animations='disabled')
         box.fill('单表')
         self.page.get_by_role('button',name='保存',exact=True).click()
         expect(row.get_by_text('单表')).to_be_visible()
@@ -340,9 +499,71 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.get_by_role('option',name='业务日报',exact=True).click()
         self.assertNotIn(uuid[:8], form.inner_text())
         expect(self.page.get_by_role('button',name='保存',exact=True)).to_be_enabled()
+        expect(form.get_by_role('combobox')).to_have_count(1)
+        expect(form.locator('input#watch-path')).to_be_editable()
         self.page.screenshot(path=str(STAGE/'connected.png'),animations='disabled')
         self.page.keyboard.press('Escape')
         expect(form).not_to_be_visible()
+
+    def test_two_daily_triggers_sort_by_schedule_and_show_separate_results(self):
+        early = dict(job_uuid='one',state='success',started='2026-12-02T16:45:00+08:00')
+        late = dict(job_uuid='two',state='failed',started='2026-12-02T16:32:00+08:00')
+        common = dict(origin='personal',project='',tables=['缺补单'],failures=0,selection='desktop')
+        app = dict(common,id='first',name='企微收发缺补单（微）',latest=early,plans=[
+            dict(id='p1',frequency='每日',name='缺补单',rule='0 30 16 * * ?',clock='16:30',latest=late),
+            dict(id='p2',frequency='每日',name='缺补单',rule='0 0 11 * * ?',clock='11:00',latest=early)])
+        items = [app]
+        for i,clock in enumerate(['11:40','08:20','11:30','09:05','10:05','09:50','17:33']):
+            items.append(dict(common,id=str(i),name='日报 '+str(i),latest=None,
+                              plans=[dict(name='日报',frequency='每日',clock=clock)]))
+        self.page.route('**/api/my-automations',lambda r:r.fulfill(json=dict(connected=False,personal_available=True,
+                        personal_desktop=True,watches=[])))
+        self.page.route('**/api/my-automations/personal-apps',lambda r:r.fulfill(json=dict(watches=items)))
+        self.page.route('**/api/local-automations**',lambda r:r.fulfill(status=409,json={'detail':'请连接 Agent'}))
+        self.refresh()
+        self.page.get_by_role('button',name='影刀 9').click()
+        rows=self.page.locator('.auto-row')
+        clocks=['08:20','09:05','09:50','10:05','11:00','11:30','11:40','16:30','17:33']
+        expect(rows.locator('time')).to_have_text(['每日 '+c for c in clocks])
+        pair=rows.filter(has_text=app['name'])
+        expect(pair.locator('.run-badge')).to_have_text(['成功','失败'])
+        expect(pair.locator('.auto-tables')).to_have_text(['缺补单','缺补单'])
+        self.page.screenshot(path=str(STAGE/'schedule-list.png'),animations='disabled')
+        pair.first.locator('.auto-title').click()
+        detail=self.page.get_by_role('dialog')
+        expect(detail).to_contain_text('每日 11:00')
+        expect(detail).not_to_contain_text('每日 16:30')
+        expect(detail).to_contain_text('16:45')
+        self.page.keyboard.press('Escape')
+        self.page.get_by_role('button',name='计划运行时间，升序').click()
+        expect(rows.locator('time')).to_have_text(['每日 '+c for c in reversed(clocks)])
+        self.page.locator('.auto-fail').click()
+        expect(rows).to_have_count(1)
+        expect(rows.locator('time')).to_have_text('每日 16:30')
+        self.page.get_by_role('button',name='每日',exact=True).click()
+        items.append(dict(common,id='event',name='收到邮件',latest=early,plans=[dict(frequency='不定时',rule='邮件')]))
+        self.refresh()
+        expect(rows).to_have_count(9)
+        self.page.get_by_role('button',name='全部周期').click()
+        expect(rows.last.locator('time')).to_have_text('邮件')
+        self.page.get_by_role('button',name='计划运行时间，降序').click()
+        expect(rows.last.locator('time')).to_have_text('邮件')
+
+    def test_cloud_fixed_clock_without_cron_sorts_before_later_personal_trigger(self):
+        cloud = dict(origin='cloud', id=8, name='早报', project='', failures=0, tables=[],
+                     latest=dict(state='success', started='2026-12-03T13:00:00+08:00'),
+                     plans=[dict(frequency='每日', rule='', clock='08:35')])
+        personal = dict(origin='personal', id='personal-test', name='库存', project='', failures=0, tables=[],
+                        latest=None, plans=[dict(frequency='每日', clock='09:00')])
+        self.page.route('**/api/my-automations', lambda r: r.fulfill(
+            json=dict(connected=True, personal_available=True, watches=[cloud])))
+        self.page.route('**/api/my-automations/personal-apps', lambda r: r.fulfill(json=dict(watches=[personal])))
+        self.refresh()
+        self.page.get_by_role('button', name='影刀 2').click()
+        rows = self.page.locator('.auto-row')
+        expect(rows.locator('time')).to_have_text(['每日 08:35', '每日 09:00'])
+        expect(rows.first).to_contain_text('云触发器')
+        expect(rows.first.locator('.run-badge')).to_have_text('成功')
 
     def test_personal_switch_is_automatic_and_independent_of_cloud(self):
         app='b7c3989c-eb10-4902-b486-c98015573052'
@@ -362,6 +583,8 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         item.get_by_role('button', name='绑定项目', exact=True).click()
         binding = self.page.get_by_role('dialog', name='关联项目')
         expect(binding).to_contain_text('订单每日采集')
+        expect(binding.locator('input#watch-path')).to_be_editable()
+        expect(binding.get_by_role('combobox')).to_have_count(0)
         self.page.keyboard.press('Escape')
         expect(binding).not_to_be_visible()
         item.locator('.auto-title').click()
@@ -381,7 +604,8 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.refresh()
         expect(item.locator('.run-badge')).to_have_text('失败')
         expect(item).to_contain_text('已停用')
-        expect(item.locator('time')).to_have_attribute('datetime','2026-11-01T08:00:00+08:00')
+        expect(item.locator('time')).to_have_attribute('datetime','08:00')
+        expect(item.locator('time')).to_have_attribute('title','最近运行 2026-11-01 08:00')
         desktop['watches']=[]
         self.refresh()
         expect(rows).to_have_count(1)
@@ -413,6 +637,32 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         expect(item.locator('.run-badge')).to_have_text('失败')
         expect(self.page.get_by_text('个人触发器暂不可用',exact=True)).to_have_count(0)
 
+    def test_cloud_history_only_today_in_shanghai(self):
+        old = dict(job_uuid='old', state='failed', reason='昨日错误', started='2026-12-02T15:59:59Z')
+        today = dict(job_uuid='now', state='success', started='2026-12-02T16:00:00Z')
+        cloud = dict(origin='cloud', id=8, name='补单', project='', tables=[], plans=[],
+                     synced_at='2026-12-03T07:00:00+08:00', latest=old, failures=0)
+        self.page.route('**/api/my-automations', lambda r: r.fulfill(json=dict(connected=True, watches=[cloud])))
+        runs = [old]
+        self.page.route('**/api/my-automations/8/history*', lambda r: r.fulfill(json=dict(runs=runs, more=True)))
+        self.refresh()
+        self.page.get_by_text('补单', exact=True).click()
+        drawer = self.page.locator('.automation-drawer')
+        expect(drawer).to_contain_text('今日暂无运行记录')
+        expect(drawer).not_to_contain_text('昨日错误')
+        expect(drawer).not_to_contain_text('复制异常')
+        expect(drawer).not_to_contain_text('更早记录')
+        self.page.keyboard.press('Escape')
+        cloud['latest'] = today
+        runs.insert(0, today)
+        self.refresh()
+        self.page.get_by_text('补单', exact=True).click()
+        expect(drawer.locator('article')).to_have_count(1)
+        expect(drawer.locator('article')).to_contain_text('2026-12-03 00:00')
+        expect(drawer).not_to_contain_text('更早记录')
+        self.page.clock.fast_forward(16 * 3600 * 1000)
+        expect(drawer).to_contain_text('今日暂无运行记录')
+
     def test_mixed_layout_and_logs(self):
         rows = []
         for n, name in enumerate(['订单每日采集', '商品经营明细', '上架状态同步', '月末对账', '每周库存快照']):
@@ -422,7 +672,14 @@ class LocalAutomationBrowserTests(unittest.TestCase):
                              plans=[dict(name=name,frequency=['每日','每日','不定时','每月','每周'][n])],failures=1 if n in [0,1] else 0))
         self.page.route('**/api/my-automations',lambda r:r.fulfill(json={'connected':True,'watches':rows}))
         self.page.route('**/api/my-automations/2/history*',lambda r:r.fulfill(json={'runs':[rows[1]['latest']],'more':False}))
-        self.page.route('**/api/my-automations/2/jobs/*/logs*',lambda r:r.fulfill(json={'logs':[dict(level='ERROR',text='模拟日志输出')],'more':False}))
+        def cloud_logs(route):
+            first = 'page=1' in route.request.url
+            lines = [dict(time='08:36:09', text='执行结束'), dict(time='08:36:02', level='ERROR', text='模拟日志输出')] if first else [
+                dict(time='08:35:36', text='采集数据'), dict(time='12/03/2026 08:34:59', text='开始执行'),
+                dict(time='12/02/2026 23:59:59', text='昨天')]
+
+            route.fulfill(json=dict(logs=lines, more=True))
+        self.page.route('**/api/my-automations/2/jobs/*/logs*', cloud_logs)
         self.refresh()
         expect(self.page.locator('.auto-row')).to_have_count(7)
         expect(self.page.locator('#automation-issues')).to_contain_text('2')
@@ -448,7 +705,11 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         expect(self.page.locator('.auto-row')).to_have_count(2)
         self.page.get_by_text('商品经营明细',exact=True).click()
         self.page.get_by_text('查看日志',exact=True).click()
-        expect(self.page.locator('.log pre')).to_contain_text('模拟日志输出')
+        log = self.page.locator('.log pre')
+        expect(log).to_have_text('08:36:02 ERROR 模拟日志输出 08:36:09 执行结束')
+        self.page.get_by_text('更早日志', exact=True).click()
+        expect(log).to_have_text('12/03/2026 08:34:59 开始执行 08:35:36 采集数据 08:36:02 ERROR 模拟日志输出 08:36:09 执行结束')
+        expect(self.page.get_by_text('更早日志', exact=True)).to_have_count(0)
         for hidden in ['UUID','synthetic','example']:
             expect(self.page.get_by_role('dialog')).not_to_contain_text(hidden)
         self.page.screenshot(path=str(STAGE/'detail.png'))

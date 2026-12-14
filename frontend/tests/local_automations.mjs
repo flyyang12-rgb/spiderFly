@@ -100,7 +100,7 @@ try {
     assert.equal(todayPlan(task, now).label, '今日正常')
     assert.equal(todayPlan({ ...task, latest_run: { started_at: null, delivered_at: now.toISOString(), state: { kind: 'review' } }, evaluation: { kind: 'unknown', label: '待确认' } }, now).label, '今日待确认')
   })
-  const { splitTables, projectUrl, watchRow, period, contextText, plainText, planLabel } = await server.ssrLoadModule('/src/features/localAutomations/watches.js')
+  const { splitTables, projectUrl, watchRow, watchRows, codexRow, period, contextText, plainText, planLabel } = await server.ssrLoadModule('/src/features/localAutomations/watches.js')
   const { folderTables } = await server.ssrLoadModule('/src/features/localAutomations/folderTables.js')
   await test('project paths are encoded without injecting a prompt and table names deduplicate', () => {
     const path = 'D:/项目/订单 & 退款'
@@ -112,6 +112,19 @@ try {
     assert.deepEqual(splitTables('订单，退款、订单'), ['订单','退款'])
     assert.equal(period('工作日'), '每周')
     assert.equal(period('单次'), '不定时')
+  })
+  await test('distinct times retain their own status and unassigned cloud errors stay visible', () => {
+    const w = { origin:'cloud', id:1, latest:{state:'failed'}, failures:1, plans:[{frequency:'每日'}, {frequency:'每周'}] }
+    assert.equal(watchRows(w,true)[0].failures,1)
+    w.plans[0].clock = '11:00'
+    w.plans[1] = {frequency:'每周',clock:'16:30',latest:w.latest,failures:1}
+    const [am,pm] = watchRows(w,true)
+    assert.deepEqual(am.periods,['每日'])
+    assert.equal(am.clock,'11:00')
+    assert.equal(am.state.label,'未匹配')
+    assert.equal(pm.state.label,'失败')
+    assert.notEqual(am.key,pm.key)
+    assert.equal(codexRow({source_id:'codex',frequency:'每日',next_run_at:'2026-12-13T16:04:00Z'},{}).clock,'00:04')
   })
   await test('mixed cadences keep today’s failure count after recovery', () => {
     const row = watchRow({ id:1, latest:{state:'success'}, failures:2, plans:[{frequency:'每日'},{frequency:'每周'}] }, true)

@@ -12,6 +12,7 @@ from ..security import ready_user
 from ..services import local_triggers, watch_projects, watch_sync
 from ..services.yingdao_read import Unavailable
 from .local_automations import viewer
+from . import yingdao_desktop
 
 
 def owner(request: Request, response: Response, user=Depends(ready_user)):
@@ -62,8 +63,10 @@ class Watch(Project):
 @router.get('')
 def overview(request: Request, user=Depends(owner)):
     linked = db.fetch_one('SELECT 1 FROM personal_yingdao WHERE owner=?', (user['id'],))
+    local = viewer(request)['can_open_local_apps']
+    remote = not local and yingdao_desktop.source(request) is not None
     return {'connected': bool(linked), 'watches': watch_sync.watch_rows(user['id']),
-            'personal_available': viewer(request)['can_open_local_apps']}
+            'personal_available': local or remote, 'personal_desktop': remote}
 
 
 @router.post('/connect')
@@ -87,15 +90,19 @@ def apps(user=Depends(owner)):
     return [{'id': key, 'name': name} for key, name in items.items()]
 
 
-def _local_only(request):
-    if not viewer(request)['can_open_local_apps']:
-        raise HTTPException(403, '请在运行 SpiderFly 主控的电脑上查看个人触发器')
+def _desktop(request):
+    if viewer(request)['can_open_local_apps']:
+        return None
+    desktop = yingdao_desktop.source(request)
+    if desktop is None:
+        raise HTTPException(403, '请先在当前电脑运行影刀一键配置')
+    return desktop
 
 
 @router.get('/personal-apps')
 def desktop_apps(request: Request, user=Depends(owner)):
-    _local_only(request)
-    scope, directory = read(local_triggers.current)
+    desktop = _desktop(request)
+    scope, directory = read(lambda: local_triggers.current(desktop))
     links = {row['app_uuid']:row for row in db.fetch_all(
         'SELECT * FROM personal_trigger_links WHERE owner=? AND local_scope=?', (user['id'], scope))}
     watches = []
@@ -112,8 +119,8 @@ def desktop_apps(request: Request, user=Depends(owner)):
 
 @router.get('/personal-{scope}-{app:uuid}/jobs/{job}/logs')
 def desktop_logs(request: Request, scope: str, app: UUID, job: UUID, cursor: int = Query(0, ge=0, le=2**31-1)):
-    _local_only(request)
-    return read(lambda: local_triggers.current_logs(scope, str(app), str(job), cursor))
+    desktop = _desktop(request)
+    return read(lambda: local_triggers.current_logs(scope, str(app), str(job), cursor, desktop))
 
 
 def can_read_local(request, user):
@@ -154,10 +161,10 @@ def save(request: Request, body: Watch, user=Depends(owner)):
     uid, app = user['id'], str(body.app_uuid)
     project, tables = str(path) if body.project else '', json.dumps(names, ensure_ascii=False)
     if body.origin == 'personal':
-        _local_only(request)
+        desktop = _desktop(request)
         if not body.selection:
             raise HTTPException(409, '请从当前影刀账号的个人触发器中选择应用')
-        scope, directory = read(lambda: local_triggers.directory(body.selection))
+        scope, directory = read(lambda: local_triggers.directory(body.selection, desktop))
         if app not in directory:
             raise HTTPException(409, '个人触发器已变更，请刷新')
         with db.transaction() as conn:

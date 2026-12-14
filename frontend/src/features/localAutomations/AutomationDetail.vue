@@ -2,14 +2,21 @@
 import { ref, onMounted, computed, onBeforeUnmount, watch } from 'vue'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection'
-import { base, runLogs, timeText, states, plainText, planLabel } from './watches'
+import { base, runLogs, runDay, timeText, states, plainText, planLabel } from './watches'
 import { rejudgeState } from './useLocalAutomations'
+import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import HarnessIcon from './HarnessIcon.vue'
 
 const props = defineProps({ row:Object, rejudgeBusy:String, rejudgeError:String, copying:Boolean, local:Boolean })
 const emit = defineEmits(['close','edit','remove','open','rejudge','expired'])
 const drawer = ref(null), checking = ref(false), removing = ref(false)
 const watchItem = computed(() => props.row.watch)
+const projectName = computed(() => {
+  const path = watchItem.value?.project
+  if (!path) return '未绑定'
+  if (/^[a-z]:[\\/]*$/i.test(path)) return path
+  return path.split(/[\\/]+/).filter(Boolean).at(-1) || path
+})
 const personal = computed(() => watchItem.value?.origin === 'personal')
 const logCursor = ref(0)
 const codex = computed(() => props.row.task)
@@ -36,8 +43,10 @@ async function history(reset = false) {
     let list
     if (watchItem.value) {
       const result = await request(base + '/' + watchItem.value.id + '/history?page=' + page)
-      list = result.runs
-      more.value = result.more
+      const day = watchItem.value.day
+      list = result.runs.filter(run => runDay(run) === day)
+      // Cloud history is ordered by start time (or trigger time), newest first.
+      more.value = result.more && runDay(result.runs.at(-1)) >= day
     } else if (props.local && codex.value.origin !== 'account') {
       const result = await request('/local-automations/codex/tasks/' + encodeURIComponent(codex.value.id) + '/runs?page=' + page)
       list = result.runs.map(run => ({ job_uuid: run.id, started: run.started_at, state: run.state.kind, label: run.state.label }))
@@ -50,6 +59,16 @@ async function history(reset = false) {
     failure.value = e.message
   } finally { busy.value = false }
 }
+function logDay(time, day) {
+  const value = String(time || '').trim()
+  // Cloud timestamps without an offset are Beijing wall times.
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return runDay({ started: value }) || day
+  const us = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/)
+  const iso = value.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/)
+  if (!us && !iso) return day
+  const [year, month, date] = us ? [us[3], us[1], us[2]] : iso.slice(1)
+  return [year, month.padStart(2, '0'), date.padStart(2, '0')].join('-')
+}
 async function readLogs(run, append = false) {
   const token = ++sequence
   if (!append && current.value === run.job_uuid) { current.value = null; checking.value = false; return }
@@ -61,10 +80,18 @@ async function readLogs(run, append = false) {
   try {
     const result = await runLogs(watchItem.value.id, run.job_uuid, logPage.value, logCursor.value)
     if (token !== sequence) return
-    logs.value.push(...result.logs)
+    logMore.value = result.more
+    if (personal.value) {
+      logs.value.push(...result.logs)
+    } else {
+      // Cloud pages arrive newest first, including earlier pages.
+      const day = watchItem.value.day
+      const lines = result.logs.filter(line => logDay(line.time, day) === day)
+      logs.value.unshift(...lines.reverse())
+      if (logDay(result.logs.at(-1)?.time, day) < day) logMore.value = false
+    }
     logCursor.value = result.cursor || 0
     logPage.value++
-    logMore.value = result.more
   } catch (e) {
     if (e.status === 401) emit('expired')
     if (token === sequence) logError.value = e.message
@@ -88,7 +115,11 @@ onBeforeUnmount(() => { sequence++; drawer.value?.close() })
       <p v-if="row.state.hint" class="hint">{{ row.state.hint }}</p>
       <template v-if="watchItem">
         <dl>
-          <dt>项目目录</dt><dd>{{ watchItem.project || '未绑定' }}</dd>
+          <dt>项目目录</dt>
+          <dd class="project-name" :title="watchItem.project || undefined">
+            <WorkspaceIcon v-if="watchItem.project" name="folder"/>
+            <span>{{ projectName }}</span>
+          </dd>
           <dt>关联数据表</dt><dd>{{ watchItem.tables.join('、') || '—' }}</dd>
           <dt>{{ personal ? '触发器' : '定时计划' }}</dt><dd><div v-for="(p,i) in watchItem.plans" :key="i">{{ planLabel(p) }}{{ p.enabled === false && row.state.label !== '已停用' ? '（已停用）' : '' }}</div>
             <span v-if="watchItem.plan_error || !watchItem.plans.length">{{ watchItem.plan_error || '暂无计划记录' }}</span></dd>
@@ -101,11 +132,11 @@ onBeforeUnmount(() => { sequence++; drawer.value?.close() })
         <p v-if="rejudgeError" role="alert">{{ rejudgeError }}</p>
       </template>
       <template v-if="watchItem ? (!personal || runs.length) : (local && codex.origin !== 'account')">
-        <h3>{{ personal ? '最近运行' : '运行记录' }} <small v-if="row.failures && !personal">今日失败 {{ row.failures }} 次</small></h3>
+        <h3>{{ personal ? '最近运行' : row.multiple ? '今日应用运行记录' : watchItem ? '今日运行记录' : '运行记录' }} <small v-if="row.failures && !personal">今日失败 {{ row.failures }} 次</small></h3>
         <p v-if="failure" role="alert">{{ failure }}</p>
-        <p v-else-if="!runs.length">{{ busy ? '正在读取…' : '暂无运行记录' }}</p>
+        <p v-else-if="!runs.length">{{ busy ? '正在读取…' : watchItem ? '今日暂无运行记录' : '暂无运行记录' }}</p>
         <article v-for="run in runs" :key="run.job_uuid">
-          <div class="record"><span>{{ timeText(run.started, true) }}</span>
+          <div class="record"><span>{{ timeText(run.started || run.triggered, true) }}</span>
             <span class="run-badge" :class="run.state">{{ states[run.state] || run.label || '待确认' }}</span>
             <button v-if="watchItem" class="plain" :aria-expanded="current===run.job_uuid" @click="readLogs(run)">{{ current === run.job_uuid ? '收起' : '查看日志' }}</button></div>
           <p v-if="run.reason && plainText(run.reason) !== row.state.hint">{{ plainText(run.reason) }}</p>
@@ -126,7 +157,7 @@ onBeforeUnmount(() => { sequence++; drawer.value?.close() })
     </footer>
     <footer v-else>
       <template v-if="watchItem">
-        <button v-if="!personal" class="plain danger" @click="removing=true">取消关注</button>
+        <button v-if="!personal" class="button danger unfollow" @click="removing=true">取消关注</button>
         <button class="button secondary" @click="emit('edit',watchItem)">{{ personal ? '关联项目' : '编辑关注' }}</button>
       </template>
       <button v-else class="button secondary" :disabled="offline || judge.disabled" :title="judge.hint" @click="emit('rejudge',codex)">{{ judge.label }}</button>
@@ -143,7 +174,10 @@ onBeforeUnmount(() => { sequence++; drawer.value?.close() })
 header, footer,.result,.record{display:flex;gap:12px;align-items:center}
 header,footer{padding:18px 24px;border-bottom:1px solid var(--border)}
 footer{border-top:1px solid var(--border);justify-content:flex-end;flex-wrap:wrap;gap:8px}
-footer .danger{margin-right:auto;color:#b13828}
+footer .unfollow{margin-right:auto;background:var(--surface)}
+footer .danger:hover:not(:disabled){background:var(--coral-soft);border-color:#dc9686}
+.project-name{display:flex;align-items:baseline;gap:6px}
+.project-name svg{width:16px;height:16px;flex:none;align-self:flex-start;margin-top:2px;color:var(--muted)}
 section{padding:22px 24px;min-height:0;overflow:auto;overflow-wrap:anywhere}
 h2{flex:1;font-size:var(--workspace-item-title);margin:0;overflow-wrap:anywhere}
 h3{font-size:var(--ui-heading);margin:24px 0 10px}
@@ -160,5 +194,5 @@ article{border-top:1px solid var(--border-soft);padding:13px 0;font-size:14px}
 .log button{margin:6px 10px 0 0}
 pre{max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:13px/1.7 Consolas,monospace}
 a{text-decoration:none}
-@media(max-width:500px){header,footer,section{padding:14px}.record{gap:6px;flex-wrap:wrap}}
+@media(max-width:500px){header,footer,section{padding:14px}footer .button{padding-inline:8px}.record{gap:6px;flex-wrap:wrap}}
 </style>

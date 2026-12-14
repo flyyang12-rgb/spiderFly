@@ -43,6 +43,13 @@ export function useAuth({
 
   const canChangePassword = computed(() => Boolean(me.value) && me.value.role !== 'admin')
 
+  function openPersonalPage() {
+    if (typeof window !== 'undefined' && window.location?.hash === '#my-automations') {
+      view.value = 'local-automations'
+      window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    }
+  }
+
   async function checkAuth() {
     const ticket = ++generation
     authChecking.value = true
@@ -51,6 +58,7 @@ export function useAuth({
       if (!current(ticket)) return
       me.value = user
       changePasswordOpen.value = false
+      openPersonalPage()
       await loadAll()
     } catch (error) {
       if (!current(ticket)) return
@@ -83,6 +91,7 @@ export function useAuth({
       const owner = me.value
       loginForm.password = ''
       view.value = 'overview'
+      openPersonalPage()
       changePasswordOpen.value = false
       await loadAll()
       if (!current(ticket) || me.value !== owner) return

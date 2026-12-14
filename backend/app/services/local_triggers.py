@@ -9,7 +9,7 @@ import threading
 import time
 import subprocess
 
-from .yingdao_read import Unavailable, cadence, identifier, safe, timestamp
+from .yingdao_read import Unavailable, cadence, identifier, safe, scheduled_plans, timestamp
 
 
 def _executable():
@@ -37,11 +37,12 @@ def _query(*args):
     raise Unavailable('暂时无法读取个人触发器，请确认这台电脑的影刀客户端已打开并登录')
 
 
-def _identity(expected=None):
-    info = _query('auth', 'current')
+def _identity(expected=None, desktop=None):
+    info = (desktop.query if desktop else _query)('auth', 'current')
     if not info.get('loggedIn') or not info.get('userId'):
         raise Unavailable('请先在这台电脑登录影刀客户端')
-    key = sha256((platform.node() + '\0' + str(info['userId'])).encode()).hexdigest()
+    machine = 'lan/' + desktop.device if desktop else platform.node()
+    key = sha256((machine + '\0' + str(info['userId'])).encode()).hexdigest()
     if expected is not None and key != expected:
         raise Unavailable('本机影刀账号已变更，请切回原账号')
     return key
@@ -75,6 +76,8 @@ def _plans(items):
             'created': timestamp(item.get('createTime')),
             'rule': safe(cron, 130) if cron else {'file':'文件', 'email':'邮件', 'hotkey':'热键'}.get(kind, '')
         })
+    for group in result.values():
+        group['plans'] = list(scheduled_plans(group['plans']))
     return result
 
 
@@ -83,10 +86,10 @@ _reader_lock = threading.RLock()
 _visible_jobs = {}  # Only authorizes log access for the last successful list response.
 
 
-def _app_names(scope, missing, plans):
+def _app_names(scope, missing, plans, desktop=None):
     # Desktop schedule rows can have a null appName. Only keep titles for active trigger apps.
     now_mono = time.monotonic()
-    for app in list(missing):
+    for app in ([] if desktop else list(missing)):
         expires, title = _titles.get((scope, app), (0, ''))
         if expires > now_mono:
             plans[app]['name'] = title
@@ -96,34 +99,39 @@ def _app_names(scope, missing, plans):
             if not missing:
                 return
             try:
-                items = _items(_query('console', 'app', '--app-type', kind, '--page', str(page), '--page-size', '100'))
+                query = desktop.query if desktop else _query
+                items = _items(query('console', 'app', '--app-type', kind, '--page', str(page), '--page-size', '100'))
             except Unavailable:
                 break
             for item in items:
                 app = identifier(item.get('appId'))
                 if app in missing and item.get('appName'):
                     title = safe(item['appName'], 200)
-                    _titles[(scope, app)] = (now_mono + 300, title)
+                    if not desktop:
+                        _titles[(scope, app)] = (now_mono + 300, title)
                     plans[app]['name'] = title
                     missing.discard(app)
             if len(items) < 100:
                 break
 
 
-def directory(expected=None):
+def directory(expected=None, desktop=None):
+    if desktop:
+        return _directory(expected, desktop)
     with _reader_lock:
         return _directory(expected)
 
 
-def _directory(expected):
-    account = _identity(expected)
-    items = _items(_query('console','trigger','list'))
+def _directory(expected, desktop=None):
+    account = _identity(expected, desktop)
+    query = desktop.query if desktop else _query
+    items = _items(query('console','trigger','list'))
     plans = _plans(items)
     missing = {identifier(item.get('appId')) for item in items if not item.get('appName')}
     missing &= plans.keys()
     if missing:
-        _app_names(account, missing, plans)
-    _identity(account)
+        _app_names(account, missing, plans, desktop)
+    _identity(account, desktop)
     return account, plans
 
 
@@ -141,6 +149,11 @@ def _matching_plan(item, plans):
         # Desktop history can expose only sourceName, even when app and plan have the same name.
         name = re.sub(r'^(?:「计划」|【计划】|\[计划\])\s*', '', name)
         matches = [p for p in plans if name and p['name'].casefold() == name]
+    if len(matches) > 1:
+        # Two triggers can share a name, or one rule can list two times. A queued
+        # job can start hours late, so only its trigger/creation time disambiguates.
+        when = timestamp(item.get('triggerTime')) or timestamp(item.get('createTime'))
+        matches = [p for p in matches if when and p['clock'] == when[11:16]]
     if len(matches) != 1:
         return None
     plan = matches[0]
@@ -160,16 +173,22 @@ def _state(item):
     return {2:'success', 3:'failed', 4:'stopped'}.get(item.get('statusCode'), 'unknown')
 
 
-def recent(scope, apps):
+def recent(scope, apps, desktop=None):
     # The CLI lists all tasks newest first, at most 100 per page. Resolve only
-    # applications in the current directory, even on the very first refresh.
+    # trigger times in the current directory, even on the very first refresh.
     latest = {}
-    pending = set(apps)
+    pending = {}
+    for app, info in apps.items():
+        for plan in info['plans']:
+            plan['latest'] = None
+        active = [p for p in info['plans'] if p['enabled']]
+        pending[app] = active or info['plans']
     page = 1
     previous_tail = None
     while pending:
-        data = _query('console', 'task', 'history', '--page', str(page), '--page-size', '100')
-        _identity(scope)
+        query = desktop.query if desktop else _query
+        data = query('console', 'task', 'history', '--page', str(page), '--page-size', '100')
+        _identity(scope, desktop)
         values = _items(data)
         if not values:
             break
@@ -190,31 +209,34 @@ def recent(scope, apps):
             # A deleted plan may have been re-created under its old name.
             if plan['created'] and (created or started) < plan['created']:
                 continue
-            if app in latest and started <= latest[app]['started']:
+            if plan['latest'] and started <= plan['latest']['started']:
                 continue
-            latest[app] = dict(job_uuid=job, started=started, triggered=created,
-                               ended=timestamp(item.get('endTime')), state=_state(item),
-                               reason=safe(item.get('error')), machine='影刀客户端')
-        pending.difference_update(latest)
+            plan['latest'] = dict(job_uuid=job, started=started, triggered=created,
+                                  ended=timestamp(item.get('endTime')), state=_state(item),
+                                  reason=safe(item.get('error')), machine='影刀客户端')
+            if app not in latest or started > latest[app]['started']:
+                latest[app] = plan['latest']
+        oldest = timestamp(values[-1].get('createTime'))
+        for app, remaining in list(pending.items()):
+            pending[app] = [p for p in remaining if not p['latest'] and
+                            (not oldest or not p['created'] or p['created'] <= oldest)]
+            if not pending[app]:
+                del pending[app]
         if not pending or len(values) < int(data.get('pageSize') or 100):
             break
         tail = values[-1].get('taskId')
         if tail and tail == previous_tail:
             raise Unavailable('个人运行记录分页未完成，请刷新')
         previous_tail = tail
-        # No older page can contain a run of a plan created after this page.
-        oldest = timestamp(values[-1].get('createTime'))
-        if oldest:
-            pending = {app for app in pending if any(
-                not p['created'] or p['created'] <= oldest for p in apps[app]['plans'])}
         page += 1
     return latest
 
 
-def logs(scope, job, cursor=0):
-    _identity(scope)
-    data = _query('console', 'task', 'logs', '--task-id', job, '--cursor', str(cursor), '--limit', '100')
-    _identity(scope)
+def logs(scope, job, cursor=0, desktop=None):
+    _identity(scope, desktop)
+    query = desktop.query if desktop else _query
+    data = query('console', 'task', 'logs', '--task-id', job, '--cursor', str(cursor), '--limit', '100')
+    _identity(scope, desktop)
     if identifier(data.get('taskId')) != job or (cursor and data.get('cursorReset')):
         raise Unavailable('个人运行日志已变更，请重新打开')
     entries = [dict(time=safe(row.get('time'), 36), level=safe(row.get('level'), 16),
@@ -225,10 +247,21 @@ def logs(scope, job, cursor=0):
 
 
 def _signature(app):
-    return frozenset((p['id'], p['name'], p['enabled'], p['created']) for p in app['plans'])
+    return frozenset((p['id'], p['name'], p['enabled'], p['created'], p['rule'], p['clock']) for p in app['plans'])
 
 
-def current():
+def _jobs(app):
+    return {p['latest']['job_uuid'] for p in app['plans'] if p.get('latest')}
+
+
+def current(desktop=None):
+    if desktop:
+        scope, apps = directory(desktop=desktop)
+        latest = recent(scope, apps, desktop)
+        _identity(scope, desktop)
+        for key, info in apps.items():
+            info['latest'] = latest.get(key)
+        return scope, apps
     with _reader_lock:
         _visible_jobs.clear()
         try:
@@ -237,7 +270,7 @@ def current():
             for app, info in apps.items():
                 info['latest'] = latest.get(app)
                 if info['latest']:
-                    _visible_jobs[(scope, app)] = (info['latest']['job_uuid'], _signature(info))
+                    _visible_jobs[(scope, app)] = (_jobs(info), _signature(info))
             return scope, apps
         except Exception:
             _visible_jobs.clear()
@@ -245,10 +278,18 @@ def current():
             raise
 
 
-def current_logs(scope, app, job, cursor):
+def current_logs(scope, app, job, cursor, desktop=None):
+    if desktop:
+        _, apps = directory(scope, desktop)
+        if app not in apps:
+            raise Unavailable('当前触发器记录已变更，请刷新')
+        recent(scope, {app:apps[app]}, desktop)
+        if job not in _jobs(apps[app]):
+            raise Unavailable('当前触发器记录已变更，请刷新')
+        return logs(scope, job, cursor, desktop)
     with _reader_lock:
         visible = _visible_jobs.get((scope, app))
-        if not visible or visible[0] != job:
+        if not visible or job not in visible[0]:
             raise Unavailable('当前触发器记录已变更，请刷新')
         _, apps = directory(scope)
         if app not in apps or _signature(apps[app]) != visible[1]:

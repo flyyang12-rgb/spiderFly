@@ -70,7 +70,8 @@ class Watches(unittest.TestCase):
         self.api.side_effect = [{'data':{'dataList':[new], 'hasData':True, 'nextId':35}},
                                 {'data':{'dataList':[old, new], 'hasData':False}},
                                 {'data':[dict(scheduleUuid='a', robotList=[{'robotUuid':self.app}], cronInterface={'type':'week'}),
-                                          dict(scheduleUuid='b', robotList=[{'robotUuid':self.app}], cronInterface={'type':'day'})]},
+                                          dict(scheduleUuid='b', robotList=[{'robotUuid':self.app}],
+                                               cronInterface={'type':'day', 'hour':8, 'minute':35})]},
                                 {'data':{'logs':[{'level':'ERROR','content':'password=never-echo'}]}}]
         sync.sync_one(row)
         sync.sync_plans(1, [row])
@@ -80,7 +81,7 @@ class Watches(unittest.TestCase):
         watch = data['watches'][0]
         self.assertEqual(watch['latest']['state'],'success')
         self.assertEqual(watch['failures'],1)
-        self.assertEqual(len(watch['plans']),2)
+        self.assertEqual([(p['frequency'], p['clock']) for p in watch['plans']], [('每周', ''), ('每日', '08:35')])
         self.assertEqual(len(self.client.get(self.base+'/1/history').json()['runs']),2)
         self.assertEqual(self.client.get(self.base+'/1/jobs/'+str(uuid4())+'/logs').status_code,404)
         logs = self.client.get(self.base+'/1/jobs/'+self.job+'/logs').json()
@@ -221,6 +222,45 @@ class Watches(unittest.TestCase):
         plans[:] = [dict(plan,enabled=False)]
         self.assertEqual(read()['state'],'success')
 
+    def test_same_name_separate_times_and_logs_across_pages(self):
+        from app.services import local_triggers as local
+        template = dict(appId=self.app, appName='补单', name='补单')
+        plans = [dict(template, id='pm', cron='0 30 16 * * ?'), dict(template, id='am', cron='0 11 * * *')]
+        morning = dict(appId=self.app, sourceName='补单', taskId=self.job, createTime='2026-12-04T11:00:17',
+                       startTime='2026-12-04T16:38:00', statusName='completed')
+        late = dict(morning, taskId=str(uuid4()), createTime='2026-12-04T16:30:00',
+                    startTime='2026-12-04T16:33:00', statusName='faulted')
+        unknown = dict(late, taskId=str(uuid4()), createTime='2026-12-05T16:35:00', startTime='2026-12-05T16:40:00')
+        def query(*args):
+            if args == ('auth','current'): return dict(loggedIn=True,userId='fixture')
+            if args == ('console','trigger','list'): return dict(items=plans)
+            if args[:3] == ('console','task','history'):
+                return dict(page=int(args[4]),pageSize=2,items=[unknown,morning] if args[4]=='1' else [late])
+            if args[:3] == ('console','task','logs'): return dict(taskId=args[4],lines=[])
+            raise AssertionError(args)
+        with patch.object(local,'_query',side_effect=query),patch.object(local,'_visible_jobs',{}):
+            scope, apps = local.current()
+            pm, am = apps[self.app]['plans']
+            self.assertEqual([(p['clock'],p['latest']['state']) for p in (am,pm)], [('11:00','success'),('16:30','failed')])
+            for job in (self.job,late['taskId']):
+                self.assertEqual(local.current_logs(scope,self.app,job,0)['logs'],[])
+            with self.assertRaises(yd.Unavailable):
+                local.current_logs(scope,self.app,unknown['taskId'],0)
+            plans[0]['cron'] = '0 30 17 * * ?'
+            with self.assertRaises(yd.Unavailable):
+                local.current_logs(scope,self.app,late['taskId'],0)
+
+    def test_explicit_clock_lists_and_cloud_results(self):
+        times = list(yd.scheduled_plans([dict(rule='0 5 8,16 * * ?'),dict(rule='0 */10 * * * ?')]))
+        self.assertEqual([p['clock'] for p in times], ['08:05','16:05',''])
+        from unittest.mock import Mock
+        jobs = [dict(triggered='2026-12-03T08:05:20', started='2026-12-03T16:07:34', state='failed'),
+                dict(triggered='2026-12-03T16:05:00', started='2026-12-03T16:09:00', state='success')]
+        sync._plan_results(Mock(execute=Mock(return_value=jobs)),{'id':1,'plans':times},'2026-12-03')
+        self.assertEqual([p['failures'] for p in times], [1,0,0])
+        self.assertEqual(times[1]['latest']['state'],'success')
+        self.assertIsNone(times[2]['latest'])
+
     def test_personal_latest_beyond_page_one_and_identity_change_during_paging(self):
         from app.services import local_triggers as local
         other = str(uuid4())
@@ -243,6 +283,25 @@ class Watches(unittest.TestCase):
             with self.assertRaises(yd.Unavailable):
                 local.recent('scope',apps)
             self.assertEqual(query.call_count,2)
+
+    def test_cloud_schedule_detail_clocks(self):
+        rules = [
+            dict(type='week', hour=0, minute=0),
+            dict(type='monthly', hour='09', minute='05'),
+            dict(type='day', hour=24, minute=0),
+            dict(type='day', hour=8, minute=60),
+            dict(type='day', hour=8, nextTime='2026-12-15 08:35:00'),
+            dict(type='day', hour=None, minute='xx'),
+            dict(type='minute', hour=0, minute=10),
+            dict(type='cron', cronExpression='0 5 8,16 * * ?'),
+        ]
+        client = yd.Client('synthetic-key', 'synthetic-secret')
+        schedules = [dict(scheduleUuid=str(i)) for i in range(len(rules))]
+        details = [dict(data=dict(robotList=[dict(robotUuid=self.app)], cronInterface=rule)) for rule in rules]
+        with patch.object(client, 'query', side_effect=[dict(data=schedules), *details]):
+            plans = client.plans(Event())[self.app].values()
+        self.assertEqual([p['clock'] for p in yd.scheduled_plans(plans)],
+                         ['00:00', '09:05', '', '', '', '', '', '08:05', '16:05'])
 
     def test_cadences(self):
         for cron, expected in [('0 7,9 * * *','每日'), ('0 9 * * 1-5','每周'), ('0 9 1 * *','每月')]:

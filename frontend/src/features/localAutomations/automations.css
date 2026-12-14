@@ -12,6 +12,7 @@
 .auto-fail b { padding:0 6px; font-size:12px; border-radius:6px; background:#feeae6; color:#b43927; font-weight:500 }
 .auto-periods .auto-fail[aria-pressed=true] { background:var(--coral-soft); color:#ae3321 }
 .auto-table { background:var(--surface); border-radius:12px; border:1px solid var(--border); overflow:hidden }
+.setup-panel + .auto-table { margin-top:14px }
 .auto-line {
  display:grid; align-items:center; gap:14px; padding:0 22px;
  grid-template-columns:15% minmax(0,1.47fr) minmax(86px,12%) minmax(96px,12%) minmax(0,1fr) 108px;

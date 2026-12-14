@@ -77,6 +77,34 @@ def cadence(rule):
             'monthly': '每月', 'hour': '每日', 'minute': '每日'}.get(kind, '不定时')
 
 
+def _fixed_clock(rule):
+    """Simple cloud schedules supply a local hour and minute without a Cron expression."""
+    if str(rule.get('type') or '').lower() not in ('day', 'daily', 'week', 'weekly', 'month', 'monthly'):
+        return ''
+    hour, minute = (str(rule.get(key, '')).strip() for key in ('hour', 'minute'))
+    if not all(re.fullmatch(r'[0-9]{1,2}', s) for s in (hour, minute)):
+        return ''
+    if int(hour) >= 24 or int(minute) >= 60:
+        return ''
+    return f'{int(hour):02d}:{int(minute):02d}'
+
+
+def scheduled_plans(plans):
+    """Expand explicitly listed clock times, leaving interval/event rules as one row."""
+    for plan in plans:
+        parts = (plan.get('rule') or '').split()
+        if len(parts) in (6, 7):
+            parts = parts[1:6]
+        if len(parts) == 5 and all(re.fullmatch(r'[0-9]{1,2}(?:,[0-9]{1,2})*', s) for s in parts[:2]):
+            minutes, hours = (sorted(set(map(int, s.split(',')))) for s in parts[:2])
+            if hours[-1] < 24 and minutes[-1] < 60:
+                for hour in hours:
+                    for minute in minutes:
+                        yield dict(plan, clock=f'{hour:02d}:{minute:02d}')
+                continue
+        yield dict(plan, clock=plan.get('clock') or '')
+
+
 def rows(data, *names):
     if isinstance(data, list):
         return data
@@ -200,6 +228,7 @@ class Client:
                         result.setdefault(key, {})[uid] = {
                             'name': safe(plan.get('scheduleName') or item.get('scheduleName'), 180),
                             'frequency': cadence(rule), 'rule': safe(rule.get('cronExpress') or rule.get('cronExpression'), 128),
+                            'clock': _fixed_clock(rule),
                         }
             self._cache.update(plans=result, plans_until=time.monotonic() + 1800)
         return self._cache['plans']

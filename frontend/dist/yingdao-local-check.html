@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src http://127.0.0.1:42500/api/v1/triggers; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>本机影刀触发器 · SpiderFly</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f7f9f7;color:#20342e;font:15px/1.65 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}
+main{max-width:1110px;width:92%;margin:6vh auto}
+header,.actions,.bar,nav,.steps{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+header,.bar{justify-content:space-between}
+h1{margin:0;font-size:clamp(24px,3.2vw,32px);letter-spacing:-.04em}
+small,footer,.muted{font-size:13px;color:#526960}
+button,a,input,textarea{font:inherit}
+button,a{display:inline-block;border:1px solid #d8e2db;border-radius:9px;padding:8px 15px;background:white;color:#223931;text-decoration:none;cursor:pointer}
+button:disabled{opacity:.6;cursor:progress}
+a{background:#00873a;color:#fff;border-color:#00873a}
+a:hover{background:#006f30}
+button:hover{background:#edf6ef}
+:focus-visible{outline:3px solid #7dc895;outline-offset:2px}
+section,.sheet{border:1px solid #dae5dd;border-radius:14px;background:#fff;margin:20px 0;overflow:hidden}
+section{padding:23px 24px}
+h2{font-size:18px;margin:0 0 6px}
+p{margin:5px 0 12px}
+.steps{align-items:stretch;gap:22px;margin-top:17px}
+.steps>div{flex:1 1 300px;min-width:0}
+strong,label{display:block;font-weight:600;margin-bottom:6px}
+kbd{font:13px system-ui;background:#f6f8f6;color:#345245;padding:2px 5px;border:1px solid #cddbd1;border-radius:5px}
+textarea,input{border-radius:9px;border:1px solid #d5dfd8;color:inherit;background:white;max-width:100%;padding:9px 12px}
+textarea{display:block;resize:none;width:100%;min-height:86px;border:1px dashed #76ac89;background:#f4faf5}
+#warning{color:#ad400e;margin:8px 0 0}
+nav{gap:4px}
+nav button{font-size:14px;padding:6px 12px;border:0;color:#4b6156}
+nav [aria-pressed=true]{background:#e4f4e8;color:#006f2d;font-weight:600}
+.bar{padding:16px 20px}
+table{border-spacing:0;width:100%;text-align:left;table-layout:fixed}
+th,td{padding:14px 18px;overflow-wrap:anywhere}
+th{font-size:14px;background:#f1f5f1;color:#4f665c;font-weight:500}
+th:nth-child(1),th:nth-child(2){width:30%}
+th:last-child{width:14%}
+td{border-top:1px solid #eaf0eb;font-size:14px}
+td:first-child{font-weight:600}
+td:last-child{white-space:nowrap;color:#60756c}
+td.enabled{color:#007532}
+#empty{padding:20px;text-align:center;color:#526960}
+footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px}
+[hidden]{display:none!important}
+@media(max-width:680px){
+ main{margin:22px auto}section{padding:17px}.steps{gap:14px}
+ .bar{padding:12px}input{width:100%}thead{display:none}
+ table,tbody,tr{display:block}tr{padding:10px 14px;border-top:1px solid #e2eae4}
+ td{display:grid;grid-template-columns:80px 1fr;padding:4px 0;border:0}
+ td::before{content:attr(data-label);font-weight:400;color:#61786c}
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>本机影刀触发器</h1>
+    <div class="actions"><button id="read">重新读取</button><button id="clear" hidden>清空列表</button></div>
+  </header>
+  <p class="muted" id="status" role="status">正在读取本机影刀…</p>
+  <section id="manual" hidden>
+    <h2>从本机影刀复制列表</h2>
+    <p>请先打开并登录影刀客户端。下面的链接只访问这台电脑。</p>
+    <div class="steps">
+      <div>
+        <strong>1. 在新标签页全选并复制</strong>
+        <p><kbd>Ctrl</kbd> + <kbd>A</kbd> 全选，再按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 复制。</p>
+        <a id="source" target="_blank" rel="noopener noreferrer" href="http://127.0.0.1:42500/api/v1/triggers">打开本机列表 ↗</a>
+      </div>
+      <div>
+        <label for="paste">2. 回到此处粘贴</label>
+        <textarea id="paste" spellcheck="false" autocomplete="off" placeholder="点击这里，按 Ctrl + V。粘贴后自动整理成表格。" rows="3"></textarea>
+        <p id="warning" role="alert" hidden></p>
+      </div>
+    </div>
+  </section>
+  <div class="sheet" id="sheet" hidden>
+    <div class="bar">
+      <nav aria-label="按状态筛选">
+        <button data-filter="all" aria-pressed="true">全部</button>
+        <button data-filter="on" aria-pressed="false">已启用</button>
+        <button data-filter="off" aria-pressed="false">已停用</button>
+      </nav>
+      <input id="search" type="search" aria-label="搜索触发器或应用" placeholder="搜索触发器或应用">
+    </div>
+    <table>
+      <thead><tr><th>触发器</th><th>应用</th><th>执行条件</th><th>状态</th></tr></thead>
+      <tbody id="entries"></tbody>
+    </table>
+    <div id="empty" hidden></div>
+  </div>
+  <footer><span>只在当前标签页显示，不上传、不保存。</span><span>SpiderFly · 本机只读测试</span></footer>
+</main>
+<script>
+'use strict'
+const el = id => document.getElementById(id)
+const tabs = Array.from(document.querySelectorAll('[data-filter]'))
+const MAX = 2 * 1024 * 1024
+let items = [], filter = 'all', run = 0
+function condition(t) {
+  const kind = (t.TriggerType || t.triggerType || t.Domain || t.domain || '').toString().toLowerCase()
+  const detail = t.Details || t.details || {}
+  const cron = String(detail.cron || detail.Cron || t.Cron || t.cron || '').trim()
+  if (!cron) return ({schedule:'定时',file:'文件',email:'邮件',hotkey:'热键',event:'事件'})[kind] || '—'
+  const parts = cron.replaceAll('?', '*').split(/\s+/)
+  if (parts.length === 6 && parts[0] === '0') parts.shift()
+  if (parts.length !== 5) return cron
+  const [minute,hour,day,month,weekday] = parts
+  if (!/^\d{1,2}$/.test(minute) || !/^\d{1,2}$/.test(hour) ||
+      Number(minute)>59 || Number(hour)>23 || month!=='*' || weekday!=='*') return cron
+  const at = hour.padStart(2,'0') + ':' + minute.padStart(2,'0')
+  if (day === '*') return '每天 ' + at
+  if (/^\d{1,2}$/.test(day) && +day>0 && +day<=31) return '每月 ' + day + ' 日 ' + at
+  return cron
+}
+function parse(text) {
+  if (text.length > MAX) throw Error('内容过大，请确认只复制了触发器列表。')
+  const raw = text.trim().replace(/^\uFEFF/,'')
+  let obj
+  try { obj = JSON.parse(raw) } catch { throw Error('未识别完整内容，请回到本机列表全选并复制。') }
+  if ((obj?.Code != null && obj.Code !== 0) || obj?.ok === false) throw Error('影刀返回了错误，请确认影刀已登录。')
+  const list = obj?.Data?.Items ?? obj?.data?.items
+  if (!Array.isArray(list) || list.length>3000) throw Error('请使用上方链接中的影刀触发器列表。')
+  return list.map(t=>{
+    const name = t?.Name ?? t?.name, app = t?.AppName ?? t?.appName, on = t?.Enabled ?? t?.enabled
+    if (typeof name!=='string' && typeof app!=='string') throw Error('列表格式不匹配，请重新复制。')
+    return {name:String(name || '未命名触发器'),app:String(app || '—'),rule:condition(t),
+      state:on===true?'on':on===false?'off':'unknown'}
+  })
+}
+function display() {
+  const q = el('search').value.trim().toLowerCase()
+  const shown = items.filter(r=>(filter==='all' || r.state===filter) && (r.name+' '+r.app).toLowerCase().includes(q))
+  const frag = document.createDocumentFragment()
+  for (const row of shown) {
+    const tr = document.createElement('tr')
+    const values = [row.name,row.app,row.rule,({on:'已启用',off:'已停用',unknown:'未知'})[row.state]]
+    values.forEach((value,i)=>{
+      const td = document.createElement('td')
+      td.dataset.label = ['触发器','应用','执行条件','状态'][i]
+      td.textContent = value
+      if (i === 3 && row.state==='on') td.className = 'enabled'
+      tr.append(td)
+    })
+    frag.append(tr)
+  }
+  el('entries').replaceChildren(frag)
+  el('empty').hidden = shown.length !== 0
+  el('empty').textContent = items.length?'没有符合筛选条件的触发器':'当前账号暂无触发器'
+  tabs.forEach((b,i)=>{
+    const key = b.dataset.filter
+    b.setAttribute('aria-pressed',String(filter===key))
+    b.textContent = ['全部','已启用','已停用'][i] + ' ' + (key==='all'?items.length:items.filter(r=>r.state===key).length)
+  })
+}
+function reset() {
+  items=[];filter='all';el('search').value='';el('paste').value=''
+  el('sheet').hidden=true;el('clear').hidden=true;el('warning').hidden=true
+  el('entries').replaceChildren()
+}
+function present(rows, label) {
+  reset()
+  items=rows
+  el('manual').hidden=true
+  el('sheet').hidden=false
+  el('clear').hidden=false
+  el('status').textContent=label+'，共 '+items.length+' 条触发器。每条计划单独显示。'
+  display()
+}
+async function read() {
+  const attempt=++run
+  reset();el('manual').hidden=true;el('read').disabled=true
+  el('status').textContent='正在读取本机影刀…'
+  const controller = new AbortController()
+  const timer = setTimeout(()=>controller.abort(),4500)
+  try {
+    const response = await fetch(el('source').href, {signal:controller.signal,credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'})
+    if (!response.ok) throw Error()
+    const rows = parse(await response.text())
+    if (attempt===run) present(rows,'已从本机影刀读取')
+  } catch {
+    if (attempt===run) {
+      el('manual').hidden=false
+      el('status').textContent='网页未能直接读取。可能是浏览器限制，也可能是本机影刀服务未打开。'
+    }
+  } finally {clearTimeout(timer);if(attempt===run)el('read').disabled=false}
+}
+el('paste').addEventListener('paste',e=>{
+  e.preventDefault()
+  try { present(parse(e.clipboardData.getData('text/plain')),'已从粘贴的内容读取') }
+  catch(err) {el('warning').textContent=err.message;el('warning').hidden=false}
+})
+el('read').onclick=read
+el('clear').onclick=()=>{
+  reset();el('manual').hidden=false;el('status').textContent='列表已清空。'
+}
+el('search').oninput=display
+tabs.forEach(b=>b.onclick=()=>{filter=b.dataset.filter;display()})
+window.addEventListener('pagehide',()=>{++run;reset()})
+window.addEventListener('pageshow',e=>{if(e.persisted)read()})
+read()
+</script>
+</body>
+</html>

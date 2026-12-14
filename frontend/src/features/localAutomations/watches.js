@@ -17,10 +17,21 @@ export const runLogs = (id, job, page = 1, cursor = 0) =>
   request(base + '/' + id + '/jobs/' + job + '/logs?page=' + page + (cursor ? '&cursor=' + cursor : ''))
 const triggerLabel = w => w.origin === 'personal' ? '个人触发器' : '云触发器'
 
+const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' })
+export function runDay(run) {
+  const value = run?.started || run?.triggered
+  return value && Number.isFinite(Date.parse(value)) ? dates.format(new Date(value)) : ''
+}
+
+function cloudToday(w, day) {
+  if (w.origin === 'personal') return w
+  const today = item => runDay(item.latest) === day ? item : { ...item, latest: null, failures: 0 }
+  return { ...today(w), day, plans: w.plans.map(today) }
+}
+
 export function timeText(value, full = false, now = new Date()) {
   if (!value || !Number.isFinite(Date.parse(value))) return '—'
   const d = new Date(value)
-  const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' })
   const date = dates.format(d)
   const label = full ? date : date === dates.format(now) ? '今天' : date === dates.format(new Date(+now - 86400000))
     ? '昨天' : date.startsWith(dates.format(now).slice(0, 4)) ? date.slice(5) : date
@@ -36,7 +47,9 @@ export function period(value) {
 
 export function codexRow(task, viewer) {
   const state = task.latest_run ? runResult(task) : todayPlan(task)
+  const clock = timeText(task.next_run_at, true).split(' ')[1] || ''
   return { key: 'codex:' + task.id, source: 'codex', name: task.name, task, state, tables: [],
+    clock, schedule: clock ? [task.frequency, clock].filter(Boolean).join(' ') : '—',
     time: actualRunTime(task).datetime, link: conversationLink(task, viewer), periods: [period(task.frequency || '')] }
 }
 
@@ -47,27 +60,55 @@ export function plainText(value) {
     .trim()
 }
 
-export function planLabel(plan) {
+function planClock(plan) {
+  if (plan.clock != null) return plan.clock
   const fields = (plan.rule || '').trim().split(/\s+/)
-  const [minute, hour, day] = fields.slice(fields.length >= 6 ? 1 : 0)
-  let when = plan.frequency
+  const [minute, hour] = fields.slice(fields.length >= 6 ? 1 : 0)
   if (fields.length >= 5 && fields.length <= 7 && /^[0-9]{1,2}$/.test(hour) && +hour < 24 &&
-      /^[0-9]{1,2}$/.test(minute) && +minute < 60) {
-    if (when === '每月' && /^\d+$/.test(day)) when += ' ' + day + ' 日'
-    when += ' ' + hour.padStart(2, '0') + ':' + minute.padStart(2, '0')
-  } else if (['热键','邮件','文件'].includes(plan.rule)) when = plan.rule
-  return [...new Set([when, plainText(plan.name)].filter(Boolean))].join(' · ')
+      /^[0-9]{1,2}$/.test(minute) && +minute < 60) return hour.padStart(2, '0') + ':' + minute.padStart(2, '0')
+  return ''
+}
+
+function planTime(plan) {
+  const fields = (plan.rule || '').trim().split(/\s+/)
+  const day = fields[fields.length >= 6 ? 3 : 2]
+  const clock = planClock(plan)
+  let when = plan.frequency
+  if (clock && when === '每月' && /^\d+$/.test(day)) when += ' ' + day + ' 日'
+  if (['热键','邮件','文件'].includes(plan.rule)) return plan.rule
+  return [when, clock].filter(Boolean).join(' ')
+}
+
+export function planLabel(plan) {
+  return [...new Set([planTime(plan), plainText(plan.name)].filter(Boolean))].join(' · ')
+}
+
+export function watchRows(w, connected) {
+  // A cloud watch without any known clock times can only report app-level results.
+  if (w.plans.length <= 1 || (w.origin !== 'personal' && !w.plans.some(planClock))) return [watchRow(w, connected)]
+  return w.plans.map((p, i) => {
+    const row = watchRow({ ...w, plans: [p], latest: p.latest || null, failures: p.failures || 0 }, connected)
+    if (w.origin !== 'personal' && !w.sync_error && !p.latest && w.latest) {
+      row.state = { kind: 'neutral', label: '未匹配', hint: '没有对应此时间的记录，点击查看应用运行记录' }
+    }
+    row.key += JSON.stringify([p.id || i, p.name, p.rule, row.clock])
+    row.multiple = true
+    return row
+  })
 }
 
 export function watchRow(w, connected) {
   const personal = w.origin === 'personal'
+  const plan = w.plans[0]
+  const clock = plan ? planClock(plan) : ''
   const run = w.latest
   const disabled = personal && w.plans.length > 0 && w.plans.every(p => p.enabled === false)
   const kind = run?.state || 'unknown'
   const state = w.sync_error ? { kind: 'unknown', label: '待同步', hint: w.sync_error }
     : run ? { kind, label: states[kind] || '待确认', hint: plainText(run.reason) }
-    : { kind: 'neutral', label: personal ? (disabled ? '已停用' : '等待触发') : !connected ? '未连接' : w.synced_at ? '未运行' : '同步中' }
+    : { kind: 'neutral', label: personal ? (disabled ? '已停用' : '等待触发') : !connected ? '未连接' : w.synced_at ? '今日未运行' : '同步中' }
   return { key: 'yingdao:' + w.id, source: 'yingdao', triggerLabel: triggerLabel(w), name: plainText(w.name) || '未命名应用', watch: w, state, disabled, tables: w.tables,
+    clock, schedule: plan && (clock || plan.frequency === '不定时') ? planTime(plan) : '—',
     time: run?.started, link: { url: projectUrl(w.project) }, failures: w.failures,
     periods: w.plans.length ? [...new Set(w.plans.map(p => p.frequency))] : w.plan_error ? [] : ['不定时'] }
 }
@@ -94,11 +135,32 @@ export async function copyText(text) {
 }
 
 export function useWatches(expired) {
+  const setupMode = ref(''), configuring = ref(false)
+  const personalDesktop = computed(() => setupMode.value === 'desktop')
   const desktop = ref([]), cloud = ref([]), personalError = ref(''), readingDesktop = ref(false)
-  const watches = computed(() => [...desktop.value, ...cloud.value])
+  const day = ref(dates.format(new Date()))
+  const watches = computed(() => [...desktop.value, ...cloud.value.map(w => cloudToday(w, day.value))])
+  let midnight
+  function updateDay() {
+    const now = new Date()
+    day.value = dates.format(now)
+    const tomorrow = Date.parse(day.value + 'T00:00:00+08:00') + 86400000
+    midnight = setTimeout(updateDay, tomorrow - now.getTime())
+  }
+  onMounted(updateDay)
+  onUnmounted(() => clearTimeout(midnight))
   const connected = ref(false), error = ref(''), loaded = ref(false)
   const poll = useVisibleTimer(() => load())
-  let generation = 0, disposed = false
+  let generation = 0, disposed = false, checkUntil = 0
+  function setupDownloaded() {
+    if (setupMode.value !== 'first' && !(personalDesktop.value && personalError.value)) return
+    configuring.value = true
+    checkUntil = Date.now() + 90000
+    if (!readingDesktop.value) poll.schedule(2500)
+  }
+  function returned() {
+    if (configuring.value && !document.hidden && !readingDesktop.value) load()
+  }
   async function load() {
     const n = ++generation
     poll.stop()
@@ -106,6 +168,8 @@ export function useWatches(expired) {
       const data = await request(base)
       if (disposed || n !== generation) return
       cloud.value = data.watches
+      setupMode.value = data.personal_desktop ? 'desktop' : data.personal_available ? 'controller'
+        : data.personal_available === false ? 'first' : ''
       connected.value = data.connected
       error.value = ''
       if (data.personal_available) {
@@ -114,6 +178,7 @@ export function useWatches(expired) {
           const items = await request(base + '/personal-apps')
           if (disposed || n !== generation) return
           desktop.value = items.watches
+          configuring.value = false
           personalError.value = ''
         } catch (e) {
           if (disposed || n !== generation) return
@@ -136,11 +201,14 @@ export function useWatches(expired) {
       if (!disposed && n === generation) {
         readingDesktop.value = false
         loaded.value = true
-        poll.schedule(connected.value && cloud.value.some(w => !w.synced_at && !w.sync_error) ? 3000 : 15000)
+        if (Date.now() >= checkUntil) configuring.value = false
+        const syncing = connected.value && cloud.value.some(w => !w.synced_at && !w.sync_error)
+        poll.schedule(configuring.value && !personalDesktop.value ? 2500 : syncing ? 3000 : 15000)
       }
     }
   }
-  onMounted(load)
-  onUnmounted(() => { disposed = true; poll.stop() })
-  return { watches, connected, personalError, readingDesktop, error, loaded, load }
+  onMounted(() => { window.addEventListener('focus', returned); load() })
+  onUnmounted(() => { disposed = true; poll.stop(); window.removeEventListener('focus', returned) })
+  return { watches, connected, personalError, personalDesktop, readingDesktop, error, loaded, load,
+    setupMode, configuring, setupDownloaded }
 }

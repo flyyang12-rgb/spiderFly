@@ -18,7 +18,7 @@
 - 当前发布代码仍由单台 Windows 宿主机串行执行任务。工作区已开始局域网 Agent 增量：`api/hosts.py`、`services/host_dispatch.py`、独立 `agent/` 与前端 `features/hosts/`；见 [实际能力](docs/功能地图/宿主机与远程运行.md)、[协议](docs/Agent协议_v1.md)、[需求](docs/多宿主机调度需求.md) 与 [任务拆分](docs/多宿主机调度任务拆分.md)。相邻 `kk-rpa-*` 项目仅作参考。不得把工作区验证描述为正式部署或两机验收。
 - 远程运行单独持有机器租约和冻结快照，不送入旧本机队列或旧自动修复。远程失败由独立维护队列生成未运行参考候选，管理员确认后才启用并向原宿主机新建运行。迁移完成前，Agent CLI 与旧主控使用相同机器锁，只在另一台电脑生产运行 Agent；测试专用锁和同机多身份合成验证不能成为生产绕过入口。
 
-“我的自动化”面向所有已登录用户。云触发器关注、应用目录、连接和运行记录按当前 SpiderFly 账号隔离。个人触发器仅在主控本机按当前影刀账号读取，按两个账号分别关联项目和表名。禁止从历史反推触发器。先取当前触发器，再按需翻阅影刀运行日志取最近一次匹配结果，不能以页面打开或主控启动时间截断。Codex 本地计划按访问电脑区分，账号任务跟随该电脑当前 Codex 登录账号。保留账号切换和登出检查。不要在此页读取 Qoder 或 DeepSeek Harness 的计划。
+“我的自动化”面向所有已登录用户。云触发器关注、应用目录、连接和运行记录按当前 SpiderFly 账号隔离。个人触发器按访问电脑的当前影刀账号读取，主控使用本机 CLI，其他电脑使用[配置工具](scripts/yingdao_desktop/README.md)验证过的直连来源。禁止按网页参数选择目标或在断线时回退到主控。项目和表名按电脑、两个账号和应用分别关联。禁止从历史反推触发器。先取当前触发器，再按需翻阅影刀运行日志取最近一次匹配结果，不能以页面打开或主控启动时间截断。Codex 本地计划按访问电脑区分，账号任务跟随该电脑当前 Codex 登录账号。保留账号切换和登出检查。不要在此页读取 Qoder 或 DeepSeek Harness 的计划。
 
 ## 平台模块入口
 
@@ -31,7 +31,7 @@
 | Agent 业务环境事实 | 独立 `agent/spiderfly_agent/environment.py`/`worker.py` 核验；`agent_environment.py`/`services/host_dispatch.py` 验证并保存；复用原 journal/签名/补传 |
 | 运行结果 | `execution_results.py`、`execution_artifacts.py`、`collection_progress.py` |
 | AI 对话与网页探索 | `ai_agent.py`、`ai_settings.py`、`ai_tools.py`、`ai_knowledge.py`、`ai_browser.py`、`ai_scraping.py` |
-| 我的自动化 | 先读[功能地图](docs/功能地图/本机定时任务.md)。影刀接口位于 api/my_automations.py，云端同步在 services/watch_sync.py 和 services/yingdao_read.py，个人触发器在 services/local_triggers.py，项目识别用 services/watch_projects.py。先预览再采用，不默认扫描。前端在 frontend/src/features/localAutomations/。 |
+| 我的自动化 | 先读[功能地图](docs/功能地图/本机定时任务.md)。影刀接口位于 api/my_automations.py，云端同步在 services/watch_sync.py 和 services/yingdao_read.py，个人触发器在 services/local_triggers.py，项目识别用 services/watch_projects.py。用户填好目录后自动识别，手填或已保存的表名需确认后才替换。前端在 frontend/src/features/localAutomations/。 |
 | Codex 来源与结果 | api/local_automations.py、services/local_automation_clients.py、services/local_automation_sources.py、services/local_codex_account.py、services/local_automation_evidence.py。Agent 通过 agent/spiderfly_agent/local_automations.py 签名上报。services/local_automation_review.py 和 services/local_automation_judge.py 使用已有模型配置。services/local_automation_monitor.py 负责 Codex 后台检查。只读原计划，不进入业务调度队列。 |
 | 版本、修复与受限验证 | `task_versions.py`、`maintenance.py`、`maintenance_runtime.py`、`collection.py`；原生 DP：`dp_runtime.py`、`dp_probe.py` |
 
