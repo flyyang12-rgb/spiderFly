@@ -984,22 +984,40 @@ class TaskEditorTests(unittest.TestCase):
         self.assertTrue(all(body == calls[0] for body in calls))
         self.assertEqual(self.errors, [])
 
+    def test_task_center_prompts_for_full_project_path(self):
+        directory = self.dialog.get_by_role('textbox', name='项目目录')
+        directory.fill('Project_15')
+        self.dialog.get_by_role('button', name='保存', exact=True).click()
+        expect(self.dialog).to_have_count(0)
+        row = self.page.locator('tr').filter(has_text=self.name)
+        row.get_by_role('button', name='更多', exact=True).click()
+        actions = self.page.locator('.center-more-actions')
+        expect(actions.get_by_role('link', name='打开项目')).to_have_count(0)
+        actions.get_by_role('button', name='补全路径', exact=True).click()
+        expect(directory).to_have_value('Project_15')
+        self.assertEqual(self.errors, [])
+
     def test_task_center_edits_only_the_selected_task_plan(self):
         self.dialog.get_by_role('button', name='取消', exact=True).click()
         page = self.page
         row = page.locator('tr').filter(has_text=self.name)
         row.get_by_role('button', name='更多', exact=True).click()
-        page.get_by_role('button', name='设置定时', exact=True).click()
-        editor = page.get_by_role('dialog', name='设置定时')
-        expect(editor).to_contain_text(self.name)
-        expect(editor.get_by_role('combobox', name='选择任务')).to_have_count(0)
+        expect(page.get_by_role('button', name='设置定时')).to_have_count(0)
+        page.get_by_role('button', name='设置目录', exact=True).click()
+        editor = self.dialog
         expect(editor.locator('input[type=time]')).to_have_value('09:30')
-        expect(editor.locator('.plan-times summary')).to_contain_text('已停用')
+        editor.get_by_role('textbox', name='项目目录').fill(r'D:\工作区\项目 15')
         editor.get_by_role('combobox', name='定时方式').click()
         page.get_by_role('option', name='间隔运行', exact=True).click()
         editor.get_by_role('spinbutton').fill('12')
-        editor.get_by_role('button', name='保存定时').click()
+        editor.get_by_role('button', name='保存', exact=True).click()
         expect(editor).to_have_count(0)
+        from urllib.parse import unquote
+        if row.get_by_role('button', name='更多', exact=True).count():
+            row.get_by_role('button', name='更多', exact=True).click()
+        link = page.get_by_role('link', name='打开项目', exact=True)
+        expect(link).to_be_visible()
+        self.assertEqual(unquote(link.get_attribute('href')), r'codex://new?path=D:\工作区\项目 15')
         saved = self.saved_task()
         self.assertEqual(saved['trigger_type'], 'interval')
         self.assertEqual(saved['trigger_config'], {'value': 12, 'unit': 'minutes'})

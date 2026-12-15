@@ -2,6 +2,7 @@
 import { controllerFetch, offline } from './lib/connection.js'
 import { useVisibleInterval } from './lib/useVisibleTimer.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import WorkspaceIcon from './components/WorkspaceIcon.vue'
 import AiMaintenance from './AiMaintenance.vue'
 import AiThreadPicker from './AiThreadPicker.vue'
 import AiMessageContent from './AiMessageContent.vue'
@@ -12,6 +13,16 @@ const emit = defineEmits(['close', 'use-draft', 'open-execution', 'task-created'
 const thread = ref(null)
 const threads = ref([])
 const message = ref('')
+const examples = [
+  { icon: 'calendar', label: '定时采集', prompt: '每天早上 8 点采集商品价格，按日期保存到 Excel。' },
+  { icon: 'folder', label: '整理文件', prompt: '每天将下载目录中的报表按月份归档，跳过同名文件。' },
+  { icon: 'database', label: '报表入库', prompt: '将 Excel 报表写入数据库，按订单号去重。' },
+]
+function fillExample(prompt) {
+  if (message.value) return
+  message.value = prompt
+  composer.value?.focus()
+}
 const error = ref('')
 const busy = ref(false)
 const selectedDraft = ref(null)
@@ -239,7 +250,7 @@ onBeforeUnmount(() => { alive = false; generation++; document.body.style.overflo
         <h2 id="ai-title">AI 助手</h2>
         <div v-if="!taskId" class="ai-history">
           <AiThreadPicker :threads="threads" :selected-id="thread?.id" :current-title="emptyThread ? '新对话' : thread?.title" :disabled="busy" @select="selectThread" @delete="deleteThread" />
-          <button class="ai-new-thread" type="button" :disabled="offline || busy" @click="newThread"><span aria-hidden="true">＋</span>新对话</button>
+          <button v-if="thread && !emptyThread" class="ai-new-thread" type="button" :disabled="offline || busy" @click="newThread"><span aria-hidden="true">＋</span>新对话</button>
         </div>
         <button v-if="hasOutput" ref="outputToggle" class="ai-output-toggle" type="button" :aria-expanded="showOutput" aria-controls="ai-output-panel" @click="showOutput = !showOutput">{{ showOutput ? '收起结果' : thread?.browser?.status === 'waiting_user' ? '需要处理' : '草稿与结果' }}</button>
         <button class="modal-close" type="button" aria-label="关闭 AI 助手" @click="emit('close')">×</button>
@@ -247,9 +258,18 @@ onBeforeUnmount(() => { alive = false; generation++; document.body.style.overflo
       <p v-if="error" class="ai-error" role="alert">{{ error }}</p>
       <p v-if="setting && !setting.key_configured" class="ai-error" role="alert">请先在管理中心配置 AI 模型。</p>
       <div class="ai-layout" :class="{ 'has-output': hasOutput && showOutput, 'show-output': showOutput }" :inert="Boolean(selectedDraft)">
-        <main class="ai-chat">
+        <main class="ai-chat" :class="{ welcome: emptyThread }">
           <div ref="messageList" class="ai-messages" aria-label="对话内容" @scroll="trackScroll">
-            <div v-if="!thread?.messages?.length" class="ai-intro"><h3>{{ thread?.program ? '想什么时候运行？' : '想让任务做什么？' }}</h3></div>
+            <div v-if="!thread?.messages?.length" class="ai-intro">
+              <svg v-if="emptyThread" class="ai-plane" viewBox="0 0 180 78" aria-hidden="true">
+                <path d="M5 53C35 74 60 58 48 47S27 66 71 55" stroke="#80be99" stroke-width="1.8" stroke-dasharray="2 5" stroke-linecap="round" fill="none"/>
+                <path fill="#a5e3bc" d="M55 30 125 8 84 43z"/>
+                <path fill="#00693b" d="M81 39 125 8 79 65z"/>
+                <path fill="#49bd7c" d="m79 65 10-22 12 6z"/>
+                <path fill="#00934b" d="M89 43 125 8 110 61z"/>
+                <path fill="#65c58d" d="m139 34 2 7 7 2-7 2-2 7-2-7-7-2 7-2ZM60 7l1.5 5 5 1.5-5 1.5-1.5 5-1.5-5-5-1.5 5-1.5Z"/>
+              </svg>
+              <h3>{{ thread?.program ? '想什么时候运行？' : '想让任务做什么？' }}</h3></div>
             <article v-for="item in thread?.messages || []" :key="item.id" class="ai-message" :class="item.role" :aria-label="item.role === 'user' ? '我的消息' : 'AI 回复'">
               <span class="ai-message-author">{{ item.role === 'user' ? '你' : 'AI 助手' }}</span>
               <div v-if="item.role === 'user'" class="ai-user-content">{{ item.content }}</div>
@@ -268,7 +288,7 @@ onBeforeUnmount(() => { alive = false; generation++; document.body.style.overflo
           <p v-if="turnError && turnError !== error" class="ai-turn-error" role="alert">{{ turnError }}</p>
           <form class="ai-compose" @submit.prevent="!offline && send()">
             <AiProgramUpload ref="programUpload" :thread-id="thread?.id" :program="thread?.program" :readonly="Boolean(thread?.task_id)" :disabled="busy || Boolean(active)" @busy="value => busy = value" @changed="load()" @error="value => error = value" />
-            <textarea ref="composer" v-model="message" rows="2" maxlength="12000" aria-label="任务需求" aria-describedby="ai-compose-hint" placeholder="描述任务或继续提问…" :disabled="!thread" @keydown="composeKeydown"></textarea>
+            <textarea ref="composer" v-model="message" rows="2" maxlength="12000" aria-label="任务需求" aria-describedby="ai-compose-hint" :placeholder="emptyThread ? '描述任务需求，或上传现有脚本…' : '描述任务或继续提问…'" :disabled="!thread" @keydown="composeKeydown"></textarea>
             <div class="ai-compose-footer">
               <span id="ai-compose-hint" class="ai-compose-hint">Enter 发送 · Shift+Enter 换行</span>
               <span v-if="latest && latest.status !== 'completed'" class="ai-status" aria-live="polite"><i :class="{ active: Boolean(active) }" aria-hidden="true"></i>{{ active?.stop_requested ? '正在停止…' : labels[latest.status] }}</span>
@@ -279,6 +299,11 @@ onBeforeUnmount(() => { alive = false; generation++; document.body.style.overflo
               </div>
             </div>
           </form>
+          <div v-if="emptyThread" class="ai-examples" :class="{ hidden: message.length }">
+            <button v-for="example in examples" :key="example.label" type="button" @click="fillExample(example.prompt)">
+              <WorkspaceIcon :name="example.icon" />{{ example.label }}
+            </button>
+          </div>
         </main>
         <aside v-if="hasOutput" id="ai-output-panel" ref="outputPanel" class="ai-side" :class="{ 'mobile-open': showOutput }" aria-label="草稿与探索结果" tabindex="-1">
           <section v-if="hasBrowser" class="ai-browser" aria-label="探索结果">
@@ -323,16 +348,16 @@ onBeforeUnmount(() => { alive = false; generation++; document.body.style.overflo
 .ai-heading{display:flex;align-items:center;gap:24px;flex:none;min-height:68px;padding:14px 24px;border-bottom:1px solid var(--border-soft,#ecefec)}
 .ai-heading h2{flex:none;margin:0;font-size:17px;line-height:26px;font-weight:600;color:var(--ink,#221814)}
 .ai-output-toggle{display:block;flex:none;padding:6px 8px;border:1px solid var(--border,#dfe3df);border-radius:8px;background:#fff;font:inherit;font-size:12px;white-space:nowrap;cursor:pointer}
-.ai-heading .modal-close{display:grid;place-items:center;flex:none;margin-left:auto;width:32px;height:32px;border:0;border-radius:8px;background:transparent;color:#68716b;font-size:23px;line-height:1;cursor:pointer}.ai-heading .modal-close:hover{background:var(--surface-subtle,#f7f8f6);color:var(--ink,#221814)}
-.ai-history{display:flex;align-items:center;gap:8px;min-width:0;max-width:480px;margin-left:auto;flex:1}.ai-history :deep(.thread-picker){flex:1;min-width:0}.ai-history :deep(.thread-trigger){border-color:transparent;background:transparent;font-size:13px}.ai-history :deep(.thread-trigger:hover){background:var(--surface-subtle,#f7f8f6)}
+.ai-heading .modal-close{display:grid;place-items:center;flex:none;width:32px;height:32px;border:0;border-radius:8px;background:transparent;color:#68716b;font-size:23px;line-height:1;cursor:pointer}.ai-heading .modal-close:hover{background:var(--surface-subtle,#f7f8f6);color:var(--ink,#221814)}
+.ai-heading h2{margin-right:auto}.ai-history{display:flex;align-items:center;gap:8px;min-width:0;max-width:360px}.ai-history :deep(.thread-picker){flex:1;min-width:0}.ai-history :deep(.thread-popover){left:auto;right:0;width:min(340px,calc(100vw - 56px))}.ai-history :deep(.thread-trigger){border-color:transparent;background:transparent;font-size:13px}.ai-history :deep(.thread-trigger:hover){background:var(--surface-subtle,#f7f8f6)}
 .ai-new-thread{display:flex;flex:none;align-items:center;gap:4px;height:36px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:#515c54;font-size:13px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background 140ms ease,color 140ms ease}.ai-new-thread span{font-size:18px}.ai-new-thread:hover:not(:disabled){background:var(--surface-subtle,#f7f8f6);color:var(--ink,#221814)}.ai-new-thread:disabled{opacity:.5;cursor:not-allowed}
 .ai-layout{display:grid;grid-template-columns:minmax(0,1fr);flex:1;min-height:0}.ai-layout.has-output{grid-template-columns:minmax(0,1fr) 300px}
 .ai-chat{display:flex;flex-direction:column;min-width:0;min-height:0;padding:0 28px 24px;background:#fff}
 .ai-messages{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:28px 8px 16px 0;scrollbar-width:thin;scrollbar-color:#c7cfc9 transparent}
 .ai-message{max-width:720px;margin:0 auto 28px;overflow-wrap:anywhere}.ai-message-author{display:block;margin-bottom:8px;color:#68716b;font-size:12px;line-height:18px;font-weight:500}.ai-message.assistant{padding:0 4px}.ai-message.user{width:fit-content;max-width:85%;margin-left:auto;margin-right:0;padding:12px 16px;border-radius:12px;background:#f4f6f3}.ai-message.user .ai-message-author{display:none}.ai-user-content{color:var(--text,#292b28);font-size:14px;line-height:1.7;white-space:pre-wrap}
 .ai-intro{display:grid;place-content:center;min-height:100%;padding:32px 0}.ai-intro h3{margin:0;color:var(--ink,#221814);font-size:24px;font-weight:500;line-height:1.5;letter-spacing:-.02em}
-.ai-compose{flex:none;margin:0 auto;width:100%;max-width:760px;padding:12px;border:1px solid #d9dfd9;border-radius:12px;background:#fff;transition:border-color 140ms ease,box-shadow 140ms ease}.ai-compose:focus-within{border-color:var(--brand,#009139);box-shadow:0 0 0 2px rgb(0 145 57 / 7%)}
-.ai-compose textarea{display:block;width:100%;height:64px;min-height:56px;max-height:160px;resize:vertical;padding:4px;border:0;outline:none;background:transparent;color:var(--text,#292b28);font:inherit;font-size:14px;line-height:1.7}.ai-compose textarea::placeholder{color:#828a83}.ai-compose-footer{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px 12px;min-height:36px;margin-top:4px}.ai-compose-hint{margin-right:auto;color:var(--muted);font-size:12px;line-height:1.5}.ai-send{flex:none;min-width:76px;min-height:36px;font-size:13px;border-radius:8px}.ai-send span{margin-left:4px;font-size:17px;font-weight:400}
+.ai-compose{flex:none;margin:0 auto;width:100%;max-width:760px;padding:12px;border:1px solid #d9dfd9;border-radius:16px;background:#fff;box-shadow:0 4px 18px #163d2510;transition:border-color 140ms ease,box-shadow 140ms ease}.ai-compose:focus-within{border-color:#80bd99;box-shadow:0 4px 22px #16683c12,0 0 0 3px #00913909}
+.ai-compose textarea{display:block;width:100%;height:auto;min-height:64px;max-height:160px;resize:none;field-sizing:content;padding:4px;border:0;outline:none;background:transparent;color:var(--text,#292b28);font:inherit;font-size:14px;line-height:1.7}.ai-compose textarea::placeholder{color:#828a83}.ai-compose-footer{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px 12px;min-height:36px;margin-top:4px}.ai-compose-hint{margin-right:auto;color:var(--muted);font-size:12px;line-height:1.5}.ai-send{flex:none;min-width:76px;min-height:36px;font-size:13px;border-radius:8px}.ai-send span{margin-left:4px;font-size:17px;font-weight:400}
 .ai-compose-actions{display:flex;align-items:center;gap:8px;flex:none;margin-left:auto}.ai-upload-action{min-height:36px;padding:6px 10px;font-size:13px;font-weight:400;border-radius:8px;white-space:nowrap}
 .ai-created-task{display:flex;align-items:center;justify-content:space-between;gap:16px;max-width:720px;margin:0 auto 24px;padding:16px;border:1px solid var(--border);border-radius:10px;background:var(--surface-subtle)}.ai-created-task>div{min-width:0}.ai-created-label{display:block;margin-bottom:6px;color:var(--brand-strong);font-size:12px}.ai-created-task strong{display:block;font-size:15px;font-weight:500;overflow-wrap:anywhere}.ai-created-task p{margin:6px 0;font-size:13px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}.ai-created-task small{font-size:12px;color:var(--muted)}.ai-created-task .button{flex:none;font-size:13px;font-weight:400}
 .ai-status{display:flex;align-items:center;gap:8px;margin-right:auto;color:#5e6961;font-size:12px;line-height:18px}.ai-status i{width:6px;height:6px;border-radius:50%;background:#879389;flex:none}.ai-status i.active{background:var(--brand,#009139);animation:ai-pulse 1.6s ease-in-out infinite}
@@ -348,6 +373,23 @@ onBeforeUnmount(() => { alive = false; generation++; document.body.style.overflo
 .ai-code{position:absolute;inset:68px 0 0;display:flex;flex-direction:column;min-height:0;padding:20px 24px;background:#fff;outline:none;z-index:2}.ai-code>header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex:none;font-size:14px}.ai-code pre{flex:1;min-height:0;overflow:auto;padding:20px;margin:16px 0;border:1px solid var(--border-soft,#ecefec);border-radius:8px;background:#fff;color:#202520;font-size:var(--log-font-size,15px);line-height:var(--log-line-height,24px);white-space:pre;tab-size:4}.ai-code p{font-size:12px;color:#657269;white-space:pre-wrap;overflow-wrap:anywhere}
 .ai-dialog :deep(.maintenance-panel){flex:none;max-height:30%;overflow:auto;padding:12px 24px;background:#fafbf9}.ai-dialog :is(button,textarea,summary,[tabindex]):focus-visible{outline:2px solid var(--brand,#009139);outline-offset:3px}.ai-dialog .ai-compose textarea:focus-visible{outline:none}
 @keyframes ai-enter{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}@keyframes ai-pulse{50%{opacity:.4}}
+.welcome { justify-content:safe center; overflow:auto; background:radial-gradient(ellipse at 50% 42%,#f0faf4,transparent 63%); }
+.welcome .ai-messages { flex:none; padding:20px 0 24px; overflow:visible; }
+.welcome .ai-intro { padding:0; justify-items:center; gap:12px; }
+.welcome h3 { font-weight:600; }
+.ai-plane { width:180px; height:78px; }
+.welcome .ai-compose { max-width:680px; padding:14px; }
+.ai-examples { flex:none; display:flex; justify-content:center; flex-wrap:wrap; gap:8px; padding:18px 0; }
+.ai-examples.hidden { visibility:hidden; }
+.ai-examples button { display:flex; align-items:center; gap:6px; padding:7px 13px; border-radius:20px; border:1px solid var(--border); background:#fff; color:#476052; font-size:13px; cursor:pointer; }
+.ai-examples svg { width:16px; height:16px; color:var(--brand-strong); }
+.ai-examples button:hover { background:#edf9f1; border-color:#afd9be; }
+@media(max-width:520px){
+  .ai-examples button { padding:7px 9px; font-size:12px; }
+  .ai-compose-hint { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .ai-history :deep(.thread-picker) { flex:1; }
+}
+@media(max-height:560px){.ai-plane{display:none}.welcome .ai-messages{padding:12px 0}}
 @media(prefers-reduced-motion:reduce){.ai-dialog,.ai-status i.active{animation:none}.ai-compose,.ai-new-thread{transition:none}}
 @media(max-width:760px){.ai-layer{padding:8px}.ai-dialog{width:100%;height:calc(100dvh - 16px);max-height:calc(100dvh - 16px);border-radius:12px}.ai-heading{flex-wrap:wrap;gap:8px 12px;padding:12px 16px}.ai-heading h2{font-size:16px;flex:1}.ai-heading .modal-close{order:1}.ai-history{order:2;flex-basis:100%;max-width:none;margin:0}.ai-output-toggle{display:block;padding:6px 8px;border:1px solid var(--border,#dfe3df);border-radius:8px;background:#fff;font:inherit;font-size:12px;cursor:pointer}.ai-layout.has-output{display:grid;grid-template-columns:minmax(0,1fr);position:relative;overflow:hidden}.ai-chat{padding:0 16px 16px;flex:1}.has-output .ai-chat{min-height:0;height:auto;flex:1}.show-output .ai-chat{visibility:hidden}.ai-messages{padding-top:24px}.ai-message{margin-bottom:24px}.ai-message.user{max-width:92%;padding:10px 12px}.ai-side{display:none;position:absolute;inset:0;overflow:auto;border-left:0;padding:20px 16px;outline:none}.ai-side.mobile-open{display:block}.ai-code{inset:0;padding:16px}.ai-intro h3{font-size:22px}.ai-error{margin:8px 16px 0}.ai-draft-actions .button{font-size:13px}.ai-dialog :deep(.maintenance-panel){padding:12px 16px}.ai-status{font-size:11px}}
 @media(max-height:540px) and (min-width:761px){.ai-layer{padding:8px}.ai-dialog{height:calc(100dvh - 16px);max-height:calc(100dvh - 16px)}.ai-heading{min-height:54px;padding:8px 20px}.ai-compose textarea{height:40px;min-height:40px}.ai-chat{padding-bottom:12px}.ai-messages{padding-top:16px}}

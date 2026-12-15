@@ -67,7 +67,7 @@ watch(() => props.form.description, text => {
       <small v-if="creating">选填</small>
     </div>
     <input :id="prefix + 'project'" v-model="fields.project" maxlength="500" type="text"
-      placeholder="项目文件夹名称或完整路径" @input="updateDescription">
+      placeholder="填写完整路径可在 Codex 中打开" @input="updateDescription">
   </div>
 </template>
 

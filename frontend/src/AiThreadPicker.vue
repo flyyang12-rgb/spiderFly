@@ -68,7 +68,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
   <div ref="root" class="thread-picker" @keydown="keydown" @focusout="event => { if (!root?.contains(event.relatedTarget)) close() }">
     <button ref="trigger" type="button" class="thread-trigger" :class="{ expanded }" aria-label="切换对话" aria-haspopup="dialog" :aria-controls="menuId" :aria-expanded="expanded" :disabled="disabled || !threads.length" @click="expanded ? close() : open()">
       <svg class="thread-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5 4h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8l-5 3V6a2 2 0 0 1 2-2Z"/><path d="M7 8h6M7 11h4"/></svg>
-      <span class="thread-title">{{ currentTitle || '选择对话' }}</span>
+      <span class="thread-title">{{ currentTitle && currentTitle !== '新对话' ? currentTitle : '历史对话' }}</span>
       <svg class="thread-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
     </button>
     <div v-if="expanded" class="thread-popover" role="dialog" aria-label="对话历史">

@@ -7,7 +7,7 @@ import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import { useToday } from '../../workspace/useToday'
 import { entryTime } from '../../lib/today'
 import { tableLabel, formatTime, taskOwnerKey, triggerDetail, triggerLabel } from '../../lib/format'
-import PlanEditor from '../schedule/PlanEditor.vue'
+import { projectUrl } from '../localAutomations/watches'
 import CreationDialog from './CreationDialog.vue'
 import TaskHostStatus from './TaskHostStatus.vue'
 import TaskDetailDrawer from './TaskDetailDrawer.vue'
@@ -49,10 +49,11 @@ const activeFilterCount = computed(() => Number(targetFilter.value !== 'all')
   + Number(Boolean(filters.name.trim())) + Number(filters.trigger_type !== 'all')
   + Number(filters.enabled !== 'all') + Number(filters.owner !== 'all'))
 const expandedRow = ref('')
-const expandedPurpose = computed(() => {
+const expandedFields = computed(() => {
   const row = tasks.value.find(task => task.id === expandedRow.value)
-  return row ? taskDetailFields(row).purpose : ''
+  return row ? taskDetailFields(row) : {}
 })
+const projectLink = computed(() => projectUrl(expandedFields.value.project))
 const detailId = ref(null)
 const detailTask = computed(() => detailId.value === null ? null : tasks.value.find(task => task.id === detailId.value))
 watch(detailTask, task => { if (!task) detailId.value = null })
@@ -63,7 +64,6 @@ const targetOptions = computed(() => {
   }
   return [...options].sort((a, b) => nameCollator.compare(a[1], b[1]))
 })
-const planTarget = ref(null)
 const nameCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 const complete = computed(() => tasksLoaded.value && !tasksLoadError.value)
 const rows = computed(() => {
@@ -118,10 +118,8 @@ function resetCenterFilters() {
   resetFilters()
   targetFilter.value = 'all'
 }
-function choosePlan(row) { planTarget.value = row.id }
 watch(me, (user, previous) => {
   if (!user || user.id !== previous?.id || user.role !== previous?.role) {
-    planTarget.value = null
     detailId.value = null
     remoteRunId.value = null
   }
@@ -203,7 +201,7 @@ watch(me, (user, previous) => {
               </tr>
               <tr v-if="expandedRow === row.id" class="plan-expanded"><td colspan="6">
                 <div class="plan-details">
-                  <p v-if="expandedPurpose" class="center-description">{{ expandedPurpose }}</p>
+                  <p v-if="expandedFields.purpose" class="center-description">{{ expandedFields.purpose }}</p>
                   <div class="center-object-facts">
                     <button class="plan-state" :class="{ enabled: row.enabled }" type="button" role="switch" :aria-checked="row.enabled" :aria-label="row.name + '启用状态'" @click="toggleTask(row)" :disabled="offline"><i></i>{{ row.enabled ? '已启用' : '已停用' }}</button>
                     <span>执行程序　{{ row.project_entry || row.script_filename || '—' }}</span>
@@ -214,7 +212,12 @@ watch(me, (user, previous) => {
                   </div>
                   <p v-if="row.environment_status === 'failed' && row.environment_error" class="center-description danger-text">{{ row.environment_error }}</p>
                   <div v-if="isAdmin" class="center-more-actions">
-                    <button class="text-button" type="button" @click="choosePlan(row)" :disabled="offline">设置定时</button>
+                    <a v-if="projectLink" class="text-button project-link" :href="projectLink" :title="expandedFields.project">
+                      <WorkspaceIcon name="folder" />打开项目
+                    </a>
+                    <button v-else class="text-button" type="button" :disabled="offline || taskIsActive(row)" @click="openEdit(row)">
+                      {{ expandedFields.project ? '补全路径' : '设置目录' }}
+                    </button>
                     <button class="text-button" type="button" @click="openAi(row)" :disabled="offline">AI 助手</button>
                     <button v-if="row.environment_status === 'failed'" class="text-button" type="button" @click="rebuildTaskEnvironment(row)" :disabled="offline">修复环境</button>
                     <button class="text-button danger-text" type="button" @click="deletingTask = row" :disabled="offline">删除</button>
@@ -235,7 +238,6 @@ watch(me, (user, previous) => {
     <TaskDetailDrawer v-if="detailTask" :key="detailTask.id" :task="detailTask" :initial-run="openRun"
       :next-run="nextRunText(detailTask)" @view-run="showActiveRun" @close="detailId = null; openRun=null" />
     <HostsPage v-if="isAdmin && remoteRunId" :key="remoteRunId" drawer-only :open-run-id="remoteRunId" @close="remoteRunId = null" />
-    <PlanEditor v-if="planTarget" :task-id="planTarget" @close="planTarget = null" @saved="refreshAll" />
   </section>
 </template>
 
@@ -320,6 +322,8 @@ watch(me, (user, previous) => {
 .plan-expanded { background: var(--surface-subtle); }
 .center-description { margin: 0; color: var(--muted); font-size: var(--workspace-body, 12px); line-height: 20px; overflow-wrap: anywhere; }
 .center-object-facts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: var(--workspace-caption, 11px); overflow-wrap: anywhere; }
+.project-link { display:inline-flex; align-items:center; gap:6px; text-decoration:none; }
+.project-link svg { width:16px; height:16px; }
 .center-more-actions { display: flex; flex-wrap: wrap; gap: 14px; }
 .center-feedback { padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); font-size: var(--workspace-body); line-height: 20px; overflow-wrap: anywhere; }
 .center-feedback.error { border-color: #f0c2b7; background: var(--coral-soft); color: #ad4935; }
