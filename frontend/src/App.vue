@@ -1,4 +1,5 @@
 <script setup>
+import { ref, watch } from 'vue'
 import { provideToday } from './workspace/useToday'
 import TodayPage from './pages/TodayPage.vue'
 import { offline } from './lib/connection.js'
@@ -62,6 +63,9 @@ const {
 } = useWorkspace()
 
 const today = provideToday({ me, view, tasks, runRevision, handleSessionExpired, navigateTo })
+// Unsent text lives only for this signed-in session, including when the assistant is closed.
+const aiInputs = ref(new Map())
+watch(me, () => { aiInputs.value = new Map() }, { flush: 'sync' })
 
 const initialRemoteRun = Number(new URLSearchParams(window.location.search).get('remote_run'))
 const navIcons = {
@@ -223,6 +227,7 @@ function closeAccountMenu(event) {
 
     <AiAssistant
       v-if="aiOpen && isAdmin"
+      :inputs="aiInputs"
       :task-id="aiTaskId"
       @close="aiOpen = false"
       @use-draft="prepareAiDraft"

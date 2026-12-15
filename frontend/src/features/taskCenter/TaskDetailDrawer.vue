@@ -5,6 +5,7 @@ import { lastUpdate, offline } from '../../lib/connection'
 import { compactTime, formatDuration, formatTime, programStatusLabel, publicTableLabel, shanghaiDateKey,
   sourceLabel, tableLabel, timestampOf, triggerDetail } from '../../lib/format'
 import { useWorkspaceContext } from '../../workspace/context'
+import FailureAdvice from '../executions/FailureAdvice.vue'
 import TaskHostStatus from './TaskHostStatus.vue'
 import TaskRunLog from './TaskRunLog.vue'
 import { useToday } from '../../workspace/useToday'
@@ -41,6 +42,10 @@ const nextLabel = computed(() => {
   return day + ' ' + time
 })
 const runKey = run => run.kind + ':' + run.id
+// A direct log request belongs above configuration and statistics. Subsequent
+// selections expand at their own row, without jumping back to the top.
+const showInitial = ref(false)
+watch(expanded, (_, previous) => { if (previous) showInitial.value = false }, { flush: 'sync' })
 function reasonInLog(run, message) {
   return run && expanded.value === runKey(run) && visibleReason.value.trim()
     && visibleReason.value.trim() === message?.trim()
@@ -57,6 +62,8 @@ const runs = computed(() => {
   }
   return [...all.values()].sort((a,b) => timestampOf(b.recorded_at) - timestampOf(a.recorded_at) || b.id-a.id)
 })
+const initialLog = computed(() => showInitial.value && expanded.value
+  && runs.value.find(run => canView(run) && runKey(run) === expanded.value))
 const reason = computed(() => current.value?.hint || (failure.value && current.value?.run &&
   runKey(failure.value) === runKey(current.value.run) && failure.value.reason) || '请查看本次运行日志')
 const blocked = computed(() => offline.value || taskIsActive(props.task))
@@ -83,7 +90,6 @@ async function load() {
   try {
     const result = await request('/tasks/' + props.task.id + '/activity', { signal })
     if (signal.aborted) return
-    if (!activity.value && props.initialRun && canView(props.initialRun)) expanded.value = runKey(props.initialRun)
     activity.value = result
     if (!runs.value.some(item => runKey(item) === expanded.value)) expanded.value = ''
     fetchedAt = Date.now()
@@ -132,6 +138,10 @@ onMounted(() => {
   previousOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
   dialog.value.showModal()
+  if (props.initialRun && canView(props.initialRun)) {
+    showInitial.value = true
+    expanded.value = runKey(props.initialRun)
+  }
   load()
 })
 onBeforeUnmount(() => {
@@ -159,7 +169,10 @@ onBeforeUnmount(() => {
             <time v-if="current.time">{{ compactTime(current.time) }}</time>
             <span class="python">Python</span>
           </div>
-          <div class="latest-error" v-if="current.issue && !reasonInLog(current.run, reason)" role="status">{{ reason }}</div>
+          <FailureAdvice v-if="current.issue" :message="reason" :status="current.run?.status">
+            <p v-if="!reasonInLog(current.run, reason)">{{ reason }}</p>
+          </FailureAdvice>
+          <TaskRunLog v-if="initialLog" :key="runKey(initialLog)" :run="initialLog" @visible-reason="visibleReason = $event" />
           <dl class="metadata">
             <dt><WorkspaceIcon name="database"/>关联数据表</dt>
             <dd class="related-tables">
@@ -230,7 +243,7 @@ onBeforeUnmount(() => {
                         <span v-else class="restricted">仅管理员</span>
                       </td>
                     </tr>
-                    <tr v-if="canView(run) && expanded === runKey(run)" class="log-row">
+                    <tr v-if="!initialLog && canView(run) && expanded === runKey(run)" class="log-row">
                       <td colspan="5"><TaskRunLog :run="run" @visible-reason="visibleReason = $event" /></td>
                     </tr>
                   </template>
@@ -269,6 +282,7 @@ onBeforeUnmount(() => {
 .task-detail-body h3 { font-size: 16px; font-weight: 600; }
 .task-title, .detail-heading, .latest-error > div, .load-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .task-detail-body .task-title {font-size:19px}
+.task-profile .task-log { margin-top: 14px; border-radius: 10px; }
 .task-profile .result {display:flex;gap:16px;color:var(--muted);align-items:center;margin:9px 0 16px}
 .python {background:#ecf3ee;padding:2px 9px;border-radius:5px;font-size:12px}
 .task-detail-body .metadata {display:grid;grid-template-columns:105px minmax(0,1fr);gap:12px 14px;margin:20px 0;align-items:start}

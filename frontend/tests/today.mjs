@@ -41,6 +41,18 @@ const task = { id:1, name:'任务', trigger_type:'daily', enabled:true, trigger_
 const row = { name:'应用', key:'cloud:1', time:'2026-12-14T09:00:00+08:00', clock:'09:00',
   state:{kind:'success',label:'成功'}, watch:{plans:[{frequency:'每日'}]}, failures:1 }
 
+test('今日汇总单列进行中，取消和停止不计为待运行或异常', () => {
+  const entries = ['running', 'pending', 'preparing', 'stopping', 'cancelled', 'uncertain']
+    .map(status => pythonEntry(task, { status, time: row.time }, day))
+  entries.push(...['running', 'stopped'].map(kind => automationEntry({ ...row, state: { kind } }, day)))
+  const result = todaySummary(entries, now)
+  assert.equal(result.active.length, 8)
+  assert.equal(result.inProgress.length, 5)
+  assert.equal(result.remaining, 2)
+  assert.equal(result.issues.length, 1)
+  assert.equal(result.pending.length, 0)
+})
+
 test('按北京时间排除昨天和明天，按实际时刻比较主控与远程结果', () => {
   const list = [
     { task_id:1, kind:'local',id:99,status:'failed',started_at:'2026-12-13T16:00:00Z' },

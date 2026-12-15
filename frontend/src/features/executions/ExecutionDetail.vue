@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { maintenanceResult } from '../../maintenanceSummary'
 import { useWorkspaceContext } from '../../workspace/context'
 import MaintenanceLog from '../../MaintenanceLog.vue'
+import FailureAdvice from './FailureAdvice.vue'
 import CollectionProgress from './CollectionProgress.vue'
 import { localErrorLog } from './runLog.js'
 
@@ -23,17 +24,34 @@ const {
   statusLabel,
   stoppingBusy,
   stoppingExecution,
+  suspendExecutionDetail,
 } = useWorkspaceContext()
 const drawer = ref(null)
+const closing = ref(false)
+const failed = computed(() => ['timeout', 'failed'].includes(detail.value?.status))
 const errorLog = computed(() => {
   const run = detail.value
   if (run.status === 'pending') return run.stderr
   return localErrorLog(run, run.result_source === 'result_json' ? run.result_message : '')
 })
-let previousFocus, previousInert, previousOverflow, shell
+let previousFocus, previousInert, previousOverflow, shell, closeTimer
+function close() {
+  if (closing.value || stoppingExecution.value) return
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    detail.value = null
+    return
+  }
+  suspendExecutionDetail()
+  closing.value = true
+  closeTimer = window.setTimeout(() => detail.value = null, 180)
+}
+watch(() => detail.value?.id, () => {
+  clearTimeout(closeTimer)
+  closing.value = false
+})
 function keydown(event) {
   if (stoppingExecution.value) return
-  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); detail.value = null; return }
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return }
   if (event.key !== 'Tab' || !drawer.value) return
   const controls = [...drawer.value.querySelectorAll('button:not(:disabled), a[href], summary, [tabindex="0"]')].filter(e => e.getClientRects().length)
   const first = controls[0], last = controls.at(-1), active = document.activeElement
@@ -41,7 +59,6 @@ function keydown(event) {
   else if (event.shiftKey && (active === first || !drawer.value.contains(active) || active === drawer.value)) { event.preventDefault(); last.focus() }
   else if (!event.shiftKey && (active === last || !drawer.value.contains(active))) { event.preventDefault(); first.focus() }
 }
-watch(stoppingExecution, value => { if (shell) shell.inert = value ? previousInert : true })
 onMounted(async () => {
   previousFocus = document.activeElement
   shell = document.getElementById('app'); previousInert = shell?.inert
@@ -52,6 +69,7 @@ onMounted(async () => {
   await nextTick(); drawer.value?.focus()
 })
 onBeforeUnmount(() => {
+  clearTimeout(closeTimer)
   document.removeEventListener('keydown', keydown)
   if (shell) shell.inert = previousInert
   document.body.style.overflow = previousOverflow
@@ -60,14 +78,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Teleport to="body"><div class="execution-drawer-layer" :style="{ zIndex: stoppingExecution ? 90 : 100 }" @mousedown.self="detail = null">
-    <section ref="drawer" class="modal log-modal execution-drawer" role="dialog" aria-modal="true" aria-label="执行日志" tabindex="-1" :inert="Boolean(stoppingExecution)">
+  <Teleport to="body"><div class="execution-drawer-layer" @mousedown.self="close" :class="{ closing }">
+    <section ref="drawer" class="modal log-modal execution-drawer" role="dialog" aria-modal="true" aria-label="执行日志" tabindex="-1">
       <header>
         <div>
           <span class="execution-id">运行 #{{ detail.id }}</span>
           <h2>{{ detail.task_name }}</h2>
         </div>
-        <button class="modal-close" type="button" aria-label="关闭" @click="detail = null">×</button>
+        <button class="modal-close" type="button" aria-label="关闭" @click="close">×</button>
       </header>
       <div class="execution-summary">
         <span class="status-badge"
@@ -94,6 +112,11 @@ onBeforeUnmount(() => {
         </template>
       </div>
       <div class="modal-body log-body">
+        <FailureAdvice v-if="failed" :status="detail.status" :message="errorLog || detail.error_message || detail.result_message" />
+        <div v-if="failed && errorLog">
+          <span class="log-label danger-text">错误日志</span>
+          <pre class="error-log" tabindex="0">{{ errorLog }}</pre>
+        </div>
         <CollectionProgress v-if="detail.collection_progress" :progress="detail.collection_progress" :status="detail.status" />
         <div
           v-if="detail.maintenance"
@@ -187,7 +210,7 @@ onBeforeUnmount(() => {
             detail.stdout || (['pending', 'running'].includes(detail.status) ? '等待日志…' : '暂无日志')
           }}</pre>
         </div>
-        <div v-if="errorLog">
+        <div v-if="!failed && errorLog">
           <span class="log-label danger-text">错误日志</span>
           <pre class="error-log" tabindex="0">{{ errorLog }}</pre>
         </div>
@@ -210,7 +233,7 @@ onBeforeUnmount(() => {
         >
           {{ detail.stop_requested ? '正在停止…' : '强制停止' }}
         </button>
-        <button class="button secondary" type="button" @click="detail = null">关闭</button>
+        <button class="button secondary" type="button" @click="close">关闭</button>
       </footer>
     </section>
   </div></Teleport>
@@ -218,7 +241,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .execution-drawer-layer{position:fixed;inset:0;z-index:100;display:flex;justify-content:flex-end;background:#17261d52;animation:execution-backdrop 180ms ease-out}
-.execution-drawer{width:min(1360px,calc(100% - 72px));height:100dvh;max-height:none;border:0;border-radius:0;box-shadow:-12px 0 48px #16301f24;outline:none;animation:execution-slide 180ms ease-out}
+.execution-drawer{width:min(960px,calc(100% - 72px));height:100dvh;max-height:none;border:0;border-radius:0;box-shadow:-12px 0 48px #16301f24;outline:none;animation:execution-slide 180ms ease-out}
 .execution-drawer pre {
   background: var(--log-background);
   color: var(--log-foreground);
@@ -230,10 +253,13 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 .execution-drawer pre.error-log { color: var(--log-error); }
+.execution-drawer-layer.closing { pointer-events:none; animation:execution-backdrop 180ms ease-in reverse forwards }
+.closing .execution-drawer { animation:execution-slide 180ms ease-in reverse forwards }
+.execution-drawer h2, .execution-summary { overflow-wrap:anywhere }
 .execution-drawer>header{align-items:center}.execution-drawer .modal-body{align-content:start;grid-template-columns:minmax(0,1fr)}
 @keyframes execution-slide{from{transform:translateX(100%)}to{transform:translateX(0)}}@keyframes execution-backdrop{from{background:transparent}}
 @media(max-width:720px){.execution-drawer{width:100%}.execution-drawer>header,.execution-drawer .modal-body{padding:16px}}
-@media(prefers-reduced-motion:reduce){.execution-drawer-layer,.execution-drawer{animation:none}}
+@media(prefers-reduced-motion:reduce){.execution-drawer-layer,.execution-drawer,.execution-drawer-layer.closing,.closing .execution-drawer{animation:none}}
 
 .execution-id { display: block; margin-bottom: 4px; color: var(--muted); font-size: var(--workspace-caption); }
 .execution-maintenance{align-items:flex-start;padding:12px 14px;gap:10px}

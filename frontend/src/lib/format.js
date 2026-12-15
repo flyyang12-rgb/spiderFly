@@ -267,3 +267,10 @@ export function auditDetail(item) {
   }
   return { raw, text: raw }
 }
+
+export function nextRunText(object) {
+  if (!object.enabled || object.trigger_type === 'manual') return '—'
+  if (object.next_run_at) return formatTime(object.next_run_at)
+  if (object.first_environment_ready === 0 && !object.target_host_id) return '依赖准备中'
+  return object.trigger_type === 'interval' ? '本次结束后计算' : '待计算'
+}

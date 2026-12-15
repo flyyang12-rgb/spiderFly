@@ -290,10 +290,9 @@ export function useWorkspaceData({
 
   function handleKeydown(event) {
     if (event.key !== 'Escape') return
-    if (event.defaultPrevented || event.target?.closest?.('.ui-dialog')) return
+    if (event.defaultPrevented || event.target?.closest?.('.ui-dialog') || detail.value || stoppingExecution.value) return
     if (saving.value) return
     taskModalOpen.value = false
-    detail.value = null
     deletingTask.value = null
     changePasswordOpen.value = false
     if (!toast.sticky) dismissToast()

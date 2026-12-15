@@ -12,6 +12,66 @@ from playwright.sync_api import expect, sync_playwright
 from test_runtime import app, case, database, seed
 
 
+def check_unsent_inputs(page, password):
+    """Keep input per thread and per login. No model or real AI conversation is used."""
+    threads = [dict(id=n, title=f'演示{n}', messages=[dict(id=n, role='user', content=f'对话{n}')],
+                    turns=[], drafts=[]) for n in (1, 2)]
+    page.route('**/api/ai/settings', lambda r: r.fulfill(json={'key_configured': True}))
+    page.route('**/api/ai/threads', lambda r: r.fulfill(json=threads))
+    page.route('**/api/ai/threads/*', lambda r: r.fulfill(json=threads[int(r.request.url.split('/')[-1])-1]))
+    sent = []
+    page.route('**/api/ai/threads/*/messages', sent.append)
+
+    def click(label):
+        page.get_by_role('button', name=label, exact=True).click()
+
+    def switch(n):
+        click('切换对话')
+        page.locator('.thread-option').nth(n-1).click()
+        expect(page.locator('.ai-user-content')).to_have_text(f'对话{n}')
+        expect(box).to_be_focused()
+
+    page.set_viewport_size({'width':1366, 'height':768})
+    click('任务中心')
+    click('AI 创建')
+    box = page.get_by_label('任务需求', exact=True)
+    expect(box).to_be_enabled()
+    box.fill('第一条未发送')
+    switch(2)
+    expect(box).to_have_value('')
+    expect(page.locator('.ai-send')).to_be_disabled()
+    box.fill('第二条未发送')
+    switch(1)
+    expect(box).to_have_value('第一条未发送')
+    page.keyboard.press('Escape')
+    expect(page.locator('.ai-dialog')).to_have_count(0)
+    click('AI 创建')
+    expect(box).to_have_value('第一条未发送')
+    switch(2)
+    expect(box).to_have_value('第二条未发送')
+    assert not sent
+    with page.expect_request('**/api/ai/threads/2/messages'):
+        page.locator('.ai-send').click()
+    assert sent[0].request.post_data_json['content'] == '第二条未发送'
+    box.fill('发送期间新输入')
+    sent[0].fulfill(json={})
+    expect(page.locator('.thread-trigger')).to_be_enabled()
+    expect(box).to_have_value('发送期间新输入')
+    switch(1)
+    expect(box).to_have_value('第一条未发送')
+    click('关闭 AI 助手')
+    click('退出登录')
+    page.locator('[autocomplete=username]').fill('trend-qa')
+    page.locator('[autocomplete=current-password]').fill(password)
+    click('登录')
+    click('任务中心')
+    click('AI 创建')
+    expect(box).to_be_enabled()
+    expect(box).to_have_value('')
+    switch(2)
+    expect(box).to_have_value('')
+
+
 def check(browser, url, password):
     day = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
     stamp = lambda clock: day + 'T' + clock + ':00+08:00'
@@ -70,7 +130,8 @@ def check(browser, url, password):
             plans=[dict(name=title,frequency='每日',clock=clock,enabled=True)]))
     page.route('**/api/task-versions/tasks/*',lambda r:r.fulfill(json=dict(active_version_id=1,
         versions=[dict(id=1,sequence=1,requirements='')],updates=[])))
-    page.route('**/api/local-automations*',lambda r:r.fulfill(json=dict(tasks=[],sources=[],viewer={})))
+    delayed = []
+    page.route('**/api/local-automations*', delayed.append)
     page.route('**/api/my-automations/apps',lambda r:r.fulfill(json=[]))
     page.route('**/api/my-automations',lambda r:r.fulfill(json=dict(watches=watches,connected=True)))
     page.route('**/api/my-automations/*/history*',lambda r:r.fulfill(json=dict(runs=[watches[1]['latest'],
@@ -85,7 +146,16 @@ def check(browser, url, password):
         page.evaluate('document.fonts.ready')
         page.screenshot(path=case/(key+'.png'),animations='disabled')
     page.goto(url)
+    # A slow Codex source must not block the task and Yingdao totals.
     expect(page.locator('.figure strong')).to_have_text(['9','3','3','3'])
+    expect(page.locator('.partial')).to_contain_text('正在读取 Codex')
+    def codex(route):
+        route.fulfill(json=dict(tasks=[],sources=[],viewer={}))
+    page.unroute('**/api/local-automations*')
+    page.route('**/api/local-automations*', codex)
+    for route in delayed:
+        codex(route)
+    expect(page.locator('.partial')).to_have_count(0)
     expect(page.locator('.issue-count')).to_have_count(2)
     expect(page.locator('.queue-overview')).to_have_count(0)
     expect(page.locator('.part').first.locator('.entry time')).to_have_text(['08:00','10:00'])
@@ -97,13 +167,26 @@ def check(browser, url, password):
     expect(page.locator('.part').first.locator('.entry time')).to_have_text(['07:00','08:30'])
     shot('done')
     click('待处理')
-    page.locator('.entry').filter(has_text='库存日报').click()
+    page.set_viewport_size({'width':1366,'height':768})
+    source = page.locator('.entry').filter(has_text='库存日报')
+    source.click()
     expect(page.locator('.task-log')).to_contain_text('采集数据')
     expect(page.locator('.log-caption strong')).to_contain_text('主控部署机 · #')
     assert page.locator('.log-caption strong').inner_text().count('主控') == 1
+    expect(page.locator('.task-title')).to_be_in_viewport(ratio=1)
+    expect(page.locator('.task-log .log-error')).to_be_in_viewport(ratio=1)
+    expect(page.locator('.task-log .log-error')).to_have_text('库存数据源连接超时')
     shot('pydetail')
     page.keyboard.press('Escape')
     expect(page.locator('.task-drawer')).to_have_count(0)
+    expect(page.locator('h1')).to_have_text('工作台')
+    expect(source).to_be_focused()
+    page.set_viewport_size({'width':375,'height':812})
+    source.click()
+    expect(page.locator('.task-log .log-error')).to_be_in_viewport(ratio=1)
+    click('关闭任务详情')
+    expect(source).to_be_focused()
+    page.set_viewport_size({'width':1560,'height':900})
     expect(page.locator('.center-count')).to_have_count(0)
     shot('python')
     page.locator('#tasks-issues').click()
@@ -152,6 +235,10 @@ def check(browser, url, password):
     text = page.locator('.log pre').inner_text()
     assert '旧日志' not in text and text.index('开始执行') < text.index('平台登录')
     shot('autodetail')
+    page.keyboard.press('Escape')
+    expect(page.locator('.entry').filter(has_text='账单')).to_be_focused()
+    expect(page.locator('h1')).to_have_text('工作台')
+    page.locator('.entry').filter(has_text='账单').click()
     click('编辑关注')
     expect(page.locator('#watch-path')).to_have_value(watches[1]['project'])
     shot('autoedit')
@@ -229,8 +316,19 @@ def check(browser, url, password):
         click('任务中心下一页')
         if width == 390: shot('many-mobile')
     click('任务中心上一页')
+    page_before = python.locator('.pager span').inner_text()
     python.locator('.entry').first.click()
     expect(page.locator('.task-log')).to_contain_text('采集完成')
+    page.keyboard.press('Escape')
+    expect(python.locator('.entry').first).to_be_focused()
+    expect(python.locator('.pager span')).to_have_text(page_before)
+    expect(page.locator('.toggle .on')).to_have_text('最近完成')
+    database.execute("UPDATE executions SET status='running', ended_at=NULL WHERE error_message='库存数据源连接超时'")
+    click('刷新')
+    expect(page.locator('.extra-states')).to_contain_text('进行中 1 项')
+    expect(page.locator('.figure strong')).to_have_text(['25','19','3','2'])
+    assert page.locator('.welcome').evaluate('el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight')
+    check_unsent_inputs(page, password)
     assert not errors, errors
     context.close()
 

@@ -82,8 +82,8 @@ export function provideToday({ me, tasks, runRevision, view, handleSessionExpire
     if (!controller && (error.value || !ready.value)) return refresh()
   }, 15000)
   onBeforeUnmount(() => { clearTimeout(midnight); controller?.abort() })
-  function go(target, action, entry) {
-    intent.value = { target, action, entry }
+  function go(target, action) {
+    intent.value = { target, action }
     navigateTo(target)
   }
   const today = reactive({ now, day, ready, error, issues, python, items, intent, go, refresh, automationIssues })
@@ -102,7 +102,7 @@ export function useAutomationRows() {
     ...(local.snapshot.value?.tasks || []).filter(t => t.source_id === 'codex').map(t => codexRow(t, local.snapshot.value.viewer)),
   ].map(row => ({ ...row, today: automationEntry(row, today.day) })))
   watch([rows, cloud.loaded, local.error, local.snapshot], ([list, loaded, error, snapshot]) => {
-    if (loaded && (snapshot || error)) today.automationIssues = list.filter(row => row.today.issue).length
+    if (list.length || (loaded && (snapshot || error))) today.automationIssues = list.filter(row => row.today.issue).length
   })
   return { rows, cloud, local, today }
 }

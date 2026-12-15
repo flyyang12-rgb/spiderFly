@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, computed, onBeforeUnmount, watch } from 'vue'
+import { ref, nextTick, onMounted, computed, onBeforeUnmount, watch } from 'vue'
 import { useToday } from '../../workspace/useToday'
 import { watchTime } from '../../lib/today'
 import { tableLabel, shanghaiDateKey, compactTime } from '../../lib/format'
@@ -90,7 +90,13 @@ async function readLogs(run, append = false) {
   } catch (e) {
     if (e.status === 401) emit('expired')
     if (token === sequence) logError.value = e.message
-  } finally { if (token === sequence) checking.value = false }
+  } finally {
+    if (token === sequence) checking.value = false
+    if (!append) {
+      await nextTick()
+      if (token === sequence) drawer.value?.querySelector('.log')?.scrollIntoView({ block: 'nearest' })
+    }
+  }
 }
 watch(() => [watchItem.value?.synced_at, watchItem.value?.latest?.job_uuid, codex.value?.latest_run?.id].join(), () => {
   if (nextPage.value <= 2) history(true)
@@ -105,7 +111,7 @@ onBeforeUnmount(() => { sequence++; drawer.value?.close() })
 </script>
 
 <template>
-  <dialog ref="drawer" class="automation-drawer" aria-labelledby="watch-title" @cancel.prevent="emit('close')" @click.self="e => { if (e.clientX < drawer.getBoundingClientRect().left) emit('close') }">
+  <dialog ref="drawer" class="automation-drawer" aria-labelledby="watch-title" @keydown.esc.stop @cancel.prevent="removing ? removing=false : emit('close')" @click.self="e => { if (e.clientX < drawer.getBoundingClientRect().left) emit('close') }">
     <header><h2>应用详情</h2>
       <button class="modal-close" aria-label="关闭详情" autofocus @click="emit('close')">×</button></header>
     <section>

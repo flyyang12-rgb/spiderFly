@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection'
 import { useWorkspaceContext } from '../../workspace/context'
@@ -12,6 +12,7 @@ const { handleSessionExpired, isAdmin } = useWorkspaceContext()
 const remote = props.run.kind === 'remote'
 const emit = defineEmits(['visible-reason'])
 const detail = ref(null)
+const log = ref(null)
 const error = ref('')
 const loading = ref(false)
 let controller
@@ -28,6 +29,16 @@ watch([detail, error], ([run, failure]) => {
   const reason = remote ? run?.error : run?.error_message
   emit('visible-reason', (failure || run?.status === 'succeeded') ? '' : (reason || ''))
 })
+
+// Wait for the parent to remove its duplicate reason before positioning the log.
+// Later refreshes must leave the reader's scroll position alone.
+watch([detail, error], async () => {
+  await nextTick()
+  const block = log.value
+  if (!block) return
+  const target = block.querySelector('.log-error, [role="alert"]') || block
+  target.scrollIntoView({ block: 'nearest' })
+}, { once: true })
 
 async function load() {
   if (offline.value || loading.value || (remote && !isAdmin.value)) return
@@ -52,7 +63,7 @@ onBeforeUnmount(() => controller?.abort())
 </script>
 
 <template>
-  <section class="task-log" aria-label="运行日志" :aria-busy="loading">
+  <section ref="log" class="task-log" aria-label="运行日志" :aria-busy="loading">
     <div class="log-caption">
       <strong :title="remote ? 'Agent' : '主控'">{{ runCaption(run) }}</strong>
       <span v-if="run.ended_at" :title="formatTime(run.ended_at)">结束 {{ compactTime(run.ended_at, { showToday:false }) }}</span>
@@ -90,5 +101,6 @@ onBeforeUnmount(() => controller?.abort())
   border: 0; border-radius: 8px; background: var(--host-soft); color: var(--host-text); color-scheme: dark;
   white-space: pre-wrap; overflow-wrap: anywhere; }
 .task-log > .log-error { color: var(--host-log-error); }
+.task-log :is(.log-error, [role="alert"]) { scroll-margin-block: 12px; }
 .task-log p[role="alert"] { color: #a53721; }
 </style>

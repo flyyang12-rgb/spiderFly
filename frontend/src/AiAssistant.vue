@@ -8,11 +8,19 @@ import AiThreadPicker from './AiThreadPicker.vue'
 import AiMessageContent from './AiMessageContent.vue'
 import AiProgramUpload from './AiProgramUpload.vue'
 import { triggerDetail } from './lib/format'
-const props = defineProps({ taskId: { type: Number, default: null } })
+const props = defineProps({ taskId: { type: Number, default: null }, inputs: { type: Map, required: true } })
 const emit = defineEmits(['close', 'use-draft', 'open-execution', 'task-created', 'open-task'])
 const thread = ref(null)
 const threads = ref([])
-const message = ref('')
+const message = computed({
+  get: () => props.inputs.get(thread.value?.id) || '',
+  set(text) {
+    const id = thread.value?.id
+    if (!id) return
+    if (text) props.inputs.set(id, text)
+    else props.inputs.delete(id)
+  },
+})
 const examples = [
   { icon: 'calendar', label: '定时采集', prompt: '每天早上 8 点采集商品价格，按日期保存到 Excel。' },
   { icon: 'folder', label: '整理文件', prompt: '每天将下载目录中的报表按月份归档，跳过同名文件。' },
@@ -121,6 +129,12 @@ async function load(id = thread.value?.id) {
   }
 }
 
+async function finishThreadChange() {
+  busy.value = false
+  await nextTick()
+  if (alive) composer.value?.focus({ preventScroll: true })
+}
+
 async function newThread() {
   if (busy.value) return
   if (emptyThread.value) return
@@ -133,7 +147,7 @@ async function newThread() {
     await load(created.id)
     threads.value = await api('/threads')
   } catch (cause) { error.value = cause.message }
-  finally { busy.value = false }
+  finally { await finishThreadChange() }
 }
 
 async function selectThread(id) {
@@ -141,7 +155,7 @@ async function selectThread(id) {
   busy.value = true
   try { selectedDraft.value = null; showHistory.value = false; await load(id) }
   catch (cause) { error.value = cause.message }
-  finally { busy.value = false }
+  finally { await finishThreadChange() }
 }
 
 async function deleteThread(id) {
@@ -150,13 +164,13 @@ async function deleteThread(id) {
   error.value = ''
   try {
     await api('/threads/' + id, undefined, 'DELETE')
+    props.inputs.delete(id)
     threads.value = threads.value.filter(item => item.id !== id)
     if (thread.value?.id === id) {
       generation++
       thread.value = null
       selectedDraft.value = null
       showHistory.value = false
-      message.value = ''
       const next = threads.value.find(item => !item.task_id) || threads.value[0]
       if (next) await load(next.id)
       else {
@@ -177,11 +191,14 @@ function composeKeydown(event) {
 
 async function send() {
   if (offline.value || !canSend.value) return
+  const id = thread.value.id
+  const content = message.value
   busy.value = true
   error.value = ''
   try {
-    await api('/threads/' + thread.value.id + '/messages', { content: message.value })
-    message.value = ''
+    await api('/threads/' + id + '/messages', { content })
+    if (props.inputs.get(id) === content) props.inputs.delete(id)
+    if (!alive) return
     await load()
   } catch (cause) { error.value = cause.message }
   finally { busy.value = false }

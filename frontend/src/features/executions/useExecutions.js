@@ -351,6 +351,11 @@ export function useExecutions({
     }
   }
 
+  function suspendExecutionDetail() {
+    detailTimer.stop()
+    detailGeneration += 1
+  }
+
   function suspendExecutionHistory() {
     executionHistoryGeneration += 1
     executionHistoryLoading.value = false
@@ -373,7 +378,7 @@ export function useExecutions({
   }
 
   watch(me, (user, previous) => { if (user !== previous) resetExecutionSession() }, { flush: 'sync' })
-  watch(() => detail.value?.id, () => { detailTimer.stop(); detailGeneration += 1; resetArtifactDownload() }, { flush: 'sync' })
+  watch(() => detail.value?.id, () => { suspendExecutionDetail(); resetArtifactDownload() }, { flush: 'sync' })
   onBeforeUnmount(() => { disposed = true; resetExecutionSession() })
 
   return {
@@ -394,6 +399,7 @@ export function useExecutions({
     viewTaskExecution,
     openExecution,
     refreshExecutionDetail,
+    suspendExecutionDetail,
     suspendExecutionHistory,
     resetExecutionSession,
     resetArtifactDownload,

@@ -33,7 +33,7 @@ export function pythonEntry(task, run, day) {
   const label = run ? programStatusLabel(run.status) : !task.enabled ? '已停用' : due ? '待运行' : '今日未运行'
   return {
     key: task.id, target: 'tasks', name: task.name, type: 'Python', schedule: triggerDetail(task),
-    time: run?.time, end: run?.ended_at, run, next, due, tables: taskDescription(task.description).tables,
+    time: run?.time, end: run?.ended_at, run, state: run?.status, next, due, tables: taskDescription(task.description).tables,
     issue: abnormal(run?.status), success: run?.status === 'success', label, hint: run?.error_message,
   }
 }
@@ -66,7 +66,7 @@ export function automationEntry(row, day) {
     ? row.state.label : row.disabled ? '已停用' : due ? '待运行' : row.time ? '今日未运行' : row.state.label
   return {
     key: row.key, target: 'local-automations', name: row.name, type: row.watch ? '影刀' : 'Codex',
-    schedule: row.schedule, time, next, due, tables: row.tables, label, hint: row.state.hint,
+    schedule: row.schedule, time, next, due, tables: row.tables, label, hint: row.state.hint, state: row.state.kind,
     issue: !!time && abnormal(row.state.kind), success: !!time && row.state.kind === 'success',
     job: time && row.watch?.latest?.job_uuid,
   }
@@ -80,7 +80,9 @@ export function todaySummary(entries, now) {
   const issues = active.filter(item => item.issue)
   const completed = active.filter(item => item.success)
   const pending = active.filter(item => item.due && !item.time)
-  return { active, issues, completed, pending, upcoming }
+  const other = active.filter(item => item.time && !item.issue && !item.success)
+  const inProgress = other.filter(item => ['pending','queued','preparing','running','stopping'].includes(item.state))
+  return { active, issues, completed, pending, upcoming, inProgress, remaining: other.length - inProgress.length }
 }
 
 export function entryTime(entry) {

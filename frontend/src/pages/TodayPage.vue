@@ -1,14 +1,31 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { lastUpdate, offline } from '../lib/connection'
-import { tableLabel, formatClock } from '../lib/format'
+import { tableLabel, formatClock, nextRunText } from '../lib/format'
 import { todaySummary, entryTime, activityGroups, scheduleCaption } from '../lib/today'
 import { useAutomationRows } from '../workspace/useToday'
 import { useWorkspaceContext } from '../workspace/context'
 import WorkspaceIcon from '../components/WorkspaceIcon.vue'
+import TaskDetailDrawer from '../features/taskCenter/TaskDetailDrawer.vue'
+import HostsPage from '../features/hosts/HostsPage.vue'
+import AutomationDialogs from '../features/localAutomations/AutomationDialogs.vue'
 
-const { me, isAdmin, navigateTo, openCreate, loadAll, tasksLoaded, tasksLoadError } = useWorkspaceContext()
-const { rows, today, cloud, local } = useAutomationRows()
+const { me, isAdmin, navigateTo, openCreate, loadAll, tasks, tasksLoaded, tasksLoadError, viewTaskExecution } = useWorkspaceContext()
+const data = useAutomationRows()
+const { rows, today, cloud, local } = data
+const dialogs = ref(null)
+const selection = ref(null)
+const remoteRunId = ref(null)
+const selectedTask = computed(() => selection.value && tasks.value.find(task => task.id === selection.value.key))
+watch(selectedTask, task => { if (!task) selection.value = null })
+function inspect(item, log = false) {
+  if (item.target === 'tasks') selection.value = { key: item.key, run: log ? item.run : null }
+  else dialogs.value.open(item.key, log ? item.job : '')
+}
+function showActiveRun(task) {
+  if (!task.active_remote_run_id) return viewTaskExecution(task)
+  if (isAdmin.value) remoteRunId.value = task.active_remote_run_id
+}
 const refreshing = ref(false)
 const choice = ref('')
 const date = computed(() => new Date(today.now).toLocaleDateString('zh-CN', {
@@ -18,14 +35,23 @@ const greeting = computed(() => {
   const hour = Number(formatClock(today.now).slice(0,2))
   return hour < 6 ? '凌晨好' : hour < 12 ? '上午好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好'
 })
-const pending = computed(() => !cloud.loaded.value || (!local.snapshot.value && !local.error.value)
-  || (!today.ready && !today.error) || (!tasksLoaded.value && !tasksLoadError.value))
+const tasksReady = computed(() => today.ready && tasksLoaded.value)
+const waiting = computed(() => [
+  !tasksReady.value && !today.error && !tasksLoadError.value && '任务中心',
+  !cloud.loaded.value && (cloud.readingDesktop.value ? '影刀个人触发器' : '影刀'),
+  !local.snapshot.value && !local.error.value && 'Codex',
+].filter(Boolean))
+const pending = computed(() => waiting.value.length > 0)
+const hasData = computed(() => tasksReady.value || Boolean(local.snapshot.value) || rows.value.length > 0
+  || (cloud.loaded.value && !cloud.error.value && !cloud.personalError.value))
 const unavailable = computed(() => [
   (today.error || tasksLoadError.value) && '任务中心',
   (cloud.error.value || cloud.personalError.value || cloud.watches.value.some(w => w.sync_error)) && '影刀',
   (local.error.value || local.snapshot.value?.sources?.some(s => s.id === 'codex' && s.status === 'unavailable')) && 'Codex',
 ].filter(Boolean))
-const summary = computed(() => todaySummary([...today.python.values(), ...rows.value.map(row => row.today)], today.now))
+const summary = computed(() => todaySummary([
+  ...(tasksReady.value ? today.python.values() : []), ...rows.value.map(row => row.today),
+], today.now))
 const facts = computed(() => [
   ['今日计划', summary.value.active.length, '今日有计划或已运行的任务，同一任务或触发器只计一次'],
   ['已成功', summary.value.completed.length, '最近一次运行成功'],
@@ -75,12 +101,20 @@ async function refresh() {
         <h2>{{ greeting }}，{{ me.display_name || me.username }}</h2>
         <div class="facts">
           <div v-for="[label, count, hint] in facts" :key="label" class="figure" :title="hint" :class="{warn:label==='异常' && count}">
-            <strong>{{ pending ? '—' : count }}</strong><span>{{ label }}</span>
+            <strong>{{ hasData ? count : '—' }}</strong><span>{{ label }}</span>
           </div>
+        </div>
+        <div v-if="summary.inProgress.length || summary.remaining" class="extra-states">
+          <span v-if="summary.inProgress.length">进行中 {{ summary.inProgress.length }} 项</span>
+          <span v-if="summary.remaining">其他状态 {{ summary.remaining }} 项</span>
         </div>
       </div>
     </section>
-    <div v-if="unavailable.length" role="status" class="partial">{{ unavailable.join('、') }} 数据暂不完整，仅汇总已读取的记录。</div>
+    <div v-if="pending || unavailable.length" role="status" class="partial">
+      <span v-if="pending">正在读取 {{ waiting.join('、') }}。</span>
+      <span v-if="unavailable.length">{{ unavailable.join('、') }}数据暂不完整。</span>
+      <span v-if="hasData">当前只汇总已读取的记录。</span>
+    </div>
     <div class="dashboard">
       <div class="panel activity" :class="{'compact-feed': !attention}">
         <div class="feedhead"><h3>今日动态</h3>
@@ -106,7 +140,7 @@ async function refresh() {
             </div>
           </div>
           <div class="entries" :style="{ '--slots':group.slots }">
-          <button v-for="item in group.items" :key="item.key" class="entry" @click="today.go(item.target,'log',item)">
+          <button v-for="item in group.items" :key="item.key" class="entry" @click="inspect(item, true)">
             <span class="flag" :class="{ok:item.success}"><WorkspaceIcon :name="item.success ? 'check' : item.label==='超时' ? 'clockalert' : 'bad'"/></span>
             <span class="job">
               <span class="task-name" :title="item.name">{{ item.name }}</span>
@@ -132,7 +166,7 @@ async function refresh() {
         <section class="panel upcoming">
           <div class="top"><h3>接下来</h3><span class="minor">北京时间</span></div>
           <div v-if="summary.upcoming.length" class="times">
-            <button v-for="item in summary.upcoming" :key="item.key" class="point" @click="today.go(item.target,'detail',item)">
+            <button v-for="item in summary.upcoming" :key="item.key" class="point" @click="inspect(item)">
               <time>{{ formatClock(item.next) }}</time><span class="rail"><i></i></span>
               <span><strong :title="item.name">{{ item.name }}</strong><small>{{ scheduleCaption(item, item.next) }}</small></span>
             </button>
@@ -142,6 +176,10 @@ async function refresh() {
       </div>
     </div>
   </div>
+  <TaskDetailDrawer v-if="selectedTask" :key="selectedTask.id" :task="selectedTask" :initial-run="selection.run"
+    :next-run="nextRunText(selectedTask)" @view-run="showActiveRun" @close="selection = null" />
+  <HostsPage v-if="remoteRunId && isAdmin" :key="remoteRunId" drawer-only :open-run-id="remoteRunId" @close="remoteRunId = null" />
+  <AutomationDialogs ref="dialogs" :sources="data" />
 </template>
 
 <style scoped>
@@ -164,6 +202,7 @@ async function refresh() {
 .view-stack{gap:22px}.welcome{position:relative;isolation:isolate;overflow:hidden;border-radius:18px;background:#e7f7ed;height:224px;display:flex;align-items:center}.welcome img{height:100%;width:67%;object-fit:cover;object-position:center center;position:absolute;right:0;top:0;z-index:-1;mask-image:linear-gradient(to right,transparent 0%,#000 30%)}
 .welcome:after{position:absolute;content:'';inset:0;border:1px solid #1b824710;border-radius:inherit;pointer-events:none}
 .greeting{padding-left:36px;color:#153f30}
+.extra-states { display:flex; gap:16px; margin-top:10px; font-size:13px; color:#365946 }
 .date{gap:8px;font-size:14px;font-weight:500;color:#466656}
 .greeting h2{font-size:29px;font-weight:600;letter-spacing:.4px;margin-top:6px;line-height:1.5}
 .facts{display:flex;align-items:center;margin-top:25px;gap:0}

@@ -6,7 +6,7 @@ import { useWorkspaceContext } from '../../workspace/context'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import { useToday } from '../../workspace/useToday'
 import { entryTime } from '../../lib/today'
-import { tableLabel, formatTime, taskOwnerKey, triggerDetail, triggerLabel } from '../../lib/format'
+import { tableLabel, nextRunText, taskOwnerKey, triggerDetail, triggerLabel } from '../../lib/format'
 import { projectUrl } from '../localAutomations/watches'
 import CreationDialog from './CreationDialog.vue'
 import TaskHostStatus from './TaskHostStatus.vue'
@@ -88,10 +88,6 @@ watch(() => today.intent, intent => {
   if (intent?.target !== 'tasks') return
   resetCenterFilters()
   errorsOnly.value = intent.action === 'issues'
-  if (intent.entry) {
-    openRun.value = intent.action === 'log' ? intent.entry.run : null
-    detailId.value = intent.entry.key
-  }
   today.intent = null
 }, { immediate:true })
 const showMatchCount = computed(() => rows.value.length && (!complete.value || errorsOnly.value ||
@@ -100,12 +96,6 @@ function scheduleText(object) {
   if (object.trigger_type === 'manual') return '手动'
   if (object.trigger_type === 'cron') return triggerLabel('cron')
   return triggerDetail(object).replace(/^每天/, '每日').replace(/^周/, '每周')
-}
-function nextRunText(object) {
-  if (!object.enabled || object.trigger_type === 'manual') return '—'
-  if (object.next_run_at) return formatTime(object.next_run_at)
-  if (object.first_environment_ready === 0 && !object.target_host_id) return '依赖准备中'
-  return object.trigger_type === 'interval' ? '本次结束后计算' : '待计算'
 }
 async function refreshAll() {
   if (refreshBusy.value) return
