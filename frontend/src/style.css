@@ -149,7 +149,7 @@ code, pre, .code-input { font-family: "SFMono-Regular", Consolas, monospace; }
 .status-dot.success { border-color: var(--brand); background: var(--brand); }
 .status-dot.failed, .status-dot.timeout, .status-dot.cancelled { border-color: var(--coral); background: var(--coral); }
 .status-dot.pending { border-color: var(--blue); background: var(--blue); }
-.status-dot.running { border-color: var(--brand); animation: pulse 1.25s ease-in-out infinite; }
+.status-dot.running { border-color: var(--brand); animation: breathing-pulse 2s ease-in-out infinite; }
 .status-dot.idle { border-color: var(--faint); }
 .policy-list { display: grid; padding: 7px 18px; }
 .policy-list > div { display: grid; grid-template-columns: 31px minmax(0, 1fr); align-items: start; gap: 10px; padding: 11px 0; border-bottom: 1px solid var(--border-soft); }
@@ -352,6 +352,11 @@ pre.error-log { border-color: #56332d; background: #231a18; color: #f4cbc2; }
 .toast-action { justify-self: start; margin-top: 8px; padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--brand); font: inherit; font-size: 13px; cursor: pointer; }
 
 @keyframes pulse { 0%, 100% { background: transparent; } 50% { background: var(--brand); } }
+@keyframes breathing-pulse {
+  0% { transform: scale(0.9); opacity: 0.6; }
+  50% { transform: scale(1.1); opacity: 1; }
+  100% { transform: scale(0.9); opacity: 0.6; }
+}
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes modal-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }

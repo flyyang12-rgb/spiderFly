@@ -177,7 +177,7 @@ function closeAccountMenu(event) {
             @notify="(title, message) => showToast('info', title, message)"
           />
           <span v-if="view === 'overview' || view === 'runtime'" class="live-state" :style="offline ? { visibility: 'hidden' } : null"
-            ><i class="status-dot" :class="runningExecution ? 'running' : 'success'"></i
+            ><i class="status-dot" :class="[runningExecution ? 'running' : 'success', { 'breathing': runningExecution }]"></i
             >{{ runningExecution ? '主控运行中' : '主控空闲' }}</span
           >
           <div id="workspace-tools"></div>
