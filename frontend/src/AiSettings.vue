@@ -199,13 +199,19 @@ onUnmounted(() => {
 
 <template>
   <section class="panel ai-settings" :aria-busy="pending">
-    <header class="panel-heading service-config-heading"><h2><span class="api-prefix">API</span> 密钥配置</h2><span class="mini-badge" :class="configured ? 'success-badge' : 'neutral-badge'">{{ configured ? '已配置' : '未配置' }}</span></header>
+    <header class="panel-heading service-config-heading">
+      <h2>API 密钥配置</h2>
+      <span class="config-lamp" :class="configured ? 'ok' : 'idle'"><i></i>{{ configured ? '已配置' : '未配置' }}</span>
+    </header>
     <form class="service-config-form" @submit.prevent="!offline && save()">
       <template v-if="canEdit">
-        <label class="field credential-field"><span>DeepSeek API 密钥{{ environmentKey ? '（环境配置）' : '' }}</span><input v-model="form.api_key" :disabled="!loaded || operation === 'save' || environmentKey" type="text" autocomplete="off" spellcheck="false" maxlength="500" :placeholder="configured ? '留空保留当前密钥' : '输入 API 密钥'" /></label>
+        <label class="field credential-field">
+          <span>DeepSeek API 密钥{{ environmentKey ? '（环境配置）' : '' }}</span>
+          <input class="key-input" v-model="form.api_key" :disabled="!loaded || operation === 'save' || environmentKey" type="text" autocomplete="off" spellcheck="false" maxlength="500" :placeholder="configured ? '留空保留当前密钥' : '输入 API 密钥'" />
+        </label>
         <div class="ai-model-row">
           <label class="field"><span>默认模型</span><UiSelect v-model="form.model" label="默认模型" :disabled="!catalogVerified || pending || !loaded" :options="[{value:'',label:'请先获取模型列表',disabled:true}, ...(form.model &amp;&amp; !models.includes(form.model) ? [{value:form.model,label:form.model + '（需刷新列表）',disabled:true}] : []), ...models.map(model => ({value:model,label:model}))]" /></label>
-          <button class="button secondary" type="button" :disabled="offline || !canFetch" @click="fetchModels">{{ operation === 'models' ? '正在获取…' : '获取模型列表' }}</button>
+          <button class="button secondary fetch-btn" type="button" :disabled="offline || !canFetch" @click="fetchModels">{{ operation === 'models' ? '获取中…' : '获取模型列表' }}</button>
         </div>
       </template>
       <div v-else class="ai-current-config"><div><span>默认模型</span><strong>{{ loaded ? savedModel || '尚未设置' : '正在加载…' }}</strong></div><div><span>密钥来源</span><strong>{{ keySourceLabel }}</strong></div></div>
@@ -217,19 +223,67 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.api-prefix { color: var(--muted); font-size: 14px; font-weight: 500; }
+.ai-settings > .panel-heading {
+  min-height: 60px;
+  padding: 14px 22px;
+  justify-content: space-between;
+}
+.ai-settings > .panel-heading h2 {
+  font-size: 16px;
+  font-weight: 600;
+  color: #183326;
+}
+.config-lamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  background: #f2f4f3;
+  border: 1px solid #e2e7e4;
+  color: #616e65;
+}
+.config-lamp i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.config-lamp.ok { background: #e8f7ee; border-color: #c9ebd6; color: var(--state-success); }
+.service-config-form { flex: 1; padding: 18px 22px; gap: 16px; }
+.key-input {
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 13px;
+  letter-spacing: 0.01em;
+}
 .ai-model-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   gap: 10px;
 }
-.ai-model-row > .button { min-height: var(--field-height); }
-.ai-setting-message { margin: 0; color: var(--brand-strong); font-size: var(--workspace-caption); overflow-wrap: anywhere; }
-.ai-setting-message.failed { color: #a13a2d; }
-.ai-current-config { display: grid; gap: 16px; }
-.ai-current-config > div { display: grid; gap: 8px; overflow-wrap: anywhere; }
-.ai-current-config span { color: var(--muted); }
+.ai-model-row > .button { min-height: var(--field-height); padding-inline: 13px; }
+.ai-setting-message {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #f2faf5;
+  border: 1px solid #d2eadb;
+  color: var(--brand-strong);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.ai-setting-message.failed {
+  background: #fff5f2;
+  border-color: #f3ccc3;
+  color: #a13a2d;
+}
+.ai-current-config { display: grid; gap: 14px; }
+.ai-current-config > div { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.ai-current-config span { color: var(--muted); font-size: 13px; }
 .ai-current-config strong { font-weight: 500; }
+.service-config-actions { padding-top: 14px; }
 .ai-settings :is(button, input, select):focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+@media (max-width: 480px) {
+  .ai-settings > .panel-heading, .service-config-form { padding-inline: 16px; }
+  .ai-model-row { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

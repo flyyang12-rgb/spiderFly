@@ -73,13 +73,13 @@ function checkedTime(value) {
 <template>
   <section class="account-balance" aria-labelledby="account-balance-title" :aria-busy="pending">
     <header>
-      <h3 id="account-balance-title">DeepSeek 账户余额</h3>
-      <div class="balance-summary">
-        <span v-if="balance">查询时间 · {{ checkedTime(balance.checked_at) }}</span>
-        <span v-else-if="!configured">请先配置密钥</span>
-        <span v-else-if="!error && !pending">尚未查询</span>
-        <button class="button secondary" type="button" :disabled="offline || (!configured || disabled || pending)" @click="refresh">{{ pending ? '正在查询…' : '刷新余额' }}</button>
+      <div class="balance-heading">
+        <h3 id="account-balance-title">DeepSeek 账户余额</h3>
+        <span class="balance-hint" v-if="balance">查询于 {{ checkedTime(balance.checked_at) }}</span>
+        <span class="balance-hint" v-else-if="!configured">请先配置密钥</span>
+        <span class="balance-hint" v-else-if="!error && !pending">尚未查询</span>
       </div>
+      <button class="button secondary compact" type="button" :disabled="offline || (!configured || disabled || pending)" @click="refresh">{{ pending ? '查询中…' : '刷新余额' }}</button>
     </header>
     <template v-if="balance">
       <p v-if="error || !balance.is_available" class="balance-status unavailable">{{ error ? '结果已过期' : '余额不足' }}</p>
@@ -95,21 +95,28 @@ function checkedTime(value) {
 </template>
 
 <style scoped>
-.account-balance { display: grid; min-width: 0; gap: 12px; }
-.account-balance header { display: grid; gap: 7px; }
-.account-balance h3 { margin: 0; color: var(--text); font-size: var(--workspace-body); font-weight: 500; }
-.balance-summary { display: flex; align-items: center; gap: 10px; }
-.balance-summary span { color: var(--muted); font-size: var(--workspace-caption); overflow-wrap: anywhere; }
-.balance-summary .button { min-width: 104px; min-height: var(--field-height, 38px); margin-left: auto; }
-.balance-status, .balance-error { margin: 0; font-size: var(--workspace-caption); overflow-wrap: anywhere; }
+.account-balance {
+  display: grid; min-width: 0; gap: 12px;
+  padding: 14px 16px; border-radius: 12px;
+  background: #f6faf7; border: 1px solid #e3ece6;
+}
+.account-balance header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.balance-heading { display: grid; gap: 2px; min-width: 0; }
+.account-balance h3 { margin: 0; color: #1b3427; font-size: 14px; font-weight: 600; }
+.balance-hint { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.account-balance .button { min-width: 88px; }
+.balance-status, .balance-error { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
 .balance-status.unavailable { color: #8b4e25; }
 .balance-error { color: #a13a2d; }
-.balance-values { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 16px; margin: 0; }
-.balance-values > div { display: grid; min-width: 0; align-content: start; gap: 4px; }
-.balance-values dt { font-size: var(--workspace-caption); color: var(--muted); }
-.balance-values dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.balance-total dd { font-size: 24px; font-weight: 600; line-height: 32px; }
-@media (max-width: 720px) {
+.balance-values {
+  display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 12px;
+  margin: 0; padding-top: 10px; border-top: 1px solid #e3ece6;
+}
+.balance-values > div { display: grid; min-width: 0; align-content: start; gap: 3px; }
+.balance-values dt { font-size: 12px; color: var(--muted); }
+.balance-values dd { margin: 0; font-size: 14px; color: var(--ink); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.balance-total dd { font-size: 22px; font-weight: 600; line-height: 28px; color: #067444; }
+@media (max-width: 540px) {
   .balance-values { grid-template-columns: 1fr 1fr; }
   .balance-total { grid-column: 1 / -1; }
 }
