@@ -77,7 +77,7 @@ function showCreated() {
     <div class="auto-toolbar">
       <div class="auto-periods" aria-label="执行周期">
         <button v-for="p in periods" :key="p" :aria-pressed="!errorsOnly && frequency === p" @click="setPeriod(p)">{{ p }}</button>
-        <button class="auto-fail" :aria-pressed="errorsOnly" title="今天最近一次运行异常，跨周期查看" @click="errorsOnly = !errorsOnly">今日异常 <b>{{ personalUnavailable && !failed.length ? '—' : failed.length }}</b></button>
+        <button class="auto-fail" :aria-pressed="errorsOnly" title="今天最近一次运行异常，跨周期查看" @click="errorsOnly = !errorsOnly">异常 <b>{{ personalUnavailable && !failed.length ? '—' : failed.length }}</b></button>
       </div>
       <label class="center-query">
         <WorkspaceIcon name="search" />

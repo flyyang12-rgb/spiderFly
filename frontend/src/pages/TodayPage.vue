@@ -241,7 +241,7 @@ async function refresh() {
 .health-lamp.syncing .lamp-dot{background:#5c9477;box-shadow:0 0 0 3px rgba(92,148,119,.18);animation:lamp-pulse 1.4s ease-in-out infinite}
 .greeting h2{font-size:27px;font-weight:600;letter-spacing:-.01em;margin-top:6px;line-height:1.36;color:#103829}
 .facts{display:inline-flex;align-items:stretch;margin-top:18px;padding:11px 6px;border-radius:14px;background:rgba(255,255,255,.64);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.88);box-shadow:0 6px 18px -10px rgba(15,64,39,.18)}
-.figure{position:relative;flex-direction:column;align-items:flex-start;gap:3px;min-width:94px;padding:2px 22px}
+.figure{position:relative;flex-direction:column;align-items:center;text-align:center;gap:3px;min-width:94px;padding:2px 22px}
 .figure:before{position:absolute;left:0;top:8px;bottom:8px;width:1px;content:'';background:rgba(22,94,56,.13)}
 .figure:first-child:before{display:none}
 .figure strong{font:600 26px/1.15 'Segoe UI',Arial,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.02em;color:#113a2a}

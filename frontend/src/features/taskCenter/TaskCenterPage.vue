@@ -133,7 +133,7 @@ watch(me, (user, previous) => {
     <div class="auto-toolbar">
       <div class="auto-periods" aria-label="执行周期">
         <button v-for="[id,name] in periods" :key="id" :aria-pressed="!errorsOnly && filters.trigger_type===id" @click="setPeriod(id)">{{ name }}</button>
-        <button class="auto-fail" :aria-pressed="errorsOnly" @click="errorsOnly ? setPeriod('all') : today.go('tasks','issues')">今日异常 <b>{{ today.ready ? today.issues.tasks : '—' }}</b></button>
+        <button class="auto-fail" :aria-pressed="errorsOnly" @click="errorsOnly ? setPeriod('all') : today.go('tasks','issues')">异常 <b>{{ today.ready ? today.issues.tasks : '—' }}</b></button>
       </div>
       <div class="filter-tools">
         <label class="center-query"><WorkspaceIcon name="search" />
