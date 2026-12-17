@@ -171,9 +171,9 @@ watch(me, (user, previous) => {
                     @click="openDetail(row)"><span>{{ row.name }}</span></button>
                 </th>
                 <td class="plan-time">
-                  <button class="auto-status" @click="openDetail(row,true)" :title="info(row).hint || '查看今日运行记录'">
+                  <button class="auto-status" @click="openDetail(row,true)" :title="info(row).resolved ? ('已标记已处理' + (info(row).resolved.note ? '：' + info(row).resolved.note : '')) : (info(row).hint || '查看今日运行记录')">
                     <time v-if="info(row).time">{{ entryTime(info(row)) }}</time>
-                    <span class="run-badge" :class="info(row).issue ? 'failed' : info(row).run?.status">{{ today.ready ? info(row).label : '—' }}</span>
+                    <span class="run-badge" :class="info(row).resolved ? 'resolved' : info(row).issue ? 'failed' : info(row).run?.status">{{ today.ready ? info(row).label : '—' }}</span>
                   </button>
                 </td>
                 <td class="program-cell"><span class="plan-program" :title="info(row).tables.join('、')">{{ tableLabel(info(row).tables) || '—' }}</span></td>
@@ -191,26 +191,27 @@ watch(me, (user, previous) => {
               </tr>
               <tr v-if="expandedRow === row.id" class="plan-expanded"><td colspan="6">
                 <div class="plan-details">
-                  <p v-if="expandedFields.purpose" class="center-description">{{ expandedFields.purpose }}</p>
-                  <div class="center-object-facts">
-                    <button class="plan-state" :class="{ enabled: row.enabled }" type="button" role="switch" :aria-checked="row.enabled" :aria-label="row.name + '启用状态'" @click="toggleTask(row)" :disabled="offline"><i></i>{{ row.enabled ? '已启用' : '已停用' }}</button>
-                    <span>执行程序　{{ row.project_entry || row.script_filename || '—' }}</span>
-                    <span>下次执行　<span class="next-run">{{ nextRunText(row) }}</span></span>
-                    <span>{{ row.target_host_id ? '运行时准备环境' : envStatusLabel(row.environment_status) }}</span>
-                    <span>归属人：{{ row.created_by_name || '系统迁移' }}</span>
-                    <span v-if="row.last_status && !info(row).run">最近：{{ statusLabel(row.last_status) }}</span>
-                  </div>
                   <p v-if="row.environment_status === 'failed' && row.environment_error" class="center-description danger-text">{{ row.environment_error }}</p>
-                  <div v-if="isAdmin" class="center-more-actions">
-                    <a v-if="projectLink" class="text-button project-link" :href="projectLink" :title="expandedFields.project">
-                      <WorkspaceIcon name="folder" />打开项目
-                    </a>
-                    <button v-else class="text-button" type="button" :disabled="offline || taskIsActive(row)" @click="openEdit(row)">
-                      {{ expandedFields.project ? '补全路径' : '设置目录' }}
-                    </button>
-                    <button class="text-button" type="button" @click="openAi(row)" :disabled="offline">AI 助手</button>
-                    <button v-if="row.environment_status === 'failed'" class="text-button" type="button" @click="rebuildTaskEnvironment(row)" :disabled="offline">修复环境</button>
-                    <button class="text-button danger-text" type="button" @click="deletingTask = row" :disabled="offline">删除</button>
+                  <div class="plan-bottom">
+                    <div class="center-object-facts">
+                      <button class="plan-state" :class="{ enabled: row.enabled }" type="button" role="switch" :aria-checked="row.enabled" :aria-label="row.name + '启用状态'" @click="toggleTask(row)" :disabled="offline"><i></i>{{ row.enabled ? '已启用' : '已停用' }}</button>
+                      <span class="fact-item"><em class="fact-label">执行程序</em><code class="fact-code">{{ row.project_entry || row.script_filename || '—' }}</code></span>
+                      <span class="fact-item"><em class="fact-label">下次执行</em><span class="fact-value next-run">{{ nextRunText(row) }}</span></span>
+                      <span v-if="!row.target_host_id && row.environment_status !== 'ready'" class="fact-item"><span class="fact-value">{{ envStatusLabel(row.environment_status) }}</span></span>
+                      <span class="fact-item"><em class="fact-label">归属人</em><span class="fact-value">{{ row.created_by_name || '系统迁移' }}</span></span>
+                      <span v-if="row.last_status && !info(row).run" class="fact-item"><em class="fact-label">最近</em><span class="fact-value">{{ statusLabel(row.last_status) }}</span></span>
+                    </div>
+                    <div v-if="isAdmin" class="center-more-actions">
+                      <a v-if="projectLink" class="text-button project-link" :href="projectLink" :title="expandedFields.project">
+                        <WorkspaceIcon name="folder" />打开项目
+                      </a>
+                      <button v-else class="text-button" type="button" :disabled="offline || taskIsActive(row)" @click="openEdit(row)">
+                        {{ expandedFields.project ? '补全路径' : '设置目录' }}
+                      </button>
+                      <button class="text-button" type="button" @click="openAi(row)" :disabled="offline">AI 助手</button>
+                      <button v-if="row.environment_status === 'failed'" class="text-button" type="button" @click="rebuildTaskEnvironment(row)" :disabled="offline">修复环境</button>
+                      <button class="text-button danger-text" type="button" @click="deletingTask = row" :disabled="offline">删除</button>
+                    </div>
                   </div>
                 </div>
               </td></tr>
@@ -308,13 +309,19 @@ watch(me, (user, previous) => {
 .center-object-actions [aria-expanded="true"]::after { margin-top: 3px; transform: rotate(225deg); }
 .center-object-actions button:disabled { color: var(--faint); cursor: not-allowed; }
 .center-object-actions .accent:disabled { background: var(--surface-subtle); border-color: var(--border); }
-.plan-details { display: grid; justify-items: start; gap: 8px; }
+.plan-details { display: grid; gap: 10px; padding: 2px 0; }
 .plan-expanded { background: var(--surface-subtle); }
-.center-description { margin: 0; color: var(--muted); font-size: var(--workspace-body, 12px); line-height: 20px; overflow-wrap: anywhere; }
-.center-object-facts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: var(--workspace-caption, 11px); overflow-wrap: anywhere; }
-.project-link { display:inline-flex; align-items:center; gap:6px; text-decoration:none; }
-.project-link svg { width:16px; height:16px; }
-.center-more-actions { display: flex; flex-wrap: wrap; gap: 14px; }
+.plan-expanded:hover { background: var(--surface-subtle) !important; }
+.center-description { margin: 0; color: var(--ink); font-size: 13.5px; line-height: 21px; overflow-wrap: anywhere; }
+.plan-bottom { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 20px; }
+.center-object-facts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.fact-label { font-style: normal; color: var(--muted); }
+.fact-item { display: inline-flex; align-items: center; gap: 6px; }
+.fact-value { color: var(--ink); font-variant-numeric: tabular-nums; }
+.fact-code { font: 12.5px Consolas, monospace; color: var(--ink); background: #edf2ee; padding: 1px 6px; border-radius: 5px; }
+.project-link { display: inline-flex; align-items: center; gap: 5px; text-decoration: none; }
+.project-link svg { width: 15px; height: 15px; }
+.center-more-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .center-feedback { padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); font-size: var(--workspace-body); line-height: 20px; overflow-wrap: anywhere; }
 .center-feedback.error { border-color: #f0c2b7; background: var(--coral-soft); color: #ad4935; }
 .center-feedback.success { border-color: #c9e2d2; background: var(--brand-soft); color: var(--brand-strong); }

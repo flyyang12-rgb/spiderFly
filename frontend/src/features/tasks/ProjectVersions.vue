@@ -145,8 +145,6 @@ async function publish() {
           <summary>{{ preview.requirements.length }} 项依赖</summary>
           <code v-for="line in preview.requirements" :key="line">{{ line }}</code>
         </details>
-        <p v-if="preview.description" class="preview-description">{{ preview.description }}</p>
-        <p v-if="preview.description_notice" class="review-note">{{ preview.description_notice }}</p>
         <p class="review-note">将整包替换为 v{{ preview.sequence }}，不会立即运行。其他修改需另行保存。</p>
       </template>
       <p v-if="phase" role="status">{{ phase === 'checking' ? '正在检查项目包…' : '正在准备环境…' }}</p>

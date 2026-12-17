@@ -1,7 +1,6 @@
 import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { request } from '../../lib/api'
 import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
-import { actualRunTime, conversationLink, runResult, todayPlan } from './useLocalAutomations'
 
 export const base = '/my-automations'
 export const post = (path, body = {}) => request(base + path, { method: 'POST', body: JSON.stringify(body) })
@@ -45,7 +44,11 @@ export function dailyLogPage(result, personal, day) {
 
 function cloudToday(w, day) {
   if (w.origin === 'personal') return w
-  const today = item => runDay(item.latest) === day ? item : { ...item, latest: null, failures: 0 }
+  const today = item => {
+    const lastMachine = plainText(item.latest?.machine || '')
+    const base = runDay(item.latest) === day ? item : { ...item, latest: null, failures: 0 }
+    return { ...base, lastMachine }
+  }
   return { ...today(w), day, plans: w.plans.map(today) }
 }
 
@@ -63,14 +66,6 @@ export function period(value) {
   if (/月/.test(value)) return '每月'
   if (/每日|每天|每 1 天|分钟|小时/.test(value)) return '每日'
   return '不定时'
-}
-
-export function codexRow(task, viewer) {
-  const state = task.latest_run ? runResult(task) : todayPlan(task)
-  const clock = timeText(task.next_run_at, true).split(' ')[1] || ''
-  return { key: 'codex:' + task.id, source: 'codex', name: task.name, task, state, tables: [],
-    clock, schedule: clock ? [task.frequency, clock].filter(Boolean).join(' ') : '—',
-    time: actualRunTime(task).datetime, link: conversationLink(task, viewer), periods: [period(task.frequency || '')] }
 }
 
 // Identifiers stay on records for lookups, not in UI descriptions or copied summaries.
@@ -106,8 +101,9 @@ export function planLabel(plan) {
 export function watchRows(w, connected) {
   // A cloud watch without any known clock times can only report app-level results.
   if (w.plans.length <= 1 || (w.origin !== 'personal' && !w.plans.some(planClock))) return [watchRow(w, connected)]
+  const fallbackMachine = plainText(w.latest?.machine || w.lastMachine || '')
   return w.plans.map((p, i) => {
-    const row = watchRow({ ...w, plans: [p], latest: p.latest || null, failures: p.failures || 0 }, connected)
+    const row = watchRow({ ...w, plans: [p], latest: p.latest || null, lastMachine: p.lastMachine || fallbackMachine, failures: p.failures || 0 }, connected)
     if (w.origin !== 'personal' && !w.sync_error && !p.latest && w.latest) {
       row.state = { kind: 'neutral', label: '未匹配', hint: '没有对应此时间的记录，点击查看应用运行记录' }
     }
@@ -127,7 +123,8 @@ export function watchRow(w, connected) {
   const state = w.sync_error ? { kind: 'unknown', label: '待同步', hint: w.sync_error }
     : run ? { kind, label: states[kind] || '待确认', hint: plainText(run.reason) }
     : { kind: 'neutral', label: personal ? (disabled ? '已停用' : '等待触发') : !connected ? '未连接' : w.synced_at ? '今日未运行' : '同步中' }
-  return { key: 'yingdao:' + w.id, source: 'yingdao', triggerLabel: triggerLabel(w), name: plainText(w.name) || '未命名应用', watch: w, state, disabled, tables: w.tables,
+  const machine = personal ? '本机' : plainText(run?.machine || w.lastMachine || '')
+  return { key: 'yingdao:' + w.id, source: 'yingdao', triggerLabel: triggerLabel(w), machine, name: plainText(w.name) || '未命名应用', watch: w, state, disabled, tables: w.tables,
     clock, schedule: plan && (clock || plan.frequency === '不定时') ? planTime(plan) : '—',
     time: run?.started || run?.triggered, link: { url: projectUrl(w.project) }, failures: w.failures,
     periods: w.plans.length ? [...new Set(w.plans.map(p => p.frequency))] : w.plan_error ? [] : ['不定时'] }

@@ -3,13 +3,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { request } from '../../lib/api'
 import { lastUpdate, offline } from '../../lib/connection'
 import { compactTime, formatDuration, formatTime, programStatusLabel, publicTableLabel, shanghaiDateKey,
-  sourceLabel, tableLabel, timestampOf, triggerDetail } from '../../lib/format'
+  sourceLabel, tableLabel, timestampOf } from '../../lib/format'
 import { useWorkspaceContext } from '../../workspace/context'
 import FailureAdvice from '../executions/FailureAdvice.vue'
 import TaskHostStatus from './TaskHostStatus.vue'
 import TaskRunLog from './TaskRunLog.vue'
 import { useToday } from '../../workspace/useToday'
-import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
+import { resolutionKey } from '../../lib/today'
+import IssueResolutionBanner from '../../components/IssueResolutionBanner.vue'
 import { copyText } from '../localAutomations/watches'
 import { taskDetailFields } from './taskDescription'
 
@@ -27,20 +28,9 @@ const expanded = ref('')
 const visibleReason = ref('')
 watch(expanded, () => { visibleReason.value = '' }, { flush: 'sync' })
 const recent = ref(false)
-const stats = computed(() => activity.value?.stats)
 const failure = computed(() => activity.value?.failure)
 const description = computed(() => taskDetailFields(props.task))
-const folder = computed(() => description.value.project.split(/[\\/]+/).filter(Boolean).at(-1) || '—')
-const schedule = computed(() => props.task.trigger_type === 'cron'
-  ? 'Cron · ' + (props.task.trigger_config?.expression || '保留原计划') : triggerDetail(props.task))
-const nextLabel = computed(() => {
-  const next = current.value.next
-  const date = shanghaiDateKey(next)
-  if (!date) return props.nextRun
-  const day = date === today.day ? '今天' : date === shanghaiDateKey(today.now + 86400000) ? '明天' : date
-  const time = compactTime(next, { now: next, showToday: false }).replace(/:00$/, '')
-  return day + ' ' + time
-})
+const folder = computed(() => description.value.project.split(/[\\/]+/).filter(Boolean).at(-1) || '')
 const runKey = run => run.kind + ':' + run.id
 // A direct log request belongs above configuration and statistics. Subsequent
 // selections expand at their own row, without jumping back to the top.
@@ -67,6 +57,21 @@ const initialLog = computed(() => showInitial.value && expanded.value
 const reason = computed(() => current.value?.hint || (failure.value && current.value?.run &&
   runKey(failure.value) === runKey(current.value.run) && failure.value.reason) || '请查看本次运行日志')
 const blocked = computed(() => offline.value || taskIsActive(props.task))
+const resolveKey = computed(() => resolutionKey(current.value?.issueSource, current.value?.issueRunKey))
+const resolving = computed(() => Boolean(resolveKey.value && today.resolvingKey === resolveKey.value))
+async function markResolved() {
+  if (offline.value || resolving.value || !current.value?.issueRunKey) return
+  try {
+    await today.resolveIssue({
+      source: current.value.issueSource,
+      runKey: current.value.issueRunKey,
+      name: props.task.name,
+    })
+    showToast('success', '已标记为今日已处理（全员可见），可随时撤销')
+  } catch (e) {
+    if (e.status !== 401) showToast('error', e.message || '标记已处理失败')
+  }
+}
 function launch(action) {
   emit('close')
   action(props.task)
@@ -165,40 +170,28 @@ onBeforeUnmount(() => {
         <section class="task-profile" aria-label="基本信息">
           <h3 class="task-title">{{ task.name }}</h3>
           <div class="result">
-            <span class="run-badge" :class="current.issue ? 'failed' : current.run?.status">{{ today.ready ? current.label : '—' }}</span>
+            <span class="run-badge" :class="current.resolved ? 'resolved' : current.issue ? 'failed' : current.run?.status">{{ today.ready ? current.label : '—' }}</span>
             <time v-if="current.time">{{ compactTime(current.time) }}</time>
             <span class="python">Python</span>
+            <span v-if="!task.enabled" class="disabled-tag">已停用</span>
           </div>
+          <IssueResolutionBanner v-if="current.resolved" :entry="current" :name="task.name" />
           <FailureAdvice v-if="current.issue" :message="reason" :status="current.run?.status">
             <p v-if="!reasonInLog(current.run, reason)">{{ reason }}</p>
           </FailureAdvice>
           <TaskRunLog v-if="initialLog" :key="runKey(initialLog)" :run="initialLog" @visible-reason="visibleReason = $event" />
-          <dl class="metadata">
-            <dt><WorkspaceIcon name="database"/>关联数据表</dt>
-            <dd class="related-tables">
+          <dl class="meta-card">
+            <dt>执行电脑</dt>
+            <dd><TaskHostStatus :task="task" inline /></dd>
+            <dt>关联数据表</dt>
+            <dd v-if="description.tables.length" class="related-tables">
               <span v-for="table in description.tables" :key="table" :title="table">{{ description.tables.length === 1 ? tableLabel(table) : publicTableLabel(table) }}</span>
-              <template v-if="!description.tables.length">—</template>
             </dd>
-            <template v-if="description.purpose">
-              <dt><WorkspaceIcon name="tasks"/>任务说明</dt><dd class="description">{{ description.purpose }}</dd>
-            </template>
-            <dt><WorkspaceIcon name="folder"/>项目目录</dt><dd :title="description.project">{{ folder }}</dd>
-            <dt><WorkspaceIcon name="clock"/>定时计划</dt><dd>{{ schedule }}</dd>
-            <template v-if="nextRun !== '—'">
-              <dt><WorkspaceIcon name="calendar"/>下次运行</dt><dd :title="nextRun">{{ nextLabel }}</dd>
-            </template>
+            <dd v-else class="meta-empty">-</dd>
+            <dt>项目目录</dt>
+            <dd v-if="folder" :title="description.project">{{ folder }}</dd>
+            <dd v-else class="meta-empty">-</dd>
           </dl>
-          <details>
-            <summary>执行配置
-              <span class="summary-host">{{ task.target_host_name || (task.target_host_id ? '宿主机' : '主控部署机') }}</span>
-              <span>{{ task.enabled ? '已启用' : '已停用' }}</span>
-            </summary>
-            <dl class="facts">
-              <div><dt>执行程序</dt><dd>{{ task.project_entry || task.script_filename || task.app_name || '—' }}</dd></div>
-              <div><dt>归属人</dt><dd>{{ task.created_by_name || '系统迁移' }}</dd></div>
-              <div><dt>执行电脑</dt><dd><TaskHostStatus :task="task" inline /></dd></div>
-            </dl>
-          </details>
         </section>
 
         <div v-if="offline || error" class="load-error" role="alert">
@@ -207,13 +200,6 @@ onBeforeUnmount(() => {
         </div>
         <p v-else-if="!activity" role="status">正在读取运行记录…</p>
         <template v-if="activity">
-          <section v-if="stats" aria-label="近 7 天运行统计">
-            <div class="detail-heading"><h3>运行统计</h3><span>近 7 天 · 北京时间</span></div>
-            <dl class="stats">
-              <div><dt>调用次数</dt><dd>{{ stats.calls.toLocaleString() }}<small>次</small></dd></div>
-              <div title="仅统计有耗时的已结束运行"><dt>平均耗时</dt><dd>{{ formatDuration(stats.average_ms) }}</dd></div>
-            </dl>
-          </section>
           <section aria-label="最近运行">
             <div class="detail-heading"><h3>{{ recent ? '最近运行记录' : '今日运行记录' }}</h3>
               <button class="text-button" @click="recent=!recent; expanded=''">{{ recent ? '返回今日' : '最近记录 〉' }}</button>
@@ -255,6 +241,7 @@ onBeforeUnmount(() => {
       </div>
       <footer>
         <button v-if="current.issue" class="text-button copy" @click="copyFailure">复制异常</button>
+        <button v-if="current.issue && current.issueRunKey" class="button secondary" :disabled="offline || resolving" @click="markResolved">{{ resolving ? '处理中…' : '标记已处理' }}</button>
         <button class="button secondary" :disabled="blocked" @click="launch(openEdit)">编辑任务</button>
         <button v-if="taskIsActive(task) && (!task.active_remote_run_id || isAdmin)" class="button primary"
           :disabled="offline" @click="launch(row => emit('view-run', row))">查看运行</button>
@@ -277,45 +264,26 @@ onBeforeUnmount(() => {
 .task-drawer.closing::backdrop { animation: task-fade 180ms ease-in reverse forwards; }
 .task-drawer > header { align-items: center; justify-content: space-between; flex-direction:row-reverse; gap: 12px; min-height: 64px; padding: 16px 24px; }
 .task-drawer h2 { font-size: 18px; }
-.task-detail-body { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; min-height: 0; align-content: start; padding: 24px; gap: 22px; color: var(--ink); font-size: 14px; font-variant-numeric: tabular-nums; }
+.task-detail-body { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; min-height: 0; align-content: start; padding: 20px 24px; gap: 18px; color: var(--ink); font-size: 14px; font-variant-numeric: tabular-nums; }
 .task-detail-body :is(h3, p, dl, dd) { margin: 0; overflow-wrap: anywhere; }
-.task-detail-body h3 { font-size: 16px; font-weight: 600; }
+.task-detail-body h3 { font-size: 15px; font-weight: 600; }
 .task-title, .detail-heading, .latest-error > div, .load-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.task-detail-body .task-title {font-size:19px}
+.task-detail-body .task-title { font-size: 18px; }
 .task-profile .task-log { margin-top: 14px; border-radius: 10px; }
-.task-profile .result {display:flex;gap:16px;color:var(--muted);align-items:center;margin:9px 0 16px}
-.python {background:#ecf3ee;padding:2px 9px;border-radius:5px;font-size:12px}
-.task-detail-body .metadata {display:grid;grid-template-columns:105px minmax(0,1fr);gap:12px 14px;margin:20px 0;align-items:start}
-.metadata dt {display:flex;align-items:center;gap:7px}
-.task-detail-body .metadata dt {font-size:14px;margin:0}
-.metadata svg {width:16px;height:16px}
-details {border-block:1px solid var(--border-soft)}
-summary {display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--muted);font-size:13px;padding:13px 0;white-space:nowrap}
-summary::before {content:'';width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);margin:0 2px}
-details[open] summary::before {transform:rotate(45deg)}
-.summary-host {margin-left:auto;text-overflow:ellipsis;overflow:hidden}
-.summary-host + span::before {content:'·';margin-right:8px}
-details[open] .summary-host, details[open] .summary-host + span::before {display:none}
-details[open] summary span:last-child {margin-left:auto}
+.task-profile .result { display: flex; gap: 12px; color: var(--muted); align-items: center; flex-wrap: wrap; margin: 8px 0 0; font-size: 13.5px; }
+.python { background: #ecf3ee; color: #246841; padding: 2px 9px; border-radius: 5px; font-size: 12px; }
+.disabled-tag { background: #f2f4f3; color: var(--muted); padding: 2px 8px; border-radius: 5px; font-size: 12px; }
+.task-detail-body .meta-card { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 10px 14px; margin: 16px 0 0; padding: 12px 14px; border-radius: 10px; background: var(--surface-subtle); border: 1px solid var(--border-soft); font-size: 13.5px; align-items: baseline; }
+.meta-empty { color: var(--muted); }
 .task-drawer footer {display:flex;gap:9px;align-items:center;justify-content:flex-end;border-top:1px solid var(--border);padding:18px 24px;flex-wrap:wrap}
 .copy {margin-right:auto}
 .history-wrap {border-top:1px solid var(--border-soft)}
 .run-row .run-result.failed,.run-row .run-result.timeout {color:var(--state-failed)}
 .run-row .run-result.success {color:var(--state-success)}
-.description { white-space: pre-wrap; }
-.related-tables { display: grid; gap: 4px; }
-.related-tables span { user-select: all; justify-self: start; max-width: 100%; }
-.facts { display: grid; grid-template-columns: 1.2fr 1fr 1.2fr; gap: 12px; padding: 0 0 14px 18px; }
-.facts > div { min-width: 0; }
-.stats { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); padding: 12px 0; border-radius: 8px; background:var(--surface-subtle); }
-.stats > div { display: flex; gap: 12px; padding: 0 16px; align-items: baseline; }
-.stats > div + div { border-left: 1px solid var(--border); }
+.related-tables { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.related-tables span { user-select: all; max-width: 100%; }
 .task-detail-body dt, .detail-heading span, .restricted { color: var(--muted); font-size: 13px; }
-.facts dt { margin-bottom: 4px; }
 .detail-heading { margin-bottom: 10px; }
-.stats dt { flex: none; }
-.stats dd { font-size: 18px; font-weight: 600; }
-.stats small { margin-left: 4px; color: var(--muted); font-size: 13px; font-weight: 400; }
 .latest-error, .load-error { padding: 12px 16px; border: 1px solid #f2d2cc; border-radius: 8px; color: #a53c25; background: #fff6f4; font-size: 13px; overflow-wrap: anywhere; }
 .latest-error time { font-size: 12px; }
 .detail-heading + .latest-error { margin-bottom: 12px; }
@@ -347,10 +315,7 @@ details[open] summary span:last-child {margin-left:auto}
   .run-result { gap: 4px; }
 }
 @media (max-width: 540px) {
-  .task-detail-body .metadata { grid-template-columns: 96px minmax(0,1fr); column-gap: 8px; }
-  .facts { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .facts > div { display: grid; grid-template-columns: 86px minmax(0, 1fr); }
-  .stats > div { display: grid; gap: 2px; padding: 0 12px; }
+  .task-detail-body .meta-card { grid-template-columns: 74px minmax(0,1fr); column-gap: 10px; }
   .task-history tr > :nth-child(4) { display: none; }
   .task-history th:first-child { width: 34%; }
 }

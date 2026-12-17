@@ -12,7 +12,7 @@ import AutomationDialogs from '../features/localAutomations/AutomationDialogs.vu
 
 const { me, isAdmin, navigateTo, openCreate, loadAll, tasks, tasksLoaded, tasksLoadError, viewTaskExecution } = useWorkspaceContext()
 const data = useAutomationRows()
-const { rows, today, cloud, local } = data
+const { rows, today, cloud } = data
 const dialogs = ref(null)
 const selection = ref(null)
 const remoteRunId = ref(null)
@@ -20,7 +20,7 @@ const selectedTask = computed(() => selection.value && tasks.value.find(task => 
 watch(selectedTask, task => { if (!task) selection.value = null })
 function inspect(item, log = false) {
   if (item.target === 'tasks') selection.value = { key: item.key, run: log ? item.run : null }
-  else dialogs.value.open(item.key, log ? item.job : '')
+  else dialogs.value.open(item.key, log && !item.recovered ? item.job : '')
 }
 function showActiveRun(task) {
   if (!task.active_remote_run_id) return viewTaskExecution(task)
@@ -39,30 +39,44 @@ const tasksReady = computed(() => today.ready && tasksLoaded.value)
 const waiting = computed(() => [
   !tasksReady.value && !today.error && !tasksLoadError.value && '任务中心',
   !cloud.loaded.value && (cloud.readingDesktop.value ? '影刀个人触发器' : '影刀'),
-  !local.snapshot.value && !local.error.value && 'Codex',
 ].filter(Boolean))
 const pending = computed(() => waiting.value.length > 0)
-const hasData = computed(() => tasksReady.value || Boolean(local.snapshot.value) || rows.value.length > 0
+const hasData = computed(() => tasksReady.value || rows.value.length > 0
   || (cloud.loaded.value && !cloud.error.value && !cloud.personalError.value))
 const unavailable = computed(() => [
   (today.error || tasksLoadError.value) && '任务中心',
   (cloud.error.value || cloud.personalError.value || cloud.watches.value.some(w => w.sync_error)) && '影刀',
-  (local.error.value || local.snapshot.value?.sources?.some(s => s.id === 'codex' && s.status === 'unavailable')) && 'Codex',
 ].filter(Boolean))
 const summary = computed(() => todaySummary([
   ...(tasksReady.value ? today.python.values() : []), ...rows.value.map(row => row.today),
 ], today.now))
 const facts = computed(() => [
-  ['今日计划', summary.value.active.length, '今日有计划或已运行的任务，同一任务或触发器只计一次'],
-  ['已成功', summary.value.completed.length, '最近一次运行成功'],
-  ['待运行', summary.value.pending.length, '今日有计划，尚无运行记录'],
-  ['异常', summary.value.issues.length, '今日最近一次运行失败、超时或状态待确认'],
+  ['今日计划', summary.value.active.length, '今日有计划或已运行的任务，同一任务或触发器只计一次', 'total'],
+  ['已成功', summary.value.completed.length, '最近一次运行成功', 'ok'],
+  ...(summary.value.resolved.length ? [['已处理', summary.value.resolved.length, '今日异常已手动标记处理', 'handled']] : []),
+  ...(summary.value.inProgress.length ? [['进行中', summary.value.inProgress.length, '正在运行或等待启动', 'running']] : []),
+  ['待运行', summary.value.pending.length, '今日有计划，尚无运行记录', 'pending'],
+  ['异常', summary.value.issues.length, '今日最近一次运行失败、超时或状态待确认', 'danger'],
+  ...(summary.value.remaining ? [['其他', summary.value.remaining, '已停止、已取消或其他状态', 'pending']] : []),
 ])
+const healthLamp = computed(() => {
+  if (summary.value.issues.length) return { state: 'danger', text: summary.value.issues.length + ' 项异常待处理', action: true }
+  if (unavailable.value.length) return { state: 'warn', text: unavailable.value.join('、') + '数据暂不完整', action: false }
+  if (summary.value.inProgress.length) return { state: 'running', text: summary.value.inProgress.length + ' 项运行中', action: false }
+  if (pending.value) return { state: 'syncing', text: '正在同步 ' + waiting.value.join('、'), action: false }
+  if (hasData.value) return { state: 'ok', text: '今日运行正常', action: false }
+  return { state: 'syncing', text: '正在读取', action: false }
+})
+function groupLamp(target) {
+  if (summary.value.issues.some(i => i.target === target)) return 'danger'
+  if (summary.value.inProgress.some(i => i.target === target)) return 'running'
+  return 'ok'
+}
 const attention = computed(() => choice.value ? choice.value === 'issues' : !!summary.value.issues.length)
 const pages = ref({})
 watch([attention, () => today.day], () => { pages.value = {} })
 const groups = computed(() => activityGroups(
-  attention.value ? summary.value.issues : summary.value.completed, pages.value, !attention.value,
+  attention.value ? summary.value.issues : summary.value.finished, pages.value, !attention.value,
 ))
 function turnPage(group, delta) {
   const next = group.page + delta
@@ -74,14 +88,17 @@ const shortcuts = computed(() => [
   ['运行记录','history', () => navigateTo('runtime')],
   isAdmin.value && ['宿主机','desktop', () => navigateTo('management','hosts')],
 ].filter(Boolean))
-const showLog = e => e.job || (e.run && (e.run.kind === 'local' || isAdmin.value))
+const showLog = e => (e.job && !e.recovered) || (e.run && (e.run.kind === 'local' || isAdmin.value))
 function message(item, full = false) {
+  if (item.recovered && item.success) return '本机影刀重跑通过'
   if (item.issue) return item.hint || (item.label === '超时' ? '运行超时，任务已停止' : '查看运行详情')
-  return item.tables.length ? '关联数据表　' + (full ? item.tables.join('、') : tableLabel(item.tables)) : scheduleCaption(item, item.time)
+  if (item.resolved) return item.resolved.note || (item.resolved.shared && item.resolved.resolved_by_name ? '由 ' + item.resolved.resolved_by_name + ' 标记已处理' : '已手动标记已处理')
+  const tables = (item.tables || []).filter(t => t && t !== '-' && t !== '—')
+  return tables.length ? '关联数据表　' + (full ? tables.join('、') : tableLabel(tables)) : scheduleCaption(item, item.time)
 }
 async function refresh() {
   refreshing.value = true
-  try { await Promise.all([loadAll({ quiet: true }), today.refresh(), cloud.load(), local.refresh(true)]) }
+  try { await Promise.all([loadAll({ quiet: true }), today.refresh(), cloud.load()]) }
   finally { refreshing.value = false }
 }
 </script>
@@ -97,23 +114,27 @@ async function refresh() {
     <section class="welcome">
       <img src="../assets/morning.png" alt="">
       <div class="greeting">
-        <div class="date"><WorkspaceIcon name="calendar" />{{ date }}</div>
+        <div class="hero-meta">
+          <div class="date"><WorkspaceIcon name="calendar" />{{ date }}</div>
+          <button v-if="healthLamp.action" type="button" class="health-lamp clickable" :class="healthLamp.state" @click="choice='issues'">
+            <i class="lamp-dot"></i>{{ healthLamp.text }}
+          </button>
+          <span v-else class="health-lamp" :class="healthLamp.state" role="status">
+            <i class="lamp-dot"></i>{{ healthLamp.text }}
+          </span>
+        </div>
         <h2>{{ greeting }}，{{ me.display_name || me.username }}</h2>
         <div class="facts">
-          <div v-for="[label, count, hint] in facts" :key="label" class="figure" :title="hint" :class="{warn:label==='异常' && count}">
-            <strong>{{ hasData ? count : '—' }}</strong><span>{{ label }}</span>
+          <div v-for="[label, count, hint, tone] in facts" :key="label" class="figure" :title="hint"
+            :class="{ warn: label === '异常' && count, ok: label === '已成功' && count, quiet: hasData && !count && label !== '今日计划' }">
+            <strong>{{ hasData ? count : '—' }}</strong>
+            <span><i v-if="tone !== 'total'" class="kpi-dot" :class="[tone, { lit: hasData && count > 0 }]"></i>{{ label }}</span>
           </div>
-        </div>
-        <div v-if="summary.inProgress.length || summary.remaining" class="extra-states">
-          <span v-if="summary.inProgress.length">进行中 {{ summary.inProgress.length }} 项</span>
-          <span v-if="summary.remaining">其他状态 {{ summary.remaining }} 项</span>
         </div>
       </div>
     </section>
-    <div v-if="pending || unavailable.length" role="status" class="partial">
-      <span v-if="pending">正在读取 {{ waiting.join('、') }}。</span>
-      <span v-if="unavailable.length">{{ unavailable.join('、') }}数据暂不完整。</span>
-      <span v-if="hasData">当前只汇总已读取的记录。</span>
+    <div v-if="unavailable.length" role="status" class="partial">
+      <span>{{ unavailable.join('、') }}数据暂不完整，当前仅展示已读取的记录。</span>
     </div>
     <div class="dashboard">
       <div class="panel activity" :class="{'compact-feed': !attention}">
@@ -126,7 +147,7 @@ async function refresh() {
         <section v-for="group in groups" :key="group.target" class="part">
           <div class="source">
             <button class="source-link" :aria-label="'进入' + group.name" @click="today.go(group.target,attention ? 'issues' : 'list')">
-              <span><WorkspaceIcon :name="group.icon" />{{ group.name }}<small v-if="group.count > 1">{{ group.total }} 项</small></span>
+              <span><WorkspaceIcon :name="group.icon" />{{ group.name }}<i class="group-lamp" :class="groupLamp(group.target)" :title="groupLamp(group.target)==='danger' ? '有异常待处理' : groupLamp(group.target)==='running' ? '有任务运行中' : '运行正常'"></i><small v-if="group.count > 1">{{ group.total }} 项</small></span>
               <WorkspaceIcon name="arrowright" />
             </button>
             <div v-if="group.count > 1" class="pager" role="group" :aria-label="group.name + '翻页'">
@@ -141,12 +162,12 @@ async function refresh() {
           </div>
           <div class="entries" :style="{ '--slots':group.slots }">
           <button v-for="item in group.items" :key="item.key" class="entry" @click="inspect(item, true)">
-            <span class="flag" :class="{ok:item.success}"><WorkspaceIcon :name="item.success ? 'check' : item.label==='超时' ? 'clockalert' : 'bad'"/></span>
+            <span class="flag" :class="{ok:item.success, handled:item.resolved}"><WorkspaceIcon :name="item.success || item.resolved ? 'check' : item.label==='超时' ? 'clockalert' : 'bad'"/></span>
             <span class="job">
               <span class="task-name" :title="item.name">{{ item.name }}</span>
-              <span class="message"><span :class="item.issue ? 'fail' : 'success'">{{ item.label }}</span><em :title="message(item, true)">{{ message(item) }}</em></span>
+              <span class="message"><span :class="item.issue ? 'fail' : item.resolved ? 'handled' : 'success'">{{ item.label }}</span><em :title="message(item, true)">{{ message(item) }}</em></span>
             </span>
-            <time>{{ entryTime(item) }}</time><span class="viewlog">{{ showLog(item) ? '查看日志' : '查看详情' }} 〉</span>
+            <time>{{ entryTime(item) }}</time><span class="viewlog">{{ showLog(item) ? '查看日志' : '查看详情' }}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></span>
           </button>
           </div>
         </section>
@@ -187,7 +208,8 @@ async function refresh() {
 :where(.home) button { border:0; background:transparent; color:inherit; cursor:pointer; padding:0; font:inherit }
 :where(.home) h2,:where(.home) h3 { margin:0; color:inherit }
 .home .top { display:flex; align-items:center; justify-content:space-between }
-.update,.minor,.partial { color:var(--muted);font-size:13px }
+.update,.minor { color:var(--muted);font-size:13px }
+.partial { padding:9px 14px; border-radius:10px; background:#fffaf0; border:1px solid #f0dfb8; color:#8f560d; font-size:13px }
 .update { border-left:1px solid var(--border);padding-left:15px }
 .home .source,.entry,.point { width:100%;text-align:left }
 .home button:is(.entry,.point):hover .task-name,.home .point:hover strong,.quickrow button:hover { color:var(--brand-strong) }
@@ -199,84 +221,133 @@ async function refresh() {
 .home .blank {display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;min-height:165px;height:75%;font-size:14px;color:var(--muted)}
 .blank svg {height:38px;width:38px;color:#97b9a9}
 .date,.viewlog,.source span,.source,.feedhead,.message,.toggle,.figure,.quickrow button{display:flex;align-items:center}
-.view-stack{gap:22px}.welcome{position:relative;isolation:isolate;overflow:hidden;border-radius:18px;background:#e7f7ed;height:224px;display:flex;align-items:center}.welcome img{height:100%;width:67%;object-fit:cover;object-position:center center;position:absolute;right:0;top:0;z-index:-1;mask-image:linear-gradient(to right,transparent 0%,#000 30%)}
-.welcome:after{position:absolute;content:'';inset:0;border:1px solid #1b824710;border-radius:inherit;pointer-events:none}
-.greeting{padding-left:36px;color:#153f30}
-.extra-states { display:flex; gap:16px; margin-top:10px; font-size:13px; color:#365946 }
-.date{gap:8px;font-size:14px;font-weight:500;color:#466656}
-.greeting h2{font-size:29px;font-weight:600;letter-spacing:.4px;margin-top:6px;line-height:1.5}
-.facts{display:flex;align-items:center;margin-top:25px;gap:0}
-.figure{position:relative;flex-direction:column;align-items:flex-start;gap:4px;min-width:108px;padding-left:29px}.figure:first-child{padding-left:0;min-width:90px}.figure:before{position:absolute;left:0;top:10px;width:1px;height:36px;content:'';background:#badcc9}.figure:first-child:before{display:none}
-.figure strong{font:600 29px/1.12 'Segoe UI',Arial,sans-serif;letter-spacing:-.5px}.figure span{font-size:14px;color:#455e50}.figure.warn strong{color:#c84235}
+.view-stack{gap:22px}
+.welcome{position:relative;isolation:isolate;overflow:hidden;border-radius:18px;background:linear-gradient(115deg,#e4f6eb 0%,#eaf8ef 52%,#e4f5ea 100%);height:224px;display:flex;align-items:center;box-shadow:0 12px 28px -18px rgba(15,68,41,.22),inset 0 1px 0 rgba(255,255,255,.78)}
+.welcome img{height:100%;width:67%;object-fit:cover;object-position:center center;position:absolute;right:0;top:0;z-index:-1;mask-image:linear-gradient(to right,transparent 0%,#000 32%)}
+.welcome:after{position:absolute;content:'';inset:0;border:1px solid rgba(22,120,64,.14);border-radius:inherit;pointer-events:none}
+.greeting{padding-left:34px;color:#123a2b}
+.hero-meta{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px}
+.date{gap:7px;font-size:13px;font-weight:500;color:#3d6250;letter-spacing:.2px}
+.health-lamp{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 8px;border-radius:999px;font-size:12px;font-weight:500;background:rgba(255,255,255,.72);border:1px solid rgba(255,255,255,.9);color:#2d5a43;backdrop-filter:blur(6px)}
+.health-lamp.clickable:hover{background:#fff}
+.health-lamp.danger{background:#fff3f0;border-color:#f4c7be;color:#b83827}
+.health-lamp.warn{background:#fff9eb;border-color:#efd8a3;color:#9a5b0c}
+.health-lamp.running{background:#eef5fd;border-color:#c6ddf7;color:#1d60b0}
+.health-lamp.syncing{color:#4f6b5c}
+.lamp-dot{width:7px;height:7px;border-radius:50%;flex:none;background:#10a352;box-shadow:0 0 0 3px rgba(16,163,82,.18)}
+.health-lamp.danger .lamp-dot{background:#d94235;box-shadow:0 0 0 3px rgba(217,66,53,.2);animation:lamp-pulse 1.8s ease-in-out infinite}
+.health-lamp.warn .lamp-dot{background:#d98b16;box-shadow:0 0 0 3px rgba(217,139,22,.18)}
+.health-lamp.running .lamp-dot{background:#216ac0;box-shadow:0 0 0 3px rgba(33,106,192,.2);animation:lamp-pulse 1.8s ease-in-out infinite}
+.health-lamp.syncing .lamp-dot{background:#5c9477;box-shadow:0 0 0 3px rgba(92,148,119,.18);animation:lamp-pulse 1.4s ease-in-out infinite}
+.greeting h2{font-size:27px;font-weight:600;letter-spacing:-.01em;margin-top:6px;line-height:1.36;color:#103829}
+.facts{display:inline-flex;align-items:stretch;margin-top:18px;padding:11px 6px;border-radius:14px;background:rgba(255,255,255,.64);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.88);box-shadow:0 6px 18px -10px rgba(15,64,39,.18)}
+.figure{position:relative;flex-direction:column;align-items:flex-start;gap:3px;min-width:94px;padding:2px 22px}
+.figure:before{position:absolute;left:0;top:8px;bottom:8px;width:1px;content:'';background:rgba(22,94,56,.13)}
+.figure:first-child:before{display:none}
+.figure strong{font:600 26px/1.15 'Segoe UI',Arial,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.02em;color:#113a2a}
+.figure.ok strong{color:#067444}
+.figure.quiet strong{color:#8aa295;font-weight:500}
+.figure span{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:#4f6b5c;white-space:nowrap}
+.figure.warn strong{color:#c84235}
+.kpi-dot{width:6px;height:6px;border-radius:50%;flex:none;background:#b9c9c0}
+.kpi-dot.ok.lit{background:#10a352}
+.kpi-dot.handled.lit{background:#2b8a66}
+.kpi-dot.running.lit{background:#216ac0;animation:lamp-pulse 1.8s ease-in-out infinite}
+.kpi-dot.pending.lit{background:#d48f22}
+.kpi-dot.danger.lit{background:#d94235;box-shadow:0 0 0 2px rgba(217,66,53,.2);animation:lamp-pulse 1.8s ease-in-out infinite}
+.group-lamp{width:7px;height:7px;border-radius:50%;flex:none;background:#10a352;box-shadow:0 0 0 2.5px rgba(16,163,82,.16)}
+.group-lamp.running{background:#216ac0;box-shadow:0 0 0 2.5px rgba(33,106,192,.18);animation:lamp-pulse 1.8s ease-in-out infinite}
+.group-lamp.danger{background:#d94235;box-shadow:0 0 0 2.5px rgba(217,66,53,.2);animation:lamp-pulse 1.8s ease-in-out infinite}
+@keyframes lamp-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.55;transform:scale(.88)}}
+@media(prefers-reduced-motion:reduce){.lamp-dot,.kpi-dot,.group-lamp{animation:none !important}}
 .dashboard{display:grid;grid-template-columns:minmax(0,1.82fr) minmax(355px,1fr);gap:22px;align-items:stretch}
-.panel{border-radius:15px;background:#fff;border:1px solid var(--border);box-shadow:0 2px 5px #18482404;min-width:0}
+.panel{border-radius:16px;background:#fff;border:1px solid #e4eae5;box-shadow:0 1px 2px rgba(17,46,30,.03),0 8px 22px -14px rgba(17,46,30,.09);min-width:0}
 .railcol{display:flex;flex-direction:column;gap:20px}
-h3{font-size:18px}
-.activity,.quick,.upcoming{padding:22px 26px}
+h3{font-size:17px;font-weight:600;color:#183326;letter-spacing:-.01em}
+.activity,.quick,.upcoming{padding:22px 24px}
 .feedhead,.source{justify-content:space-between}
 .feedhead{height:34px}
-.toggle{gap:1px;border-radius:8px;background:#f2f5f3;color:#5c6c63;padding:3px;font-size:13px}
-.toggle button{padding:4px 14px;border-radius:6px;min-width:72px}
-.toggle button.on{background:#fff;color:#067444;font-weight:600;box-shadow:0 1px 4px #2552391c}
-.source{margin:20px 0 0;background:#f5f8f6;border-radius:7px;font-size:14px;color:#43594d;font-weight:600;position:relative}
-.source-link{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:40px;padding:0 12px;border-radius:inherit}
-.source-link span{gap:8px}.source-link svg{color:#577666}
-.source-link small,.pager{color:#60746a;font-size:13px;font-weight:400;font-variant-numeric:tabular-nums;white-space:nowrap}
-.pager{position:absolute;right:42px;display:flex;align-items:center;gap:2px}
-.pager::after{content:'';height:15px;width:1px;margin-left:5px;background:#d9e5dd}
-.pager button{display:grid;place-items:center;height:32px;width:30px;border-radius:6px;color:var(--brand-strong)}
-.pager button:disabled{color:#b2c1b8;cursor:default}
-.pager button:enabled:hover{background:#e0efe5}
-.pager svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.activity{--row-height:92px}
+.toggle{gap:2px;border-radius:10px;background:#eff3f0;border:1px solid #e4ebe6;color:#5c6c63;padding:3px;font-size:13px}
+.toggle button{padding:4px 14px;border-radius:7px;min-width:72px;transition:background-color .15s ease,color .15s ease,box-shadow .15s ease}
+.toggle button:hover:not(.on){color:#1b3e2d}
+.toggle button.on{background:#fff;color:#067444;font-weight:600;box-shadow:0 1px 3px rgba(16,56,35,.11)}
+.source{margin:18px 0 4px;background:#f4f8f5;border:1px solid #e7efe9;border-radius:10px;font-size:13.5px;color:#395244;font-weight:600;position:relative;transition:background-color .14s ease,border-color .14s ease}
+.source-link{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:38px;padding:0 12px;border-radius:inherit}
+.source-link span{gap:8px}.source-link svg{color:#4d705d}
+.source-link small,.pager{color:#60746a;font-size:12.5px;font-weight:400;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pager{position:absolute;right:40px;display:flex;align-items:center;gap:2px}
+.pager::after{content:'';height:14px;width:1px;margin-left:5px;background:#d6e3da}
+.pager button{display:grid;place-items:center;height:30px;width:28px;border-radius:6px;color:var(--brand-strong);transition:background-color .14s ease}
+.pager button:disabled{color:#b5c4bb;cursor:default}
+.pager button:enabled:hover{background:#dfeee4}
+.pager svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.activity{--row-height:84px}
 .entries{min-height:calc(var(--slots) * var(--row-height))}
-.entry{display:grid;grid-template-columns:36px minmax(0,1fr) 64px 92px;gap:14px;align-items:center;padding:0 8px;height:var(--row-height)}
+.entry{display:grid;grid-template-columns:36px minmax(0,1fr) 62px 86px;gap:14px;align-items:center;padding:0 10px;border-radius:10px;height:var(--row-height);transition:background-color .14s ease}
+.entry:hover{background:#f5faf7}
 .entry+.entry{border-top:1px solid var(--border-soft)}
-.flag{display:grid;place-items:center;border-radius:50%;width:36px;height:36px;background:#fff0ec;color:#c24330}.flag.ok{background:#e6f7ee;color:#07854c}
-.task-name{font-size:15px;font-weight:500;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-.message{font-size:13px;color:#606e66;gap:9px;margin-top:4px}
-.message .fail{color:#bf3d2b}.message .success{color:#08783c}.message span:after{content:'';display:inline-block;width:1px;height:12px;vertical-align:-1px;background:#dae1dd;margin-left:9px}
-.entry time{font:15px 'Segoe UI',sans-serif;color:#54695c;text-align:center}
-.viewlog{font-size:14px;color:#04743b;gap:5px;justify-content:flex-end}
-.part+.part .source{margin-top:4px}
-.quickrow{display:flex;align-items:center;justify-content:space-between;margin:18px 2px 0;gap:8px}
-.quickrow button{flex-direction:column;gap:9px;color:#263a2d;font-size:14px;min-width:62px}
-.tile{width:43px;height:43px;border-radius:13px;display:grid;place-items:center}
-.i0{background:#e5f7eb;color:#058347}.i1{background:#fff0e6;color:#c75a1c}.i2{background:#e9f2fc;color:#366ebe}.i3{background:#f1edfc;color:#7951ad}
+.entry:hover,.entry:hover+.entry{border-top-color:transparent}
+.flag{display:grid;place-items:center;border-radius:50%;width:36px;height:36px;background:#fff0ec;color:#c24330;box-shadow:inset 0 0 0 1px rgba(194,67,48,.14)}
+.flag.ok{background:#e7f7ee;color:#07854c;box-shadow:inset 0 0 0 1px rgba(7,133,76,.14)}
+.flag.handled{background:#edf6f1;color:#2b7556;box-shadow:inset 0 0 0 1px rgba(43,117,86,.14)}
+.task-name{font-size:14.5px;font-weight:500;color:#1d2e24;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;transition:color .14s ease}
+.message{font-size:12.5px;color:#627269;gap:9px;margin-top:4px}
+.message .fail{color:#bf3d2b;font-weight:500}.message .success{color:#08783c;font-weight:500}.message .handled{color:#2b7556;font-weight:500}.message span:after{content:'';display:inline-block;width:1px;height:11px;vertical-align:-1px;background:#d7e0da;margin-left:9px}
+.entry time{font:13.5px 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums;color:#5a7062;text-align:center}
+.viewlog{font-size:13px;font-weight:500;color:#05753d;gap:3px;justify-content:flex-end}
+.viewlog svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s ease}
+.entry:hover .viewlog svg{transform:translateX(2px)}
+.part+.part .source{margin-top:8px}
+.quickrow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:16px -4px -4px;gap:6px}
+.quickrow button{flex-direction:column;gap:8px;color:#283c30;font-size:13px;font-weight:500;padding:10px 4px;border-radius:12px;transition:background-color .15s ease,color .15s ease}
+.quickrow button:hover{background:#f4f8f5}
+.tile{width:44px;height:44px;border-radius:13px;display:grid;place-items:center;transition:transform .16s ease,box-shadow .16s ease}
+.quickrow button:hover .tile{transform:translateY(-2px);box-shadow:0 7px 14px -8px rgba(17,56,35,.28)}
+.i0{background:#e6f7ec;color:#058347;box-shadow:inset 0 0 0 1px rgba(5,131,71,.12)}
+.i1{background:#fff1e7;color:#c75a1c;box-shadow:inset 0 0 0 1px rgba(199,90,28,.12)}
+.i2{background:#eaf2fd;color:#3269bb;box-shadow:inset 0 0 0 1px rgba(50,105,187,.12)}
+.i3{background:#f2eefc;color:#744ca8;box-shadow:inset 0 0 0 1px rgba(116,76,168,.12)}
 .upcoming{flex:1;display:flex;flex-direction:column}
-.times{padding-top:23px;display:grid;grid-auto-rows:minmax(70px,auto);align-content:start}
-.point{position:relative;display:grid;grid-template-columns:53px 14px minmax(0,1fr);gap:15px;align-items:start;min-height:72px}
-.point:last-child{min-height:55px}.point time{font:600 17px/24px 'Segoe UI',sans-serif}
+.upcoming .minor{background:#f2f6f3;color:#5c7164;padding:2px 9px;border-radius:999px;font-size:12px}
+.times{padding-top:16px;display:grid;gap:6px;align-content:start}
+.point{position:relative;display:grid;grid-template-columns:50px 14px minmax(0,1fr);gap:13px;align-items:start;padding:11px 12px;margin:0 -12px;width:calc(100% + 24px);border-radius:12px;border:1px solid transparent;transition:background-color .14s ease,border-color .14s ease}
+.point:hover{background:#f6faf7}
+.point:first-child{background:#f4fbf6;border-color:#dceddf}
+.point:first-child:hover{background:#edf8f0;border-color:#cce7d4}
+.point time{font:600 16px/23px 'Segoe UI',sans-serif;font-variant-numeric:tabular-nums;color:#40574a}
 .point:first-child time{color:#05783d}
-.point strong{font-size:15px;font-weight:500}
-.point small{display:block;color:var(--muted);font-size:13px;margin-top:4px}
+.point strong{font-size:14.5px;font-weight:500;color:#1d2e24;transition:color .14s ease}
+.point small{display:block;color:var(--muted);font-size:12.5px;margin-top:3px}
 .rail{align-self:stretch;position:relative;display:flex;justify-content:center}
-.point:not(:last-child) .rail:before{position:absolute;content:'';width:1px;top:16px;bottom:-10px;background:#dce7e0}
-.rail i{position:relative;top:8px;width:9px;height:9px;background:#fff;border:2px solid #adc6b7;border-radius:50%}
-.point:first-child i{background:#0c9753;border-color:#0c9753;box-shadow:0 0 0 4px #def5e8}
-.compact-feed{--row-height:78px}.compact-feed .source{margin-top:14px}
-@media(max-width:1390px){.activity,.quick,.upcoming{padding-inline:20px}.dashboard{gap:17px}.entry{gap:9px;grid-template-columns:35px minmax(0,1fr) 54px 82px}}
+.point:not(:last-child) .rail:before{position:absolute;content:'';width:1px;top:16px;bottom:-22px;background:#dce7e0}
+.rail i{position:relative;top:7px;width:9px;height:9px;background:#fff;border:2px solid #adc6b7;border-radius:50%}
+.point:first-child i{background:#0c9753;border-color:#0c9753;box-shadow:0 0 0 4px #dbf4e6}
+.compact-feed{--row-height:74px}.compact-feed .source{margin-top:14px}
+@media(max-width:1390px){.activity,.quick,.upcoming{padding-inline:20px}.dashboard{gap:17px}.entry{gap:9px;grid-template-columns:34px minmax(0,1fr) 54px 80px}}
 
 
 @media(max-width:1100px){
  .dashboard{grid-template-columns:minmax(0,1fr)}
  .railcol{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
- .quickrow{display:grid;grid-template-columns:repeat(2,1fr);row-gap:14px}
- .figure{min-width:87px;padding-left:18px}
+ .quickrow{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:10px}
+ .figure{min-width:82px;padding-inline:16px}
 }
 @media(max-width:740px){
  .update{display:none}
- .home{gap:14px}.welcome{height:195px;border-radius:14px}
+ .home{gap:14px}.welcome{height:auto;min-height:196px;border-radius:14px}
  .greeting{padding:16px;max-width:100%}.greeting h2{font-size:21px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .hero-meta{gap:6px 10px}.health-lamp{font-size:11.5px;padding:2px 8px 2px 7px}
  .welcome img{width:80%;height:55%;mask-image:linear-gradient(to left,black,transparent 70%),linear-gradient(black 65%,transparent);mask-composite:intersect;object-position:75% 50%}
- .date{font-size:12px}.facts{margin-top:24px}.figure,.figure:first-child{min-width:0;flex:1;padding-left:14px}.figure:first-child{padding:0}
- .greeting{width:100%}.figure strong{font-size:23px}.figure span{font-size:12px}
- .railcol{display:flex}.quickrow{display:flex;margin-inline:0}.quickrow button{font-size:13px;min-width:0}
+ .date{font-size:12px}.facts{display:flex;width:100%;margin-top:14px;padding:8px 4px}.figure{min-width:0;flex:1;padding:2px 8px}
+ .kpi-dot{width:5px;height:5px}
+ .greeting{width:100%}.figure strong{font-size:21px}.figure span{font-size:11.5px}
+ .railcol{display:flex}.quickrow{grid-template-columns:repeat(4,minmax(0,1fr));margin-inline:0}.quickrow button{font-size:12.5px;min-width:0}
  .activity,.quick,.upcoming{padding:16px}.toggle button{padding:4px 8px;min-width:60px}
- .activity{--row-height:76px}
- .entry{grid-template-columns:28px minmax(0,1fr) 44px;gap:8px;padding:0}
+ .activity{--row-height:74px}
+ .entry{grid-template-columns:28px minmax(0,1fr) 44px;gap:8px;padding:0 6px}
  .flag{width:28px;height:28px}.viewlog{display:none}.task-name,.entry time{font-size:14px}
  .message{font-size:12px}.home .blank{height:auto}
+ .point{margin:0 -6px;width:calc(100% + 12px);padding:9px 8px}
 }
 @media(max-width:420px){
  .source-link{font-size:13px;padding:0 8px}.source-link span{gap:5px}.source-link small{font-size:12px}

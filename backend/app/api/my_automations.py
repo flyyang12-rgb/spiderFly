@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from .. import database as db
 from ..security import ready_user
-from ..services import local_triggers, watch_projects, watch_sync
+from ..services import local_triggers, watch_sync
 from ..services.yingdao_read import Unavailable
 from .local_automations import viewer
 from . import yingdao_desktop
@@ -121,25 +121,6 @@ def desktop_apps(request: Request, user=Depends(owner)):
 def desktop_logs(request: Request, scope: str, app: UUID, job: UUID, cursor: int = Query(0, ge=0, le=2**31-1)):
     desktop = _desktop(request)
     return read(lambda: local_triggers.current_logs(scope, str(app), str(job), cursor, desktop))
-
-
-def can_read_local(request, user):
-    return user['role'] == 'super_admin' and viewer(request)['can_open_local_apps']
-
-
-@router.get('/projects')
-def projects(request: Request, user=Depends(owner)):
-    return watch_projects.projects() if can_read_local(request, user) else []
-
-
-@router.post('/recognize')
-def recognize(request: Request, body: Project, user=Depends(owner)):
-    if not can_read_local(request, user):
-        raise HTTPException(403, '请从当前电脑选择项目文件夹')
-    result = read(lambda: watch_projects.recognize(body.project))
-    if result is None:
-        raise HTTPException(409, '项目目录已变更，请重新选择')
-    return result
 
 
 def own(watch_id, user):

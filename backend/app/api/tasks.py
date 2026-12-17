@@ -202,13 +202,6 @@ def update_task(
         encoded_config, next_run_at = _schedule_values(
             final_trigger_type, final_trigger_config, final_enabled
         )
-        if (final_trigger_type != current["trigger_type"] or
-                decode_trigger_config(encoded_config) != decode_trigger_config(current.get("trigger_config"))):
-            from ..services.task_descriptions import retime
-            previous = values.get('description', current.get('description', ''))
-            revised = retime(previous, current, final_trigger_type, encoded_config)
-            if revised != previous:
-                values['description'] = revised
         if not current.get('first_environment_ready', 1) and values.get('target_host_id', current.get('target_host_id')) is None:
             next_run_at = None
     except (ValueError, FileNotFoundError, RuntimeError) as exc:

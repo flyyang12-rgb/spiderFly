@@ -20,7 +20,7 @@ def check_unsent_inputs(page, password):
     page.route('**/api/ai/threads', lambda r: r.fulfill(json=threads))
     page.route('**/api/ai/threads/*', lambda r: r.fulfill(json=threads[int(r.request.url.split('/')[-1])-1]))
     sent = []
-    page.route('**/api/ai/threads/*/messages', sent.append)
+    page.route('**/api/ai/threads/*/messages', lambda route: sent.append(route))
 
     def click(label):
         page.get_by_role('button', name=label, exact=True).click()
@@ -130,8 +130,6 @@ def check(browser, url, password):
             plans=[dict(name=title,frequency='每日',clock=clock,enabled=True)]))
     page.route('**/api/task-versions/tasks/*',lambda r:r.fulfill(json=dict(active_version_id=1,
         versions=[dict(id=1,sequence=1,requirements='')],updates=[])))
-    delayed = []
-    page.route('**/api/local-automations*', delayed.append)
     page.route('**/api/my-automations/apps',lambda r:r.fulfill(json=[]))
     page.route('**/api/my-automations',lambda r:r.fulfill(json=dict(watches=watches,connected=True)))
     page.route('**/api/my-automations/*/history*',lambda r:r.fulfill(json=dict(runs=[watches[1]['latest'],
@@ -146,15 +144,7 @@ def check(browser, url, password):
         page.evaluate('document.fonts.ready')
         page.screenshot(path=case/(key+'.png'),animations='disabled')
     page.goto(url)
-    # A slow Codex source must not block the task and Yingdao totals.
     expect(page.locator('.figure strong')).to_have_text(['9','3','3','3'])
-    expect(page.locator('.partial')).to_contain_text('正在读取 Codex')
-    def codex(route):
-        route.fulfill(json=dict(tasks=[],sources=[],viewer={}))
-    page.unroute('**/api/local-automations*')
-    page.route('**/api/local-automations*', codex)
-    for route in delayed:
-        codex(route)
     expect(page.locator('.partial')).to_have_count(0)
     expect(page.locator('.issue-count')).to_have_count(2)
     expect(page.locator('.queue-overview')).to_have_count(0)
@@ -196,26 +186,22 @@ def check(browser, url, password):
     expect(page.locator('tr[data-object-key]')).to_have_count(1)
     expect(page.locator('.center-count')).to_have_text('匹配 1 项')
     click('更多')
-    expect(page.locator('.center-description')).to_have_text('采集昨日商品评价')
+    expect(page.locator('.plan-expanded')).to_contain_text('reviews.py')
     expect(page.locator('.plan-expanded')).not_to_contain_text('sample_product_reviews')
     click('收起')
     page.locator('.task-detail-link').click()
     drawer = page.locator('.task-drawer')
-    expect(drawer.locator('.metadata dt')).to_have_text(['关联数据表', '任务说明', '项目目录', '定时计划', '下次运行'])
-    expect(drawer.locator('.metadata dd')).to_have_text([
-        'sample_product_reviews', '采集昨日商品评价', 'Project_15_示例商品评价', '每天 07:00', '明天 07:00'])
-    expect(page.locator('.metadata')).not_to_contain_text('D:\\')
-    expect(page.locator('.metadata')).not_to_contain_text('demo.public.')
-    expect(drawer.locator('.stats')).to_be_visible()
-    expect(drawer.locator('.stats dd')).to_have_text(['2次', '2.2秒'])
+    expect(drawer.locator('.meta-card dt')).to_have_text(['执行电脑', '关联数据表', '项目目录'])
+    expect(drawer.locator('.meta-card dd').nth(0)).to_contain_text('主控部署机')
+    expect(drawer.locator('.meta-card dd').nth(1)).to_have_text('sample_product_reviews')
+    expect(drawer.locator('.meta-card dd').nth(2)).to_have_text('Project_15_示例商品评价')
+    expect(drawer.locator('.meta-card')).not_to_contain_text('D:\\')
+    expect(drawer.locator('.meta-card')).not_to_contain_text('demo.public.')
     expect(drawer.locator('.run-row')).to_have_count(1)
     expect(drawer).not_to_contain_text('昨日示例异常')
     drawer.screenshot(path=case/'task-summary.png', animations='disabled')
-    drawer.locator('summary').click()
-    expect(drawer.locator('.facts')).to_contain_text('reviews.py')
-    for phrase in ('主控部署机', 'sample_product_reviews', 'Project_15_示例商品评价', '每天 07:00', '采集昨日商品评价'):
+    for phrase in ('主控部署机', 'sample_product_reviews', 'Project_15_示例商品评价'):
         assert drawer.inner_text().count(phrase) == 1, phrase
-    drawer.screenshot(path=case/'task-config.png', animations='disabled')
     click('最近记录 〉')
     expect(drawer.locator('.run-row')).to_have_count(2)
     expect(drawer.locator('.latest-error')).to_contain_text('昨日示例异常')
@@ -225,7 +211,6 @@ def check(browser, url, password):
     click('编辑任务')
     expect(page.get_by_label('项目目录',exact=True)).to_have_value('D:\\业务\\Project_15_示例商品评价')
     expect(page.locator('#editing-tables')).to_have_value('sample_product_reviews')
-    expect(page.locator('#editing-description')).to_have_value('每天7点采集昨日商品评价')
     shot('edit')
     click('取消')
     click('工作台')
@@ -235,6 +220,13 @@ def check(browser, url, password):
     text = page.locator('.log pre').inner_text()
     assert '旧日志' not in text and text.index('开始执行') < text.index('平台登录')
     shot('autodetail')
+    click('一键重跑')
+    expect(page.locator('.confirm-rerun')).to_contain_text(watches[1]['name'])
+    expect(page.locator('.confirm-rerun')).to_contain_text('本机当前版本')
+    expect(page.get_by_role('button',name='确认在本机运行')).to_be_enabled()
+    page.keyboard.press('Escape')
+    expect(page.get_by_role('button',name='一键重跑')).to_be_focused()
+    expect(page.locator('.automation-drawer')).to_be_visible()
     page.keyboard.press('Escape')
     expect(page.locator('.entry').filter(has_text='账单')).to_be_focused()
     expect(page.locator('h1')).to_have_text('工作台')
@@ -325,8 +317,8 @@ def check(browser, url, password):
     expect(page.locator('.toggle .on')).to_have_text('最近完成')
     database.execute("UPDATE executions SET status='running', ended_at=NULL WHERE error_message='库存数据源连接超时'")
     click('刷新')
-    expect(page.locator('.extra-states')).to_contain_text('进行中 1 项')
-    expect(page.locator('.figure strong')).to_have_text(['25','19','3','2'])
+    expect(page.locator('.figure span')).to_have_text(['今日计划', '已成功', '进行中', '待运行', '异常'])
+    expect(page.locator('.figure strong')).to_have_text(['25','19','1','3','2'])
     assert page.locator('.welcome').evaluate('el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight')
     check_unsent_inputs(page, password)
     assert not errors, errors

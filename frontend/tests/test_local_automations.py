@@ -301,13 +301,6 @@ class LocalAutomationBrowserTests(unittest.TestCase):
             state['connected'] = True
             route.fulfill(json={'connected': True})
         self.page.route('**/api/my-automations', lambda r: r.fulfill(json=state))
-        project_requests=[]
-        def projects(route):
-            project_requests.append(route.request.url)
-            route.fulfill(json=[path])
-        self.page.route('**/api/my-automations/projects',projects)
-        self.page.route('**/api/my-automations/recognize',lambda r:r.fulfill(
-            json=dict(tables=['自动候选表'],source='AGENTS.md',partial=False)))
         self.page.route('**/api/my-automations/connect', connect)
         self.page.route('**/api/my-automations/apps', lambda r: r.fulfill(json=[dict(name='日报', id=uid)]))
         self.page.get_by_role('button', name='新增关注', exact=True).first.click()
@@ -327,12 +320,9 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         project.fill('相对目录')
         link = form.get_by_role('link', name='试打开')
         expect(link).to_have_count(0)
-        self.page.clock.fast_forward(700)
-        self.assertEqual(project_requests,[])
         project.fill(path)
         tables.fill('订单、退款')
-        self.page.clock.fast_forward(700)
-        expect(form.get_by_text('查看识别结果')).to_be_visible()
+        expect(form.get_by_text('查看识别结果')).to_have_count(0)
         expect(link).to_be_visible()
         parsed = urlparse(link.get_attribute('href'))
         self.assertEqual((parsed.scheme, parsed.netloc, parse_qs(parsed.query)), ('codex','new',{'path':[path]}))
@@ -357,92 +347,17 @@ class LocalAutomationBrowserTests(unittest.TestCase):
                 self.page.keyboard.press('Escape')
             expect(project).to_have_value(path)
             expect(tables).to_have_value('订单、退款')
-        self.assertEqual(len(project_requests),1)
         self.assertFalse(database.fetch_all('SELECT id FROM automation_watches'))
         self.page.keyboard.press('Escape')
         self.page.get_by_role('button',name='新增关注',exact=True).first.click()
         expect(form.locator('#watch-tables')).to_have_value('')
         expect(link).to_have_count(0)
 
-    def test_table_recognition_keeps_the_typed_path_for_a_lan_folder(self):
-        path = r'D:\项目\本机合成测试'
-        folder = STAGE / '本机合成测试'
-        folder.mkdir(exist_ok=True)
-        (folder/'AGENTS.md').write_text('## 入库表\n- 示例.业务.订单\n',encoding='utf-8')
-        self.page.route('**/api/my-automations/projects',lambda r:r.fulfill(json=[]))
-        self.page.get_by_role('button',name='新增关注',exact=True).first.click()
-        form = self.page.locator('#watch-edit')
-        project = form.get_by_label('Codex 项目目录')
-        project.fill(path)
-        self.page.clock.fast_forward(700)
-        expect(form.get_by_role('button',name='识别',exact=True)).to_have_count(0)
-        with self.page.expect_file_chooser(timeout=4000) as chooser:
-            form.get_by_role('button',name='选择文件夹',exact=True).click()
-        chooser.value.set_files(str(folder))
-        tables = form.locator('#watch-tables')
-        expect(tables).to_have_value('订单')
-        expect(tables).to_have_attribute('title', '示例.业务.订单')
-        tables.focus()
-        expect(tables).to_have_value('示例.业务.订单')
-        tables.blur()
-        expect(tables).to_have_value('订单')
-        expect(self.page.get_by_role('dialog',name='识别结果')).to_have_count(0)
-        expect(project).to_have_value(path)
-
-    def test_auto_tables_switch_clear_and_ignore_late_result(self):
-        paths = [r'D:\项目\订单', r'D:\项目\库存', r'D:\项目\空项目', r'D:\项目\无权限']
-        sent, pending = [], []
-        def recognize(route):
-            path = route.request.post_data_json['project']
-            sent.append(path)
-            if path == paths[0]:
-                pending.append(route)
-            elif path == paths[3]:
-                route.fulfill(status=409,json={'detail':'目录已变更'})
-            else:
-                route.fulfill(json=dict(tables=['库存明细'] if path==paths[1] else [],partial=False,source='AGENTS.md'))
-        self.page.route('**/api/my-automations/projects',lambda r:r.fulfill(json=paths))
-        self.page.route('**/api/my-automations/recognize',recognize)
-        self.page.get_by_role('button',name='新增关注',exact=True).first.click()
-        form = self.page.locator('#watch-edit')
-        project,box = form.locator('#watch-path'), form.locator('#watch-tables')
-        project.fill(paths[1])
-        project.fill(paths[0])
-        self.page.clock.fast_forward(650)
-        for _ in range(50):
-            if pending: break
-            self.page.wait_for_timeout(20)
-        self.assertEqual(sent,[paths[0]])
-        project.fill('d:/项目/库存/')
-        self.page.clock.fast_forward(650)
-        expect(box).to_have_value('库存明细')
-        self.assertEqual(sent,paths[:2])
-        pending[0].fulfill(json=dict(tables=['过期表'],partial=False,source='AGENTS.md'))
-        expect(box).to_have_value('库存明细')
-        project.fill(paths[2])
-        expect(box).to_have_value('')
-        self.page.clock.fast_forward(650)
-        expect(form.get_by_text('项目不涉及数据表')).to_be_visible()
-        box.fill('手填内容')
-        project.fill(paths[3])
-        self.page.clock.fast_forward(650)
-        expect(form.get_by_role('button',name='选择文件夹')).to_be_visible()
-        project.fill('')
-        expect(box).to_have_value('手填内容')
-        expect(form.get_by_role('button',name='选择文件夹')).to_have_count(0)
-        self.assertFalse(database.fetch_all('SELECT id FROM automation_watches'))
-
     def test_add_preview_edit_remove(self):
         path = r'D:\项目\订单同步'
-        calls = []
         self.page.route('**/api/my-automations',lambda r:r.fulfill(json=dict(connected=True,watches=[])))
         self.page.route('**/api/my-automations/apps',lambda r:r.fulfill(json=[dict(
             id='a5b9f86d-c79d-477b-a30f-8ba2cdc34f43',name='订单同步')]))
-        self.page.route('**/api/my-automations/projects',lambda route:route.fulfill(json=[path]))
-        def preview(route):
-            calls.append(1)
-            route.fulfill(json={'tables':['订单', '退款'], 'source':'AGENTS.md', 'partial':False})
-        self.page.route('**/api/my-automations/recognize',preview)
         self.refresh()
         self.page.get_by_text('新增关注',exact=True).first.click()
         form = self.page.locator('#watch-edit')
@@ -453,22 +368,8 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         project = form.locator('#watch-path')
         project.fill(path)
         box = form.locator('textarea')
-        expect(box).to_have_value('订单、退款')
+        box.fill('订单、退款')
         expect(self.page.get_by_role('dialog',name='识别结果')).to_have_count(0)
-        self.assertEqual(len(calls),1)
-        self.page.screenshot(path=str(STAGE/'watch-auto-tables.png'),animations='disabled')
-        project.fill('')
-        expect(box).to_have_value('')
-        project.fill(path)
-        box.fill('原表')
-        form.get_by_text('查看识别结果').click()
-        self.page.get_by_text('保留原文').click()
-        expect(box).to_have_value('原表')
-        form.get_by_text('查看识别结果').click()
-        expect(self.page.get_by_text('采用表名')).to_be_visible()
-        self.page.screenshot(path=str(STAGE/'preview.png'), animations='disabled')
-        self.page.get_by_text('采用表名').click()
-        expect(box).to_have_value('订单、退款')
         self.page.get_by_role('button',name='保存',exact=True).click()
         row = self.page.get_by_role('article', name='订单同步')
         expect(row).to_be_visible()
@@ -489,7 +390,6 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.get_by_text('取消关注').click()
         self.page.get_by_text('确认移除').click()
         expect(row).to_have_count(0)
-        self.assertEqual(len(calls),2)
 
     def test_personal_directory_and_lan_independent(self):
         uuid='a5b9f86d-c79d-477b-a30f-8ba2cdc34f43'

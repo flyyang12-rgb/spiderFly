@@ -17,7 +17,6 @@ from . import ai_settings, database, dependency_analysis as deps, environments a
 from . import maintenance, project_packages as packages, security, task_versions
 from .project_archive import package_hash
 from .services import cron_runs
-from .services import task_descriptions as descriptions
 
 
 def _check(condition, message):
@@ -212,14 +211,12 @@ def web_change(request, actor, task_id, content, *, version, base, entry, restor
     deps.require_resolved(analysis)
     requirements = env._safe_requirements(analysis["requirements"])
     token = package_hash(upload_hash, entry, requirements)
-    token, summary = descriptions.project_preview(task, actor["id"], content, entry, token, restore, confirmation)
     if confirmation is None:
         return dict(entries=entries if restore is None else [entry], entry=entry, sequence=sequence,
-                    description=descriptions.for_task(summary, task), description_notice=summary.get("notice",""),
                     file_count=project["file_count"], python_count=len(entries),
                     requirements=requirements.splitlines(), confirmation=token)
     _check(confirmation == token, "项目包、入口或依赖已变化，请重新预览")
-    return _activate(request, actor, before, content, project, analysis, restore, summary)
+    return _activate(request, actor, before, content, project, analysis, restore)
 
 
 def release(request, actor, task_id, content, *, base, version, digest, decisions):
@@ -237,13 +234,10 @@ def release(request, actor, task_id, content, *, base, version, digest, decision
     analysis = packages.analyze_dependencies(content, project["entry"], decisions=decisions,
                                               target=deps.target_context(None))
     deps.require_resolved(analysis)
-    summary = descriptions.analyze(content, project["entry"], True, task["name"])
-    result = _activate(request, actor, before, content, project, analysis, summary=summary)
-    # The CLI status contract excludes free-form task text.
-    return {k:v for k,v in result.items() if k not in ("description", "description_notice")}
+    return _activate(request, actor, before, content, project, analysis)
 
 
-def _activate(request, actor, before, content, project, analysis, restore=None, summary=None):
+def _activate(request, actor, before, content, project, analysis, restore=None):
     task, app, original, current = before
     task_id, base, digest = task["id"], original["digest"], project["digest"]
     requirements = env._safe_requirements(analysis["requirements"])
@@ -285,7 +279,6 @@ def _activate(request, actor, before, content, project, analysis, restore=None, 
             conn.execute("""UPDATE maintenance_policies SET active_version_id=?,version=version+1,
                 updated_at=? WHERE task_id=?""", (new["id"], now, task_id))
             _remember(conn, task, new, project, restore)
-            description = descriptions.switch(conn, task, current["id"], new["id"], summary)
             facts.update(target="controller", version_id=new["id"], project_digest=digest)
             conn.execute("""INSERT INTO environment_records(app_id,revision,version_id,env_path,requirements_hash,
                 target,status,evidence,completed_at) VALUES(?,?,?,?,?,'controller','ready',?,?)""",
@@ -296,15 +289,11 @@ def _activate(request, actor, before, content, project, analysis, restore=None, 
                 summary=f"本机 ZIP {origin} v{new['sequence']}，{base} → {digest}，未触发运行", conn=conn)
             after = _snapshot(conn, task_id, actor)
             for field in ("trigger_type", "trigger_config", "target_host_id", "enabled", "next_run_at",
-                          "last_run_at", "name", "timeout_seconds", "created_by"):
+                          "last_run_at", "name", "timeout_seconds", "created_by", "description"):
                 _check(after[0][field] == task[field], "任务配置发生变化，取消发布")
             _check(after[2]["digest"] == digest and after[2]["entry"] == project["entry"]
                    and after[3]["id"] == new["id"], "版本回读不一致")
-            _check(after[0]["description"] == description, "任务说明回读不一致")
-            result = _status(after)
-            if summary is not None:
-                result.update(description=description, description_notice=summary.get("notice",""))
-            return result
+            return _status(after)
     except Exception:
         # Only discard our unpublished venv. An ambiguous commit never invalidates an active environment.
         live = database.fetch_one("SELECT env_path FROM rpa_apps WHERE id=?", (app_id,))

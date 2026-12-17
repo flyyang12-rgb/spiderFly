@@ -82,9 +82,11 @@ export function useWorkspaceData({
   }
 
   const navItems = computed(() => [
-    ...baseNavItems,
-    ...(isAdmin.value ? adminNavItems : []),
+    baseNavItems[0],
+    baseNavItems[1],
     { id: 'local-automations', label: '我的自动化', mark: 'L' },
+    ...baseNavItems.slice(2),
+    ...(isAdmin.value ? adminNavItems : []),
   ])
 
   const pageTitle = computed(

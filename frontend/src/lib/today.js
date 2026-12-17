@@ -27,14 +27,21 @@ function scheduled(task, day) {
 }
 
 const abnormal = state => ['failed', 'timeout', 'uncertain'].includes(state)
-export function pythonEntry(task, run, day) {
+export const resolutionKey = (source, runKey) => (source && runKey ? source + '|' + runKey : '')
+export function pythonEntry(task, run, day, resolutions) {
   const due = scheduled(task, day)
   const next = task.enabled && task.trigger_type !== 'manual' ? task.next_run_at : null
-  const label = run ? programStatusLabel(run.status) : !task.enabled ? '已停用' : due ? '待运行' : '今日未运行'
+  const rawIssue = abnormal(run?.status)
+  const issueSource = 'task'
+  const issueRunKey = run ? (run.kind || 'local') + ':' + run.id : ''
+  const resolved = rawIssue && issueRunKey ? resolutions?.get(resolutionKey(issueSource, issueRunKey)) || null : null
+  const rawLabel = run ? programStatusLabel(run.status) : !task.enabled ? '已停用' : due ? '待运行' : '今日未运行'
+  const label = resolved ? '已处理' : rawLabel
   return {
     key: task.id, target: 'tasks', name: task.name, type: 'Python', schedule: triggerDetail(task),
-    time: run?.time, end: run?.ended_at, run, state: run?.status, next, due, tables: taskDescription(task.description).tables,
-    issue: abnormal(run?.status), success: run?.status === 'success', label, hint: run?.error_message,
+    time: run?.time, end: run?.ended_at, run, state: resolved ? 'resolved' : run?.status, next, due, tables: taskDescription(task.description).tables,
+    issue: rawIssue && !resolved, resolved, issueSource, issueRunKey, rawLabel,
+    success: run?.status === 'success', label, hint: run?.error_message,
   }
 }
 
@@ -58,16 +65,33 @@ export function watchTime(row, day) {
   return day + 'T' + row.clock + ':00+08:00'
 }
 
-export function automationEntry(row, day) {
+export const recoveryActive = recovery => ['pending', 'running'].includes(recovery?.state)
+export const recoveryOverridesIssue = recovery => recovery?.state === 'success' || recoveryActive(recovery)
+
+export function automationEntry(row, day, resolutions, recoveries) {
   const next = row.watch ? watchTime(row, day) : row.task?.enabled ? row.task.next_run_at : null
   const time = shanghaiDateKey(row.time) === day ? row.time : null
   const due = shanghaiDateKey(next) === day
-  const label = time || row.watch?.sync_error || row.task?.sync_error || row.state.kind === 'unknown'
+  const issueSource = row.watch ? (row.watch.origin === 'personal' ? 'yingdao_personal' : 'yingdao_cloud') : 'codex'
+  const issueRunKey = row.watch
+    ? (row.watch.latest?.job_uuid ? (row.watch.origin === 'personal' ? row.watch.app_uuid : row.watch.id) + ':' + row.watch.latest.job_uuid : '')
+    : (row.task?.latest_run?.id ? row.task.id + ':' + row.task.latest_run.id : '')
+  const rawIssue = !!time && abnormal(row.state.kind)
+  const key = rawIssue && resolutionKey(issueSource, issueRunKey)
+  const recovery = key && row.watch ? recoveries?.get(key) || null : null
+  const recovered = recoveryOverridesIssue(recovery) ? recovery : null
+  const resolved = key && !recovered ? resolutions?.get(key) || null : null
+  const recoveryTime = recovered?.ended_at || recovered?.started_at || recovered?.created_at
+  const rawLabel = time || row.watch?.sync_error || row.task?.sync_error || row.state.kind === 'unknown'
     ? row.state.label : row.disabled ? '已停用' : due ? '待运行' : row.time ? '今日未运行' : row.state.label
+  const label = recovered ? (recovered.state === 'success' ? '已重跑成功' : '重跑中') : resolved ? '已处理' : rawLabel
   return {
     key: row.key, target: 'local-automations', name: row.name, type: row.watch ? '影刀' : 'Codex',
-    schedule: row.schedule, time, next, due, tables: row.tables, label, hint: row.state.hint, state: row.state.kind,
-    issue: !!time && abnormal(row.state.kind), success: !!time && row.state.kind === 'success',
+    schedule: row.schedule, time: shanghaiDateKey(recoveryTime) === day ? recoveryTime : time,
+    next, due, tables: row.tables, label, rawLabel, hint: recovery?.reason || row.state.hint,
+    state: recovered?.state || (resolved ? 'resolved' : row.state.kind),
+    issue: rawIssue && !resolved && !recovered, resolved, recovery, recovered, issueSource, issueRunKey,
+    success: recovered?.state === 'success' || (!!time && row.state.kind === 'success'),
     job: time && row.watch?.latest?.job_uuid,
   }
 }
@@ -79,10 +103,12 @@ export function todaySummary(entries, now) {
     .sort((a,b) => timestampOf(a.next) - timestampOf(b.next)).slice(0,3)
   const issues = active.filter(item => item.issue)
   const completed = active.filter(item => item.success)
+  const resolved = active.filter(item => item.resolved)
+  const finished = active.filter(item => item.success || item.resolved)
   const pending = active.filter(item => item.due && !item.time)
-  const other = active.filter(item => item.time && !item.issue && !item.success)
+  const other = active.filter(item => item.time && !item.issue && !item.success && !item.resolved)
   const inProgress = other.filter(item => ['pending','queued','preparing','running','stopping'].includes(item.state))
-  return { active, issues, completed, pending, upcoming, inProgress, remaining: other.length - inProgress.length }
+  return { active, issues, completed, resolved, finished, pending, upcoming, inProgress, remaining: other.length - inProgress.length }
 }
 
 export function entryTime(entry) {

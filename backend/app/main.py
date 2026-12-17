@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import ai_agent, maintenance, task_versions
 from .api import auth, users, audit, apps, overview, settings, tasks, executions, hosts, schedules, local_automations
-from .api import project_versions, my_automations, yingdao_desktop
+from .api import project_versions, my_automations, yingdao_desktop, issue_resolutions, issue_recoveries
 from .services import runtime
 
 
@@ -31,7 +31,8 @@ app.on_event("shutdown")(runtime.shutdown)
 for router in (
     ai_agent.router, maintenance.router, task_versions.router, project_versions.router,
     settings.router, auth.router, users.router, audit.router, apps.router, yingdao_desktop.router,
-    overview.router, tasks.router, executions.router, hosts.router, schedules.router, local_automations.router, my_automations.router,
+    overview.router, tasks.router, executions.router, hosts.router, schedules.router,
+    local_automations.router, my_automations.router, issue_resolutions.router, issue_recoveries.router,
 ):
     app.include_router(router)
 

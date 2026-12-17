@@ -4,7 +4,7 @@ import { emptyPlan, planBody, validatePlan, creationRequestId } from '../../lib/
 
 function emptyForm() {
   return { name: '', name_from_file: false, description: '', requirements_text: '', requirements_filename: '', script: null, project_entry: '', project_entries: [], project_loading: false,
-    dependency_decisions: [], dependency_status: '', table_scan: undefined,
+    dependency_decisions: [], dependency_status: '',
     enabled: true,
     ...emptyPlan(), target_host_id: '' }
 }
@@ -80,7 +80,6 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, tasks, task
     appForm.project_entries = []
     appForm.project_loading = false
     appForm.dependency_status = ''
-    appForm.table_scan = undefined
     appForm.dependency_decisions = []
     // A manual name can be identical to the previous filename.
     if (file && (appForm.name_from_file || !appForm.name.trim())) {
@@ -179,7 +178,6 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, tasks, task
     if (!pendingUpload) {
     form.append('name', appForm.name.trim())
     form.append('description', appForm.description.trim())
-    if (appForm.table_scan) form.append('fill_description', 'true')
     form.append('requirements_text', appForm.requirements_text.trim())
     form.append('dependency_decisions', JSON.stringify(appForm.dependency_decisions || []))
     const plan = planBody(appForm)
@@ -221,8 +219,7 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, tasks, task
         const environment = created.environment_status || created.task.environment_status
         const status = created.task.target_host_id ? '目标电脑将在领取运行后准备环境'
           : environment === 'ready' ? '运行环境已就绪' : environment === 'failed' ? '依赖安装失败，可在任务中重试' : '运行环境准备中'
-        showToast(environment === 'failed' && !created.task.target_host_id ? 'error' : 'success', '任务已保存',
-          [status, created.description_notice].filter(Boolean).join('。'))
+        showToast(environment === 'failed' && !created.task.target_host_id ? 'error' : 'success', '任务已保存', status)
       }
       uploadUncertain.value = false
       return completedTask

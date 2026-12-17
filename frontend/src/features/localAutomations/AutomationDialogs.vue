@@ -1,18 +1,16 @@
 <script setup>
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onUnmounted, ref, watch } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
 import UiDialog from '../../components/UiDialog.vue'
-import AutomationDetail from './AutomationDetail.vue'
 import WatchEditor from './WatchEditor.vue'
 import AutomationSettings from './AutomationSettings.vue'
-import { taskKey } from './useLocalAutomations'
 import { contextText, dailyLogPage, runLogs, post, copyText } from './watches'
 
+const AutomationDetail = defineAsyncComponent(() => import('./AutomationDetail.vue'))
 const props = defineProps({ sources: { type: Object, required: true } })
 const emit = defineEmits(['created'])
-const { rows, today, cloud, local } = props.sources
+const { rows, today, cloud } = props.sources
 const { handleSessionExpired, showToast } = useWorkspaceContext()
-const { snapshot, rejudgeBusy, rejudgeError, rejudge } = local
 const { watches, connected, load, setupMode, configuring, setupDownloaded } = cloud
 const selectedKey = ref(''), editing = ref(null), modal = ref(''), copying = ref(false), fallback = ref(null)
 let disposed = false
@@ -85,9 +83,7 @@ defineExpose({ open, edit, settings: () => { modal.value = 'settings' }, copying
 <template>
   <Teleport to="body">
     <AutomationDetail v-if="selected" :key="selected.key + (today.day)" :row="selected" :initial-job="initialJob" :copying="copying"
-      :local="!snapshot?.viewer?.host_id" :rejudge-busy="rejudgeBusy"
-      :rejudge-error="selected.task && rejudgeError?.key === taskKey(selected.task) ? rejudgeError.message : ''"
-      @close="selectedKey=''" @edit="edit" @remove="remove" @open="openFailure" @rejudge="rejudge" @expired="handleSessionExpired"/>
+      @close="selectedKey=''" @edit="edit" @remove="remove" @open="openFailure" @expired="handleSessionExpired"/>
     <WatchEditor v-if="modal==='editor' || modal==='connect'" :paused="modal==='connect'" :watch="editing" :connected="connected" :existing="watches"
       @close="close" @settings="modal='connect'" @saved="updated" @expired="handleSessionExpired"/>
     <AutomationSettings v-if="modal==='settings' || modal==='connect'" :connected="connected"

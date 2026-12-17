@@ -86,10 +86,6 @@ def _public_task(task: dict, *, hosts: dict | None = None) -> dict:
     from ..database import connection
     with connection() as conn:
         project = for_app(conn, item.get("app_id"))
-        from .task_descriptions import notice_for
-        notice = notice_for(conn, item.get('id'), item.get('description'))
-        if notice:
-            item['description_notice'] = notice
     if project:
         from ..project_archive import display_name
         item["project_entry"] = display_name(project["entry"])

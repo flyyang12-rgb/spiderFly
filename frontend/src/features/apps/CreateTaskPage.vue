@@ -14,10 +14,8 @@ const { appForm, isAdmin, openAi, selectScript, loadTargetHosts, targetHosts, ta
   taskNameConflict, uploadApp, uploadKey, uploading, uploadError, uploadUncertain, requirementsReading, handleSessionExpired } = useWorkspaceContext()
 const project = computed(() => /\.zip$/i.test(appForm.script?.name || ''))
 onMounted(loadTargetHosts)
-function dependencies({ status, result }) {
+function dependencies({ status }) {
   appForm.dependency_status = status
-  // Older controllers understand a single note and only analyze completely blank ones.
-  appForm.table_scan = result ? result.table_scan ?? null : undefined
 }
 function submit() {
   if (taskNameConflict.value || descriptionLength(appForm.description, true) > 500) return
@@ -47,7 +45,7 @@ function submit() {
                 <span>项目入口</span>
                 <UiSelect v-model="appForm.project_entry" label="项目入口" :options="appForm.project_entries.map(entry => ({ value: entry, label: entry }))" :disabled="appForm.project_loading" :placeholder="appForm.project_loading ? '正在读取项目文件…' : '选择要启动的 Python 文件'" required />
               </label>
-              <DependencyFields v-if="appForm.script && (!project || appForm.project_entry)" :project-entry="appForm.project_entry" :manual-input="false" :key="uploadKey" :script="appForm.script" v-model:requirements="appForm.requirements_text" v-model="appForm.dependency_decisions" :target="appForm.target_host_id" :disabled="disabled || uploading || uploadUncertain" preview-tables @state="dependencies" @unauthorized="handleSessionExpired" />
+              <DependencyFields v-if="appForm.script && (!project || appForm.project_entry)" :project-entry="appForm.project_entry" :manual-input="false" :key="uploadKey" :script="appForm.script" v-model:requirements="appForm.requirements_text" v-model="appForm.dependency_decisions" :target="appForm.target_host_id" :disabled="disabled || uploading || uploadUncertain" @state="dependencies" @unauthorized="handleSessionExpired" />
               <label class="field task-name-field">
                 <span>任务名称<small :id="formId + '-name-hint'" role="status">{{ taskNameConflict }}</small></span>
                 <input v-model="appForm.name" type="text" aria-label="任务名称" :aria-invalid="Boolean(taskNameConflict)"

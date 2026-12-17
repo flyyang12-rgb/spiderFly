@@ -245,6 +245,40 @@ def init_db() -> None:
                 revision INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY(owner, local_scope, app_uuid)
             );
+            CREATE TABLE IF NOT EXISTS issue_resolutions (
+                scope TEXT NOT NULL,
+                source TEXT NOT NULL,
+                run_key TEXT NOT NULL,
+                day TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                resolved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                resolved_by_name TEXT NOT NULL DEFAULT '',
+                resolved_at TEXT NOT NULL,
+                PRIMARY KEY(scope, source, run_key)
+            );
+            CREATE INDEX IF NOT EXISTS issue_resolutions_day ON issue_resolutions(scope, day);
+            CREATE TABLE IF NOT EXISTS issue_recoveries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                source TEXT NOT NULL,
+                run_key TEXT NOT NULL,
+                day TEXT NOT NULL,
+                app_uuid TEXT NOT NULL,
+                app_name TEXT NOT NULL DEFAULT '',
+                runner TEXT NOT NULL DEFAULT 'local_yingdao',
+                local_scope TEXT NOT NULL,
+                recovery_task_id TEXT NOT NULL,
+                state TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                started_at TEXT,
+                ended_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS issue_recoveries_lookup
+                ON issue_recoveries(owner, day, source, run_key, id DESC);
+            CREATE UNIQUE INDEX IF NOT EXISTS issue_recoveries_active
+                ON issue_recoveries(owner, source, run_key) WHERE state IN ('pending', 'running');
 
             CREATE TABLE IF NOT EXISTS rpa_apps (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

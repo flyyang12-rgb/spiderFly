@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { activityGroups, automationEntry, latestRuns, pythonEntry, scheduleCaption, todaySummary, watchTime } from '../src/lib/today.js'
+import { activityGroups, automationEntry, latestRuns, pythonEntry, resolutionKey, scheduleCaption, todaySummary, watchTime } from '../src/lib/today.js'
 import { descriptionFields, formatDescription, taskDescription } from '../src/features/taskCenter/taskDescription.js'
 
 const day = '2026-12-14'
@@ -116,4 +116,106 @@ test('项目目录和关联数据字段兼容旧说明，保留完整路径和�
   assert.deepEqual(taskDescription(saved).tables,['db.orders','db.items'])
   const standard = '每天 7 点采集昨日订单\n入库表'
   assert.equal(formatDescription(descriptionFields(standard)),standard)
+})
+
+test('手动标记已处理按具体失败运行绑定：移出异常、不虚增成功、新失败自动重报警', () => {
+  const res = new Map([
+    [resolutionKey('task', 'local:10'), { note: '已在本地补跑', resolved_by_name: '管理员', resolved_at: day + 'T09:20:00+08:00', shared: true }],
+    [resolutionKey('yingdao_cloud', '7:job-a'), { note: '本地运行成功', resolved_by_name: '管理员', resolved_at: day + 'T09:25:00+08:00', shared: false }],
+  ])
+  const handledPy = pythonEntry(task, { kind: 'local', id: 10, status: 'failed', time: row.time }, day, res)
+  assert.equal(handledPy.issue, false)
+  assert.equal(handledPy.success, false)
+  assert.equal(handledPy.label, '已处理')
+  assert.equal(handledPy.resolved.note, '已在本地补跑')
+
+  // 同一任务当天后续又出现新失败（id=11），旧的已处理标记不会掩盖新失败
+  const newerFailedPy = pythonEntry(task, { kind: 'local', id: 11, status: 'failed', time: row.time }, day, res)
+  assert.equal(newerFailedPy.issue, true)
+  assert.equal(newerFailedPy.resolved, null)
+  assert.equal(newerFailedPy.label, '失败')
+
+  // 影刀云多计划：处理 08:30 的 job-a，不影响 18:00 的 job-b
+  const cloudA = automationEntry({
+    ...row, key: 'yingdao:7a', state: { kind: 'failed', label: '失败' },
+    watch: { id: 7, origin: 'cloud', plans: [{ frequency: '每日' }], latest: { job_uuid: 'job-a' } },
+  }, day, res)
+  const cloudB = automationEntry({
+    ...row, key: 'yingdao:7b', state: { kind: 'failed', label: '失败' },
+    watch: { id: 7, origin: 'cloud', plans: [{ frequency: '每日' }], latest: { job_uuid: 'job-b' } },
+  }, day, res)
+  assert.equal(cloudA.issue, false)
+  assert.equal(cloudA.label, '已处理')
+  assert.equal(cloudB.issue, true)
+
+  const summary = todaySummary([handledPy, cloudA, cloudB], now)
+  assert.equal(summary.issues.length, 1)
+  assert.equal(summary.completed.length, 0)
+  assert.equal(summary.resolved.length, 2)
+  assert.equal(summary.finished.length, 2)
+  assert.equal(summary.remaining, 0)
+})
+
+const failedWatch = (job, origin = 'cloud') => ({
+  ...row, state: {kind: 'failed', label: '失败', hint: '原始错误'},
+  watch: { id: 7, origin, app_uuid: 'app', plans: [{frequency:'每日'}], latest: {job_uuid: job} },
+})
+const issueKey = resolutionKey('yingdao_cloud', '7:job-a')
+const marked = new Map([[issueKey, { note:'手动处理' }]])
+
+test('影刀待启动和重跑中均只计进行中，优先于手动标记', () => {
+  for (const state of ['pending','running']) {
+    const entry = automationEntry(failedWatch('job-a'), day, marked, new Map([[issueKey, {state}]]))
+    assert.equal(entry.label,'重跑中')
+    assert.equal(entry.state,state)
+    assert.equal(entry.resolved,null)
+    const summary = todaySummary([entry],now)
+    assert.deepEqual(summary.inProgress,[entry])
+    assert.equal(summary.issues.length + summary.finished.length + summary.pending.length,0)
+  }
+})
+
+test('跨时刻本机重跑成功仅恢复指定云计划，其他时刻和新失败继续告警', () => {
+  const recovery = {state:'success', ended_at:day+'T10:05:00+08:00'}
+  const recoveries = new Map([[issueKey, recovery]])
+  const entry = job => automationEntry(failedWatch(job), day, marked, recoveries)
+  const first = entry('job-a'), second = entry('job-b')
+  assert.equal(first.label,'已重跑成功')
+  assert.equal(first.recovered,recovery)
+  assert.equal(first.time,recovery.ended_at)
+  assert.equal(first.job,'job-a')
+  const summary = todaySummary([first,second],now)
+  assert.deepEqual(summary.issues,[second])
+  assert.deepEqual(summary.completed,[first])
+  assert.deepEqual(summary.finished,[first])
+  assert.equal(summary.resolved.length,0)
+  const newer = entry('job-c')
+  assert.deepEqual(todaySummary([newer],now).issues,[newer])
+  assert.equal(newer.recovery,null)
+  assert.equal(automationEntry(failedWatch('job-a'),'2026-12-15',marked,recoveries).recovery,null)
+})
+
+test('重跑失败、停止或状态未知保留异常和日志入口，也可手动处理', () => {
+  for (const state of ['failed','stopped','unknown']) {
+    const recovery = {state, reason:'本次重跑原因'}
+    const attempts = new Map([[issueKey,recovery]])
+    const failed = automationEntry(failedWatch('job-a'), day, null, attempts)
+    assert.equal(failed.issue,true)
+    assert.equal(failed.recovery,recovery)
+    assert.equal(failed.hint,recovery.reason)
+    const handled = automationEntry(failedWatch('job-a'), day, marked, attempts)
+    assert.equal(handled.issue,false)
+    assert.equal(handled.label,'已处理')
+    assert.equal(handled.success,false)
+    assert.equal(handled.recovery,recovery)
+  }
+})
+
+test('个人触发器重跑以应用和原运行编号关联，正常记录不显示重跑', () => {
+  const attempts = new Map([[resolutionKey('yingdao_personal','app:job-a'), {state:'success'}]])
+  const item = failedWatch('job-a','personal')
+  assert.equal(automationEntry(item,day,null,attempts).success,true)
+  assert.equal(automationEntry(failedWatch('job-a'),day,null,attempts).issue,true)
+  item.state = {kind:'success',label:'成功'}
+  assert.equal(automationEntry(item,day,null,attempts).recovery,null)
 })

@@ -11,7 +11,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from app import database as db, main
 from app.security import ready_user
-from app.services import watch_projects as projects, watch_sync as sync, yingdao_read as yd
+from app.services import watch_sync as sync, yingdao_read as yd
 from app.services import local_automation_sources as sources, local_automation_clients as clients
 
 
@@ -49,7 +49,6 @@ class Watches(unittest.TestCase):
         self.assertEqual(self.post('/watches', dict(self.form, revision=1)).status_code, 200)
         self.assertEqual(self.post('/watches', dict(self.form, revision=1)).status_code, 409)
         self.assertEqual(self.client.get(self.base).json()['watches'][0]['tables'], ['订单','退款'])
-        self.assertEqual(self.post('/recognize', {'project':self.form['project']}).status_code, 403)
         self.me['id'] = 2
         self.assertEqual(self.client.get(self.base).json()['watches'], [])
         self.assertEqual(self.post('/watches', self.form).status_code, 200)
@@ -92,21 +91,6 @@ class Watches(unittest.TestCase):
         self.assertTrue(sync.watch_rows(1)[0]['sync_error'])
         self.assertEqual(self.post('/disconnect',{}).status_code,200)
         self.assertIsNone(sync.watch_rows(1)[0]['latest'])
-
-    def test_document_first_and_code_only_on_missing(self):
-        file = self.root / 'AGENTS.md'
-        (self.root / 'code').mkdir()
-        code = self.root / 'code' / 'main.py'
-        code.write_text('raise Exception("never run")\nq="INSERT INTO other(a) values (1)"',encoding='utf-8')
-        key = str(self.root)
-        with patch.object(projects, 'projects', return_value=[key]):
-            file.write_text('涉及表：订单、退款、订单\n通知：运营',encoding='utf-8')
-            self.assertEqual(projects.recognize(key)['tables'],['订单','退款'])
-            file.write_text('## 关联数据表\n- sales\n- 待确认',encoding='utf-8')
-            self.assertEqual(projects.recognize(key)['tables'],['sales','other'])
-            file.write_text('涉及表：不涉及',encoding='utf-8')
-            self.assertFalse(projects.recognize(key)['tables'])
-            self.assertIsNone(projects.recognize(str(self.root.parent)))
 
     def test_only_codex_and_legacy_client(self):
         self.assertEqual([item['id'] for item in sources.source_catalog()], ['codex'])
