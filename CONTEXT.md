@@ -4,7 +4,7 @@
 
 界面精简与美化：我的自动化列表第 5 列改为「调度机器」（保留最近调度机器名，个人触发器显示「本机」），异常行按钮改为「去处理」，移除列表底部「共 N 项」；任务详情与应用详情抽屉统一为 3 行卡片（「执行电脑/调度机器」「关联数据表」「项目目录」，留空自动显示 `-`），并移除任务中心的「任务说明」字段；工作台顶部升级为磨砂指标条与全局/指标/分组三级状态信号灯，去掉正常同步时的占位跳动提示。
 
-空闲时停止守护与服务并留存完整运行目录及清单备份（`%LOCALAPPDATA%/SpiderFly/Backups/before-issue-closure-20261217-100113`），重启后核对 8383 健康状态、守护任务、数据库 `quick_check`、`issue_resolutions`/`issue_recoveries` 表、静态资源（`index-ByV46xgj.js` / `index-Cy4yzhqh.css` / `AutomationDetail-D6sPfnwB.js`）及新旧接口权限均正常。[隔离验证](docs/开发与验证.md#2026-12-17-影刀异常处理与本机重跑)使用模拟影刀与合成数据，未启动真实业务应用。
+空闲时停止守护与服务并留存完整运行目录及清单备份（`%LOCALAPPDATA%/SpiderFly/Backups/before-issue-closure-20261217-100113`），重启后核对 8383 健康状态、守护任务、数据库 `quick_check`、`issue_resolutions`/`issue_recoveries` 表、静态资源（`index-CCl9hWn1.js` / `index-C7fVmCbH.css` / `AutomationDetail-Cx1OD5My.js`）及新旧接口权限均正常。[隔离验证](docs/开发与验证.md#2026-12-17-影刀异常处理与本机重跑)使用模拟影刀与合成数据，未启动真实业务应用。
 
 ## 2026-12-15 工作台与对话交互
 

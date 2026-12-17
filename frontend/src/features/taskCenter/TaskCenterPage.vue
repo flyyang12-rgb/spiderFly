@@ -172,8 +172,8 @@ watch(me, (user, previous) => {
                 </th>
                 <td class="plan-time">
                   <button class="auto-status" @click="openDetail(row,true)" :title="info(row).resolved ? ('已标记已处理' + (info(row).resolved.note ? '：' + info(row).resolved.note : '')) : (info(row).hint || '查看今日运行记录')">
-                    <time v-if="info(row).time">{{ entryTime(info(row)) }}</time>
-                    <span class="run-badge" :class="info(row).resolved ? 'resolved' : info(row).issue ? 'failed' : info(row).run?.status">{{ today.ready ? info(row).label : '—' }}</span>
+                    <span class="run-badge" :class="info(row).resolved ? 'resolved' : info(row).issue ? 'failed' : (info(row).run?.status || 'neutral')">{{ today.ready ? info(row).label : '—' }}</span>
+                    <time v-if="info(row).time" class="status-time">{{ entryTime(info(row)) }}</time>
                   </button>
                 </td>
                 <td class="program-cell"><span class="plan-program" :title="info(row).tables.join('、')">{{ tableLabel(info(row).tables) || '—' }}</span></td>

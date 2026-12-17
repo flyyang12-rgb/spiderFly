@@ -101,8 +101,8 @@ function showCreated() {
           <HarnessIcon :family="row.source"/><span>{{ row.name }}</span>
         </button>
         <button class="auto-status" :title="row.today.resolved ? ('已标记已处理' + (row.today.resolved.note ? '：' + row.today.resolved.note : '')) : row.today.recovered ? row.today.label : (row.today.hint || '查看运行记录')" @click="dialogs.open(row.key)">
-          <span v-if="row.today.time">{{ entryTime(row.today) }}</span>
           <span class="run-badge" :class="row.today.time ? row.today.state : 'neutral'">{{ row.today.label }}</span>
+          <time v-if="row.today.time" class="status-time">{{ entryTime(row.today) }}</time>
           <small v-if="row.disabled && row.today.time">已停用</small>
         </button>
         <span class="auto-tables" :title="row.tables.join('、')">{{ tableLabel(row.tables) || '—' }}</span>

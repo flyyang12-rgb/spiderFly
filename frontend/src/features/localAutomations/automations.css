@@ -1,7 +1,7 @@
 .my-automations { width:min(100%,var(--content-width)); margin:0 auto; min-width:0; color:var(--ink); }
 .my-automations :where(button:not(.button,.row-action,.center-icon)) { border:0; background:transparent; color:inherit; cursor:pointer; padding:0; font:inherit }
 .my-automations button:disabled { opacity:.55; cursor:default }
-.auto-toolbar,.auto-periods,.auto-title,.auto-status { display:flex; align-items:center }
+.auto-toolbar,.auto-periods,.auto-title { display:flex; align-items:center }
 .auto-toolbar { justify-content:space-between; gap:12px; margin:0 0 20px; flex-wrap:wrap }
 .auto-periods { gap:4px; flex-wrap:wrap; font-size:14px }
 .auto-periods button { color:var(--muted); padding:6px 14px; border-radius:8px; white-space:nowrap }
@@ -15,7 +15,7 @@
 .setup-panel + .auto-table { margin-top:14px }
 .auto-line {
  display:grid; align-items:center; gap:14px; padding:0 22px;
- grid-template-columns:12% minmax(0,1.45fr) minmax(123px,14%) minmax(0,0.95fr) minmax(108px,13%) 104px;
+ grid-template-columns:12% minmax(0,1.42fr) minmax(136px,15%) minmax(0,0.95fr) minmax(108px,13%) 104px;
 }
 .auto-labels { font-size:var(--workspace-caption); min-height:47px; color:var(--muted); background:#f0f4f1 }
 .auto-labels button { text-align:left }
@@ -33,25 +33,27 @@
 .trigger-tag { display:inline-flex; flex-shrink:0; white-space:nowrap; align-items:center; width:max-content; color:#42648a; background:#edf3fa; padding:2px 8px; font-size:12px; font-weight:400; line-height:18px; border-radius:5px }
 .auto-trigger .trigger-tag { justify-content:center; min-width:78px }
 .trigger-tag.personal { background:#e8f5ec; color:#247348 }
-.auto-status { gap:8px; flex-wrap:wrap; text-align:left; justify-self:start }
-.run-badge { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:13px; white-space:nowrap }
-.run-badge::before { content:''; height:7px; width:7px; border-radius:50%; background:currentColor; opacity:.8 }
-.run-badge.success { color:var(--state-success) }
-.run-badge.resolved { color:#2b7556 }
-.run-badge.failed { color:var(--state-failed) }
-.run-badge.running,.run-badge.pending { color:var(--state-running) }
-.run-badge.unknown,.run-badge.review { color:var(--state-warning) }
+.auto-status { display:inline-grid; grid-template-columns:minmax(76px,auto) auto; align-items:center; justify-items:start; gap:4px 10px; text-align:left; justify-self:start }
+.auto-status .status-time { font-size:13px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap }
+.auto-status small { grid-column:1 / -1; font-size:12px; color:var(--muted) }
+.run-badge { display:inline-flex; align-items:center; gap:5px; padding:2px 9px; border-radius:999px; color:#616e65; background:#f2f4f3; border:1px solid #e2e7e4; font-size:12.5px; font-weight:500; line-height:18px; white-space:nowrap }
+.run-badge::before { content:''; height:6px; width:6px; border-radius:50%; background:currentColor; flex:none }
+.run-badge.success { color:var(--state-success); background:#e8f7ee; border-color:#c9ebd6 }
+.run-badge.resolved { color:#2b7556; background:#edf6f1; border-color:#cce3d7 }
+.run-badge.failed,.run-badge.timeout { color:var(--state-failed); background:#fff0ec; border-color:#f4c8c0 }
+.run-badge.running,.run-badge.pending { color:var(--state-running); background:#edf4fc; border-color:#c9def6 }
+.run-badge.unknown,.run-badge.review { color:var(--state-warning); background:#fff8ea; border-color:#f0dcb0 }
 .auto-tables,.auto-operation span { color:var(--muted) }
 .auto-note button,.auto-empty button { color:var(--brand-strong); text-decoration:none; font-weight:500 }
 .auto-note button:hover,.auto-empty button:hover { text-decoration:underline }
 .auto-note { font-size:13px; color:var(--muted); margin:0 0 12px; overflow-wrap:anywhere }
 .auto-empty { display:flex; justify-content:center; gap:12px; align-items:center; min-height:170px; font-size:14px; color:var(--muted) }
 @media(max-width:1240px){
- .auto-line { grid-template-columns:114px minmax(0,1.45fr) 110px minmax(0,0.95fr) 104px 96px; gap:10px; padding:0 14px }
+ .auto-line { grid-template-columns:114px minmax(0,1.4fr) 128px minmax(0,0.95fr) 104px 96px; gap:10px; padding:0 14px }
  .auto-operation .row-action { padding:0 6px; gap:4px }
  .auto-toolbar .center-query { width:185px }
  .auto-periods button { padding:6px 8px }
- .auto-status { gap:2px 6px }
+ .auto-status { grid-template-columns:minmax(72px,auto) auto; gap:2px 8px }
 }
 @media(max-width:900px){
  .auto-labels { display:none }
@@ -59,9 +61,9 @@
  .auto-row:first-of-type { border:0 }
  .auto-title { grid-column:1; grid-row:1 }
  .auto-machine { grid-column:1; grid-row:2; font-size:13px }
- .auto-status { grid-column:2; grid-row:1; justify-self:end; justify-content:flex-end }
+ .auto-status { display:flex; align-items:center; flex-wrap:wrap; grid-column:2; grid-row:1; justify-self:end; justify-content:flex-end; gap:4px 8px }
  .auto-tables { grid-column:1; font-size:13px }
- .auto-row time { grid-column:1; font-size:13px }
+ .auto-row > time { grid-column:1; font-size:13px }
  .auto-operation { grid-column:2; grid-row:2 / span 2; align-self:center; min-width:104px }
  .auto-toolbar .center-query { flex:1 0 170px }
 }
@@ -73,13 +75,12 @@
  .auto-toolbar { margin:0 0 14px }
  .auto-line { padding:13px 12px; gap:5px 7px }
  .auto-title { gap:6px }
- .auto-status { max-width:105px }
+ .auto-status { max-width:128px }
  .auto-empty { min-height:120px }
 }
 
 .auto-row.abnormal {background:#fff9f7}
 .auto-row .auto-tables {font-family:Consolas,monospace; font-size:13px}
-.auto-status span:first-child:not(.run-badge) {font-size:14px;font-variant-numeric:tabular-nums}
 .auto-operation .row-action {background:transparent;border:0;color:var(--brand-strong)}
 .auto-operation .row-action:hover {background:var(--brand-soft)}
 .auto-toolbar .center-query {max-width:100%}
