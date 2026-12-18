@@ -9,12 +9,12 @@ const advice = computed(() => {
   if (/PermissionError|Access is denied|拒绝访问/i.test(text)) return ['访问被拒绝', '检查运行账号的访问权限。如果正在写文件，请确认文件没有被占用。']
   if (/FileNotFoundError|No such file or directory/i.test(text)) return ['找不到文件或目录', '核对日志中的路径，确认文件在执行任务的电脑上存在。']
   if (/ConnectionError|ReadTimeout|ConnectTimeout|ECONNREFUSED|连接超时/i.test(text)) return ['连接异常', '在执行任务的电脑上检查网络和目标服务是否可用。']
-  return ['排查建议', '查看本次运行日志。重新运行前，请确认已写入的数据不会重复。']
+  return null
 })
 </script>
 
 <template>
-  <section class="failure-advice" aria-label="异常排查">
+  <section v-if="advice" class="failure-advice" aria-label="异常排查">
     <strong>{{ advice[0] }}</strong>
     <div>{{ advice[1] }}</div>
     <slot />

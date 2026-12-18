@@ -4,8 +4,8 @@ import UiSelect from './components/UiSelect.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import AccountBalance from './features/settings/AccountBalance.vue'
 
-const props = defineProps({ canEdit: Boolean })
-const emit = defineEmits(['session-expired'])
+const props = defineProps({ canEdit: Boolean, collapsible: Boolean })
+const emit = defineEmits(['session-expired', 'collapse'])
 const form = reactive({ model: '', api_key: '' })
 const configured = ref(false)
 const keySource = ref('none')
@@ -200,11 +200,17 @@ onUnmounted(() => {
 <template>
   <section class="panel ai-settings" :aria-busy="pending">
     <header class="panel-heading service-config-heading">
-      <h2>API 密钥配置</h2>
-      <span class="config-lamp" :class="configured ? 'ok' : 'idle'"><i></i>{{ configured ? '已配置' : '未配置' }}</span>
+      <div class="service-config-title">
+        <h2>API 密钥配置</h2>
+        <span class="config-lamp" :class="configured ? 'ok' : 'idle'"><i></i>{{ configured ? '已配置' : '未配置' }}</span>
+      </div>
+      <button v-if="collapsible" type="button" class="button ghost compact ai-collapse-btn" :aria-expanded="true" @click="emit('collapse')">
+        收起配置
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4" /></svg>
+      </button>
     </header>
     <form class="service-config-form" @submit.prevent="!offline && save()">
-      <template v-if="canEdit">
+      <div v-if="canEdit" class="ai-fields-grid">
         <label class="field credential-field">
           <span>DeepSeek API 密钥{{ environmentKey ? '（环境配置）' : '' }}</span>
           <input class="key-input" v-model="form.api_key" :disabled="!loaded || operation === 'save' || environmentKey" type="text" autocomplete="off" spellcheck="false" maxlength="500" :placeholder="configured ? '留空保留当前密钥' : '输入 API 密钥'" />
@@ -213,7 +219,7 @@ onUnmounted(() => {
           <label class="field"><span>默认模型</span><UiSelect v-model="form.model" label="默认模型" :disabled="!catalogVerified || pending || !loaded" :options="[{value:'',label:'请先获取模型列表',disabled:true}, ...(form.model &amp;&amp; !models.includes(form.model) ? [{value:form.model,label:form.model + '（需刷新列表）',disabled:true}] : []), ...models.map(model => ({value:model,label:model}))]" /></label>
           <button class="button secondary fetch-btn" type="button" :disabled="offline || !canFetch" @click="fetchModels">{{ operation === 'models' ? '获取中…' : '获取模型列表' }}</button>
         </div>
-      </template>
+      </div>
       <div v-else class="ai-current-config"><div><span>默认模型</span><strong>{{ loaded ? savedModel || '尚未设置' : '正在加载…' }}</strong></div><div><span>密钥来源</span><strong>{{ keySourceLabel }}</strong></div></div>
       <AccountBalance v-if="loaded" :configured="configured" :revision="balanceRevision" :disabled="operation === 'save'" @session-expired="emit('session-expired')" />
       <p v-if="message" class="ai-setting-message" :class="{ failed }" :role="failed ? 'alert' : 'status'">{{ message }}</p>
@@ -232,6 +238,37 @@ onUnmounted(() => {
   font-size: 16px;
   font-weight: 600;
   color: #183326;
+}
+.service-config-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ai-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+}
+.ai-collapse-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ai-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 20px;
+  align-items: end;
+}
+@media (max-width: 860px) {
+  .ai-fields-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .config-lamp {
   display: inline-flex;

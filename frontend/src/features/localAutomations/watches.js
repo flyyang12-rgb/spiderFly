@@ -12,8 +12,8 @@ export function projectUrl(path) {
   if (!parts.length || parts.includes('..')) return ''
   return 'codex://new?path=' + encodeURIComponent(path)
 }
-export const runLogs = (id, job, page = 1, cursor = 0) =>
-  request(base + '/' + id + '/jobs/' + job + '/logs?page=' + page + (cursor ? '&cursor=' + cursor : ''))
+export const runLogs = (id, job, page = 1, cursor = 0, options = {}) =>
+  request(base + '/' + id + '/jobs/' + job + '/logs?page=' + page + (cursor ? '&cursor=' + cursor : ''), options)
 const triggerLabel = w => w.origin === 'personal' ? '个人触发器' : '云触发器'
 
 const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' })

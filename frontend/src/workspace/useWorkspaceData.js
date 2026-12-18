@@ -44,6 +44,7 @@ export function useWorkspaceData({
   loading,
   managementTab,
   me,
+  remoteRunTarget,
   saving,
   settings,
   stoppingExecution,
@@ -84,9 +85,8 @@ export function useWorkspaceData({
   const navItems = computed(() => [
     baseNavItems[0],
     baseNavItems[1],
-    { id: 'local-automations', label: '我的自动化', mark: 'L' },
-    ...baseNavItems.slice(2),
-    ...(isAdmin.value ? adminNavItems : []),
+    { id: 'local-automations', label: '影刀看板', mark: 'L' },
+    ...(isAdmin.value ? adminNavItems : [{ id: 'runtime', label: '运行记录', mark: 'R' }]),
   ])
 
   const pageTitle = computed(
@@ -106,12 +106,21 @@ export function useWorkspaceData({
     if (toast.visible && toast.sticky) {
       toastQueue.push(notice)
       toast.remaining = toastQueue.length
-    } else displayToast(notice)
+    } else {
+      if (toast.visible) {
+        const previousDismiss = toast.onDismiss
+        toast.onDismiss = null
+        previousDismiss?.()
+      }
+      displayToast(notice)
+    }
   }
 
   function dismissToast() {
     window.clearTimeout(toastTimer)
-    toast.onDismiss?.()
+    const onDismiss = toast.onDismiss
+    toast.onDismiss = null
+    onDismiss?.()
     if (toastQueue.length) displayToast(toastQueue.shift())
     else Object.assign(toast, { visible: false, action: null, onDismiss: null, remaining: 0 })
   }
@@ -154,6 +163,8 @@ export function useWorkspaceData({
     auditLogs.value = []
     settings.value = {}
     detail.value = null
+    managementTab.value = managementTabs[0].id
+    if (remoteRunTarget) remoteRunTarget.value = null
   }
 
   function handleSessionExpired() {
@@ -272,11 +283,17 @@ export function useWorkspaceData({
   })
 
   function navigateTo(target, tab = null) {
+    if (target === 'runtime' && isAdmin.value) {
+      managementTab.value = 'runtime'
+      view.value = 'management'
+      return
+    }
     if (target === 'management' && ['ai', 'settings', 'users'].includes(tab)) tab = 'services'
     if (target === 'management' && tab === 'apps') { openCreate({ preserveDraft: true }); return }
     if (target === 'management' && !isAdmin.value) {
+      if (tab === 'runtime') { view.value = 'runtime'; return }
       view.value = 'overview'
-      showToast('error', '此区域仅管理员可用', '普通成员可使用工作台、任务中心和运行中心')
+      showToast('error', '此区域仅管理员可用', '普通成员可使用工作台、Python 任务、影刀看板和运行记录')
       return
     }
     if (target === 'management' && managementTabs.some((item) => item.id === tab)) managementTab.value = tab

@@ -68,6 +68,7 @@ const aiInputs = ref(new Map())
 watch(me, () => { aiInputs.value = new Map() }, { flush: 'sync' })
 
 const initialRemoteRun = Number(new URLSearchParams(window.location.search).get('remote_run'))
+let pendingRemoteRun = Number.isInteger(initialRemoteRun) && initialRemoteRun > 0 ? initialRemoteRun : null
 const navIcons = {
   'local-automations': 'M4 5h16v14H4z M8 3v4 M16 3v4 M4 10h16 M9 14l2 2 4-4',
   overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
@@ -75,16 +76,23 @@ const navIcons = {
   runtime: 'M9 5l10 7-10 7z M4 5v14',
   management: 'M4 7h16 M4 17h16 M8 4v6 M16 14v6',
 }
-if (Number.isInteger(initialRemoteRun) && initialRemoteRun > 0) {
-  remoteRunTarget.value = initialRemoteRun
-  view.value = 'management'
-  managementTab.value = 'hosts'
-}
+watch(me, (user) => {
+  if (!user || !pendingRemoteRun) return
+  const target = pendingRemoteRun
+  pendingRemoteRun = null
+  if (isAdmin.value) {
+    remoteRunTarget.value = target
+    view.value = 'management'
+    managementTab.value = 'hosts'
+  } else {
+    clearRemoteRunTarget()
+    if (view.value === 'management') view.value = 'overview'
+  }
+})
 
 function openRemoteRun(id) {
+  detail.value = null
   remoteRunTarget.value = id
-  view.value = 'management'
-  managementTab.value = 'hosts'
 }
 
 function clearRemoteRunTarget() {
@@ -92,6 +100,11 @@ function clearRemoteRunTarget() {
   const url = new URL(window.location.href)
   url.searchParams.delete('remote_run')
   window.history.replaceState({}, '', url)
+}
+
+function closeRemoteRunDrawer() {
+  clearRemoteRunTarget()
+  loadAll({ quiet: true, includeAdmin: false })
 }
 
 function closeAccountMenu(event) {
@@ -132,7 +145,7 @@ function closeAccountMenu(event) {
         >
           <svg class="nav-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="navIcons[item.id]" /></svg>
           <span>{{ item.label }}</span>
-          <i v-if="item.id === 'runtime' && activeExecutions.length">{{ activeExecutions.length }}</i>
+          <i v-if="item.id === (isAdmin ? 'management' : 'runtime') && activeExecutions.length">{{ activeExecutions.length }}</i>
           <i v-if="today.issues[item.id]" :id="item.id + '-issues'" class="issue-count"
              title="筛选今日异常" @click.stop="today.go(item.id, 'issues')">
             <span class="sr-only">今日异常</span>{{ today.issues[item.id] }}<span class="sr-only">项</span>
@@ -176,11 +189,10 @@ function closeAccountMenu(event) {
                 aiOpen = true
               }
             "
-            @open-execution="(id) => openExecution({ id })"
+            @open-execution="(id) => { clearRemoteRunTarget(); openExecution({ id }) }"
             @open-remote-run="openRemoteRun"
-            @notify="(title, message) => showToast('info', title, message)"
           />
-          <span v-if="view === 'overview' || view === 'runtime'" class="live-state" :style="offline ? { visibility: 'hidden' } : null"
+          <span v-if="view === 'overview' || view === 'runtime' || (view === 'management' && managementTab === 'runtime')" class="live-state" :style="offline ? { visibility: 'hidden' } : null"
             ><i class="status-dot" :class="[runningExecution ? 'running' : 'success', { 'breathing': runningExecution }]"></i
             >{{ runningExecution ? '主控运行中' : '主控空闲' }}</span
           >
@@ -215,7 +227,7 @@ function closeAccountMenu(event) {
         <TaskCenterPage v-else-if="view === 'tasks'" />
         <LocalAutomationsPage v-else-if="view === 'local-automations'" :key="me.id" />
 
-        <RunHistoryPage v-else-if="view === 'runtime'" />
+        <RunHistoryPage v-else-if="view === 'runtime' || (view === 'management' && managementTab === 'runtime' && isAdmin)" />
 
         <ServiceSettingsPage v-else-if="view === 'management' && managementTab === 'services' && isAdmin" :key="me.id" @session-expired="handleSessionExpired" />
 
@@ -244,6 +256,14 @@ function closeAccountMenu(event) {
     <TaskEditor v-if="taskModalOpen" />
 
     <ExecutionDetail v-if="detail" />
+
+    <HostsPage
+      v-if="remoteRunTarget && isAdmin && !(view === 'management' && managementTab === 'hosts')"
+      :key="remoteRunTarget"
+      drawer-only
+      :open-run-id="remoteRunTarget"
+      @close="closeRemoteRunDrawer"
+    />
 
     <StopExecutionDialog v-if="stoppingExecution && isAdmin" />
 

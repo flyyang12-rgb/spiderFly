@@ -10,7 +10,7 @@ import DependencyFields from './DependencyFields.vue'
 
 const props = defineProps({ embedded: Boolean, disabled: Boolean, formId: { type: String, default: 'create-task-form' } })
 const emit = defineEmits(['submit'])
-const { appForm, isAdmin, openAi, selectScript, loadTargetHosts, targetHosts, targetHostsLoading,
+const { appForm, isAdmin, selectScript, loadTargetHosts, targetHosts, targetHostsLoading,
   taskNameConflict, uploadApp, uploadKey, uploading, uploadError, uploadUncertain, requirementsReading, handleSessionExpired } = useWorkspaceContext()
 const project = computed(() => /\.zip$/i.test(appForm.script?.name || ''))
 onMounted(loadTargetHosts)
@@ -26,7 +26,6 @@ function submit() {
 
 <template>
   <section :class="embedded ? 'create-task-embedded' : 'view-stack'">
-    <section v-if="!embedded" class="panel create-ai-entry"><div><strong>用 AI 创建任务</strong></div><button class="button secondary" type="button" @click="openAi()" :disabled="offline">AI 创建</button></section>
     <section v-if="isAdmin" :class="{ panel: !embedded }">
       <form :id="formId" class="app-upload-form" @submit.prevent="!offline && submit()">
         <fieldset class="create-task-fields" :disabled="disabled || uploading || uploadUncertain">

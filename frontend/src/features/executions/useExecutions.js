@@ -260,6 +260,7 @@ export function useExecutions({
 
   function viewTaskExecution(task) {
     const execution = orderedActiveExecutions.value.find((item) => Number(item.task_id) === Number(task.id))
+      || executions.value.find((item) => Number(item.task_id) === Number(task.id) && item.kind !== 'remote')
     if (execution) return openExecution(execution)
     showToast('info', '本次运行已结束', '请到运行记录查看结果')
     navigateTo('runtime')
@@ -276,11 +277,15 @@ export function useExecutions({
     if (disposed || !me.value || !detail.value?.id) return
     detailTimer.stop()
     const id = detail.value.id
+    const wasFinished = detailFinished.value
     const token = sessionToken()
     const generation = ++detailGeneration
     try {
       const result = await api('/executions/' + id)
-      if (currentSession(token) && generation === detailGeneration && detail.value?.id === id) detail.value = result
+      if (currentSession(token) && generation === detailGeneration && detail.value?.id === id) {
+        detail.value = result
+        if (!wasFinished && detailFinished.value) loadAll({ quiet: true, includeAdmin: false })
+      }
     } catch (error) {
       if (!currentSession(token) || generation !== detailGeneration || detail.value?.id !== id || error.name === 'AbortError') return
       if (error.status === 401) handleSessionExpired()

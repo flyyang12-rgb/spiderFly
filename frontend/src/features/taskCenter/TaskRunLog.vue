@@ -3,32 +3,36 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection'
 import { useWorkspaceContext } from '../../workspace/context'
-import { compactTime, formatTime, runCaption } from '../../lib/format'
 import RunLog from '../hosts/RunLog.vue'
 import { localErrorLog, remoteLogBlocks, missingReason } from '../executions/runLog.js'
 
 const props = defineProps({ run: { type: Object, required: true } })
 const { handleSessionExpired, isAdmin } = useWorkspaceContext()
 const remote = props.run.kind === 'remote'
-const emit = defineEmits(['visible-reason'])
+const emit = defineEmits(['visible-reason', 'load-error'])
 const detail = ref(null)
 const log = ref(null)
 const error = ref('')
 const loading = ref(false)
 let controller
+let requestSeq = 0
 
 const blocks = computed(() => remoteLogBlocks(detail.value?.events))
 const errorLog = computed(() => {
   const run = detail.value
+  if (!run) return ''
   if (!remote) return localErrorLog(run)
   return run.status === 'succeeded' ? '' : missingReason(run.error, blocks.value)
 })
+const hasLocalText = computed(() => Boolean(detail.value?.stdout || errorLog.value))
+
 // The drawer may repeat this run's reason above the log. Keep that fallback
 // until the full log is loaded, and restore it if a refresh fails.
 watch([detail, error], ([run, failure]) => {
   const reason = remote ? run?.error : run?.error_message
   emit('visible-reason', (failure || run?.status === 'succeeded') ? '' : (reason || ''))
 })
+watch(error, value => emit('load-error', Boolean(value)), { immediate: true })
 
 // Wait for the parent to remove its duplicate reason before positioning the log.
 // Later refreshes must leave the reader's scroll position alone.
@@ -41,66 +45,88 @@ watch([detail, error], async () => {
 }, { once: true })
 
 async function load() {
-  if (offline.value || loading.value || (remote && !isAdmin.value)) return
-  controller = new AbortController()
-  const { signal } = controller
+  if (offline.value || (remote && !isAdmin.value)) return
+  controller?.abort()
+  const activeController = controller = new AbortController()
+  const { signal } = activeController
+  const seq = ++requestSeq
   loading.value = true
   error.value = ''
   try {
     const result = await request((remote ? '/remote-runs/' : '/executions/') + props.run.id, { signal })
-    if (!signal.aborted) detail.value = result
+    if (signal.aborted || seq !== requestSeq) return
+    detail.value = result
   } catch (failure) {
-    if (signal.aborted) return
+    if (signal.aborted || seq !== requestSeq) return
     if (failure.status === 401) handleSessionExpired()
     else error.value = failure.message || '日志读取失败'
   } finally {
-    if (!signal.aborted) loading.value = false
+    if (seq === requestSeq && controller === activeController) {
+      controller = null
+      loading.value = false
+    }
   }
 }
 
 watch([offline, () => props.run.status], load, { immediate: true })
-onBeforeUnmount(() => controller?.abort())
+onBeforeUnmount(() => {
+  requestSeq++
+  controller?.abort()
+})
 </script>
 
 <template>
   <section ref="log" class="task-log" aria-label="运行日志" :aria-busy="loading">
-    <div class="log-caption">
-      <strong :title="remote ? 'Agent' : '主控'">{{ runCaption(run) }}</strong>
-      <span v-if="run.ended_at" :title="formatTime(run.ended_at)">结束 {{ compactTime(run.ended_at, { showToday:false }) }}</span>
-      <button v-if="error || !run.ended_at" class="text-button" type="button" :disabled="offline || loading" @click="load">
-        {{ error ? '重试' : '刷新日志' }}
-      </button>
+    <p v-if="error" class="log-alert" role="alert">
+      <span>{{ error }}</span>
+      <button type="button" class="plain" :disabled="offline || loading" @click="load">重试</button>
+    </p>
+    <div v-else class="log-terminal" tabindex="0">
+      <pre v-if="!detail" class="log-muted">{{ offline ? '连接恢复后读取日志' : '正在读取…' }}</pre>
+      <template v-else-if="remote">
+        <RunLog v-if="blocks.length" :blocks="blocks" />
+        <pre v-if="errorLog" class="log-error">{{ errorLog }}</pre>
+        <pre v-if="!blocks.length && !errorLog" class="log-muted">{{ run.ended_at ? '暂无详细日志' : '等待日志…' }}</pre>
+      </template>
+      <template v-else>
+        <pre v-if="detail.stdout">{{ detail.stdout }}</pre>
+        <pre v-if="errorLog" class="log-error">{{ errorLog }}</pre>
+        <pre v-if="!hasLocalText" class="log-muted">{{ run.ended_at ? '暂无详细日志' : '等待日志…' }}</pre>
+      </template>
     </div>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-else-if="!detail" role="status">{{ offline ? '连接恢复后读取日志' : '正在读取日志…' }}</p>
-    <template v-else-if="remote">
-      <p v-if="detail.events_truncated">仅显示最近 500 条事件</p>
-      <RunLog v-if="blocks.length || !errorLog" :blocks="blocks" />
-      <pre v-if="errorLog" class="log-error" tabindex="0">{{ errorLog }}</pre>
-    </template>
-    <template v-else>
-      <pre v-if="detail.stdout" tabindex="0">{{ detail.stdout }}</pre>
-      <pre v-if="errorLog" class="log-error" tabindex="0">{{ errorLog }}</pre>
-      <p v-if="!detail.stdout && !detail.stderr && !detail.error_message">{{ run.ended_at ? '暂无日志' : '等待日志…' }}</p>
-    </template>
+    <div v-if="!error && (!run.ended_at || detail?.events_truncated)" class="log-foot">
+      <span v-if="detail?.events_truncated">仅显示最近 500 条事件</span>
+      <button v-if="!run.ended_at" type="button" class="plain" :disabled="offline || loading" @click="load">刷新日志</button>
+    </div>
   </section>
 </template>
 
 <style scoped>
-.task-log {
-  --host-border: transparent; --host-soft: var(--log-background); --host-text: var(--log-foreground); --host-muted: var(--muted);
-  --host-log-error: var(--log-error);
-  --control-focus: var(--brand); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px;
-  background: var(--surface-subtle); overflow-wrap: anywhere; font-size: 13px;
+.task-log { margin-top: 10px; min-width: 0; }
+.log-terminal {
+  --host-border: transparent; --host-soft: transparent; --host-text: #eff9f1;
+  --host-log-error: #ffb4a6;
+  max-height: 280px; padding: 14px; overflow: auto; overscroll-behavior: contain;
+  border-radius: 9px; background: #17231c; color: #eff9f1; color-scheme: dark;
 }
-.log-caption { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; color: var(--muted); }
-.log-caption strong { font-weight: 500; color: var(--ink); }
-.log-caption button { margin-left: auto; }
-.task-log p { margin: 0; color: var(--muted); }
-.task-log > pre, .task-log :deep(.run-log) { margin: 0; max-height: 300px; padding: 12px; overflow: auto; overscroll-behavior: contain;
-  border: 0; border-radius: 8px; background: var(--host-soft); color: var(--host-text); color-scheme: dark;
-  white-space: pre-wrap; overflow-wrap: anywhere; }
-.task-log > .log-error { color: var(--host-log-error); }
-.task-log :is(.log-error, [role="alert"]) { scroll-margin-block: 12px; }
-.task-log p[role="alert"] { color: #a53721; }
+.log-terminal pre {
+  margin: 0; padding: 0; border: 0; background: transparent; color: inherit;
+  font: 13px/1.7 Consolas, "SFMono-Regular", monospace;
+  white-space: pre-wrap; word-break: break-word;
+}
+.log-terminal pre + pre { margin-top: 8px; }
+.log-terminal .log-error { color: #ffb4a6; }
+.log-terminal .log-muted { color: #9eb5a6; }
+.log-terminal :deep(.run-log) { max-height: none; padding: 0; border: 0; border-radius: 0; background: transparent; overflow: visible; }
+.log-terminal :deep(.run-log pre) { font: 13px/1.7 Consolas, "SFMono-Regular", monospace; color: #eff9f1; }
+.log-terminal :deep(.run-log .log-error) { color: #ffb4a6; }
+.log-terminal :deep(.log-empty) { margin: 0; color: #9eb5a6; font-size: 13px; }
+.log-alert {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 0; padding: 10px 12px; border-radius: 8px; background: #fff4f0; color: #a53721; font-size: 13px;
+}
+.log-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; font-size: 12.5px; color: var(--muted); }
+.plain { border: 0; background: none; padding: 2px; color: var(--brand-strong); font: inherit; font-size: 13px; cursor: pointer; }
+.plain:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
+.plain:disabled { opacity: 0.5; cursor: default; }
 </style>

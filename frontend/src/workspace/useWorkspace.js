@@ -140,6 +140,7 @@ export function useWorkspace() {
     loading: workspaceState.loading,
     managementTab: workspaceState.managementTab,
     me: authState.me,
+    remoteRunTarget: workspaceState.remoteRunTarget,
     saving: workspaceState.saving,
     settings: workspaceState.settings,
     stoppingExecution: executionsState.stoppingExecution,
@@ -160,11 +161,13 @@ export function useWorkspace() {
   const runFeedback = useRunFeedback({
     me: authState.me,
     showToast: workspace.showToast,
-    openExecution: executions.openExecution,
+    openExecution: (item) => {
+      workspaceState.remoteRunTarget.value = null
+      return executions.openExecution(item)
+    },
     openRemoteRun: (id) => {
       executionsState.detail.value = null
       workspaceState.remoteRunTarget.value = id
-      workspace.navigateTo('management', 'hosts')
     },
     navigateTo: workspace.navigateTo,
     handleSessionExpired: workspace.handleSessionExpired,

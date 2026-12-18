@@ -13,7 +13,34 @@ import HarnessIcon from './HarnessIcon.vue'
 
 const props = defineProps({ row:Object, initialJob:String, copying:Boolean })
 const emit = defineEmits(['close','edit','remove','open','expired'])
-const drawer = ref(null), checking = ref(false), removing = ref(false)
+const drawer = ref(null), checking = ref(false), removing = ref(false), closing = ref(false)
+let closeTimer
+let unmounted = false
+function closeDrawer() {
+  if (closing.value) return
+  historySeq++
+  sequence++
+  historyController?.abort()
+  logController?.abort()
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    emit('close')
+    return
+  }
+  closing.value = true
+  closeTimer = window.setTimeout(() => emit('close'), 180)
+}
+function formatLogClock(value) {
+  const text = String(value || '').trim()
+  if (!text) return ''
+  const clock = text.match(/(\d{2}:\d{2}:\d{2})/)
+  if (Number.isFinite(Date.parse(text)) && /(?:T|Z|[+-]\d{2}:?\d{2})$/i.test(text)) {
+    return compactTime(text, { showToday: false })
+  }
+  return clock ? clock[1] : text
+}
+function isLogError(line) {
+  return /error|fatal|失败|异常|错误/i.test((line?.level || '') + ' ' + (line?.text || ''))
+}
 const watchItem = computed(() => props.row.watch)
 const projectName = computed(() => {
   const path = watchItem.value?.project
@@ -58,7 +85,7 @@ async function confirmAction(action) {
 }
 async function cancelAction() {
   if (removing.value) { removing.value = false; return }
-  if (!confirmation.value) { emit('close'); return }
+  if (!confirmation.value) { closeDrawer(); return }
   if (today.rerunningKey) return
   const stop = confirmation.value === 'stop'
   await confirmAction('')
@@ -112,11 +139,12 @@ async function readRerunLogs(append = false) {
 async function markResolved() {
   if (offline.value || resolving.value || !props.row.today?.issueRunKey) return
   try {
-    await today.resolveIssue({
+    const saved = await today.resolveIssue({
       source: props.row.today.issueSource,
       runKey: props.row.today.issueRunKey,
       name: props.row.name,
     })
+    if (!saved) return
     showToast('success', '已标记为今日已处理，可随时撤销')
   } catch (e) {
     if (e.status !== 401) showToast('error', e.message || '标记已处理失败')
@@ -126,23 +154,32 @@ const logCursor = ref(0)
 const runs = ref([]), nextPage = ref(1), more = ref(false), busy = ref(false), failure = ref('')
 const current = ref(null), logs = ref([]), logPage = ref(1), logError = ref(''), logMore = ref(false)
 let sequence = 0
+let historySeq = 0
+let historyController = null
+let logController = null
 async function history(reset = false) {
   if (personal.value) {
     runs.value = runDay(watchItem.value.latest) === today.day ? [watchItem.value.latest] : []
     if (current.value && current.value !== runs.value[0]?.job_uuid) {
       sequence++
+      logController?.abort()
       current.value = null
       logs.value = []
       checking.value = false
     }
     return
   }
-  if (busy.value || !watchItem.value) return
+  if (!watchItem.value || unmounted || closing.value) return
+  if (busy.value && !reset) return
+  historyController?.abort()
+  const controller = historyController = new AbortController()
+  const seq = ++historySeq
   busy.value = true
   failure.value = ''
   const page = reset ? 1 : nextPage.value
   try {
-    const result = await request(base + '/' + watchItem.value.id + '/history?page=' + page)
+    const result = await request(base + '/' + watchItem.value.id + '/history?page=' + page, { signal: controller.signal })
+    if (unmounted || closing.value || seq !== historySeq || controller.signal.aborted) return
     const day = watchItem.value.day
     const list = result.runs.filter(run => runDay(run) === day)
     // Cloud history is ordered by start time (or trigger time), newest first.
@@ -150,21 +187,30 @@ async function history(reset = false) {
     runs.value = reset ? list : [...runs.value, ...list]
     nextPage.value = page + 1
   } catch (e) {
+    if (unmounted || closing.value || seq !== historySeq || controller.signal.aborted) return
     if (e.status === 401) emit('expired')
     failure.value = e.message
-  } finally { busy.value = false }
+  } finally {
+    if (seq === historySeq && historyController === controller) {
+      historyController = null
+      busy.value = false
+    }
+  }
 }
 async function readLogs(run, append = false) {
+  logController?.abort()
   const token = ++sequence
   if (!append && current.value === run.job_uuid) { current.value = null; checking.value = false; return }
+  if (unmounted || closing.value) return
   if (!append) { logs.value = []; logPage.value = 1; logCursor.value = 0 }
+  const controller = logController = new AbortController()
   current.value = run.job_uuid
   checking.value = true
   logError.value = ''
   logMore.value = false
   try {
-    const result = await runLogs(watchItem.value.id, run.job_uuid, logPage.value, logCursor.value)
-    if (token !== sequence) return
+    const result = await runLogs(watchItem.value.id, run.job_uuid, logPage.value, logCursor.value, { signal: controller.signal })
+    if (unmounted || closing.value || token !== sequence || controller.signal.aborted) return
     const page = dailyLogPage(result, personal.value, today.day)
     logMore.value = page.more
     if (personal.value) logs.value.push(...page.logs)
@@ -172,13 +218,17 @@ async function readLogs(run, append = false) {
     logCursor.value = result.cursor || 0
     logPage.value++
   } catch (e) {
+    if (unmounted || closing.value || token !== sequence || controller.signal.aborted) return
     if (e.status === 401) emit('expired')
-    if (token === sequence) logError.value = e.message
+    logError.value = e.message
   } finally {
-    if (token === sequence) checking.value = false
+    if (token === sequence && logController === controller) {
+      logController = null
+      checking.value = false
+    }
     if (!append) {
       await nextTick()
-      if (token === sequence) drawer.value?.querySelector('article .log')?.scrollIntoView({ block: 'nearest' })
+      if (!unmounted && !closing.value && token === sequence) drawer.value?.querySelector('article .log')?.scrollIntoView({ block: 'nearest' })
     }
   }
 }
@@ -187,23 +237,49 @@ watch(() => [watchItem.value?.synced_at, watchItem.value?.latest?.job_uuid].join
 })
 onMounted(async () => {
   drawer.value.showModal()
+  drawer.value.focus({ preventScroll: true })
   await history()
-  const initial = props.initialJob && runs.value.find(run => run.job_uuid === props.initialJob)
-  if (drawer.value && initial) readLogs(initial)
+  if (unmounted || closing.value || !drawer.value) return
+  const wantedJob = props.initialJob || (!props.row.today?.recovered ? props.row.today?.job : '') || ''
+  let initial = wantedJob ? runs.value.find(run => run.job_uuid === wantedJob) : null
+  for (let extra = 0; wantedJob && !initial && more.value && !failure.value && extra < 5; extra++) {
+    await history()
+    if (unmounted || closing.value || !drawer.value) return
+    initial = runs.value.find(run => run.job_uuid === wantedJob)
+  }
+  if (!initial && !wantedJob && !props.row.multiple && !props.row.today?.recovered) {
+    initial = runs.value[0]
+  }
+  if (drawer.value && !unmounted && !closing.value && initial) readLogs(initial)
 })
-onBeforeUnmount(() => { sequence++; clearTimeout(noticeTimer); drawer.value?.close() })
+onBeforeUnmount(() => {
+  unmounted = true
+  sequence++
+  historySeq++
+  historyController?.abort()
+  logController?.abort()
+  clearTimeout(noticeTimer)
+  clearTimeout(closeTimer)
+  drawer.value?.close()
+})
 </script>
 
 <template>
-  <dialog ref="drawer" class="automation-drawer" aria-labelledby="watch-title" @keydown.esc.stop @cancel.prevent="cancelAction" @click.self="e => { if (e.clientX < drawer.getBoundingClientRect().left) emit('close') }">
-    <header><h2>应用详情</h2>
-      <button class="modal-close" aria-label="关闭详情" autofocus @click="emit('close')">×</button></header>
+  <dialog ref="drawer" class="automation-drawer" :class="{ closing }" tabindex="-1" aria-labelledby="watch-title" @keydown.esc.stop @cancel.prevent="cancelAction" @click.self="e => { if (e.clientX < drawer.getBoundingClientRect().left) closeDrawer() }">
+    <header>
+      <h2>应用详情</h2>
+      <div class="drawer-header-actions">
+        <button v-if="watchItem" type="button" class="header-edit-btn" @click="emit('edit',watchItem)">{{ personal ? '关联项目' : '编辑关注' }}</button>
+        <span v-if="watchItem" class="header-divider" aria-hidden="true"></span>
+        <button class="modal-close" aria-label="关闭详情" @click="closeDrawer">×</button>
+      </div>
+    </header>
     <section>
       <h2 id="watch-title"><HarnessIcon :family="row.source"/>{{ row.name }}</h2>
-      <div class="result"><span class="run-badge" :class="row.today.time ? row.today.state : 'neutral'">{{ row.today.label }}</span>
+      <div class="result"><span class="run-badge" :class="row.today.time ? (row.today.resolved ? row.state.kind : row.today.state) : 'neutral'">{{ row.today.resolved ? row.today.rawLabel : row.today.label }}</span>
         <span v-if="row.today.time && !row.today.recovered">{{ compactTime(row.today.time) }}</span>
-        <span v-if="watchItem" class="trigger-tag" :class="{personal}">{{ row.triggerLabel }}</span><small v-if="row.state.provider">{{ row.state.provider }} 判定</small></div>
-      <IssueResolutionBanner v-if="row.today.resolved" :entry="row.today" :name="row.name" />
+        <span v-if="watchItem" class="source-pill">{{ row.triggerLabel }}</span><small v-if="row.state.provider">{{ row.state.provider }} 判定</small></div>
+      <IssueResolutionBanner :entry="row.today" :name="row.name" />
       <div v-if="recovery" ref="progress" class="recovery" :class="{running, success: recovery.state === 'success'}"
         tabindex="-1" role="region" aria-label="本机重跑进展">
         <div class="progress-status" role="status">
@@ -221,7 +297,16 @@ onBeforeUnmount(() => { sequence++; clearTimeout(noticeTimer); drawer.value?.clo
         </div>
         <p v-else>请在主控电脑查看重跑日志{{ running ? '或停止重跑' : '' }}。</p>
         <div v-if="rerunLogs && today.canLocalRerun" class="log">
-          <pre v-if="rerunLogs.length || !logsError">{{ rerunLogs.map(l => [l.time, l.level, plainText(l.text)].filter(Boolean).join(' ')).join('\n') || (reading ? '正在读取…' : '暂无详细日志') }}</pre>
+          <div v-if="rerunLogs.length || !logsError" class="log-box" tabindex="0">
+            <template v-if="rerunLogs.length">
+              <div v-for="(l, i) in rerunLogs" :key="i" class="log-line" :class="{ 'is-error': isLogError(l) }">
+                <span v-if="formatLogClock(l.time)" class="log-time">{{ formatLogClock(l.time) }}</span>
+                <span v-if="l.level" class="log-level">{{ l.level }}</span>
+                <span class="log-msg">{{ plainText(l.text) }}</span>
+              </div>
+            </template>
+            <div v-else class="log-muted">{{ reading ? '正在读取…' : '暂无详细日志' }}</div>
+          </div>
           <p v-if="logsError" role="alert">{{ logsError }}</p>
           <button v-if="cursor || logsError" class="plain" :disabled="reading || offline" @click="readRerunLogs(true)">{{ logsError ? '重新读取' : '更多日志' }}</button>
         </div>
@@ -231,10 +316,15 @@ onBeforeUnmount(() => { sequence++; clearTimeout(noticeTimer); drawer.value?.clo
         <dt>调度机器</dt>
         <dd :class="{ 'meta-empty': !latestMachine }">{{ latestMachine || '-' }}</dd>
         <dt>关联数据表</dt>
-        <dd v-if="watchItem.tables.length" :title="watchItem.tables.join('、')">{{ tableLabel(watchItem.tables) }}</dd>
+        <dd v-if="watchItem.tables.length" class="related-tables" :title="watchItem.tables.join('、')">{{ tableLabel(watchItem.tables) }}</dd>
         <dd v-else class="meta-empty">-</dd>
         <dt>项目目录</dt>
-        <dd class="project-name" :class="{ 'meta-empty': !projectName }" :title="watchItem.project || undefined">{{ projectName || '-' }}</dd>
+        <dd v-if="projectName && row.link.url" class="project-name">
+          <a class="meta-project-link" :href="row.link.url" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer" :title="'打开项目 · ' + watchItem.project">
+            <WorkspaceIcon name="folder" /><span>{{ projectName }}</span>
+          </a>
+        </dd>
+        <dd v-else class="project-name" :class="{ 'meta-empty': !projectName }" :title="watchItem.project || undefined">{{ projectName || '-' }}</dd>
       </dl>
       <details v-if="watchItem && (watchItem.plans.length > 1 || watchItem.plan_error)" class="extra-plans">
         <summary>全部计划 <span>{{ watchItem.plans.length }} 条{{ row.disabled ? ' · 已停用' : '' }}</span></summary>
@@ -253,7 +343,16 @@ onBeforeUnmount(() => { sequence++; clearTimeout(noticeTimer); drawer.value?.clo
           <p v-if="run.reason && plainText(run.reason) !== row.state.hint">{{ plainText(run.reason) }}</p>
           <div v-if="current===run.job_uuid" class="log">
             <p v-if="logError" role="alert">{{ logError }}</p>
-            <pre v-else>{{ logs.map(l => [l.time, l.level, plainText(l.text)].filter(Boolean).join(' ')).join('\n') || (checking ? '正在读取…' : '暂无详细日志') }}</pre>
+            <div v-else class="log-box" tabindex="0">
+              <template v-if="logs.length">
+                <div v-for="(l, i) in logs" :key="i" class="log-line" :class="{ 'is-error': isLogError(l) }">
+                  <span v-if="formatLogClock(l.time)" class="log-time">{{ formatLogClock(l.time) }}</span>
+                  <span v-if="l.level" class="log-level">{{ l.level }}</span>
+                  <span class="log-msg">{{ plainText(l.text) }}</span>
+                </div>
+              </template>
+              <div v-else class="log-muted">{{ checking ? '正在读取…' : '暂无详细日志' }}</div>
+            </div>
             <button v-if="logMore" class="plain" :disabled="checking" @click="readLogs(run,true)">{{ personal ? '更多日志' : '更早日志' }}</button>
             <button v-if="run.state==='failed' && run.job_uuid !== watchItem.latest?.job_uuid" class="plain" :disabled="copying" @click="emit('open', row, run)">{{ row.link.url ? '复制并打开' : '复制异常' }}</button>
           </div>
@@ -276,66 +375,94 @@ onBeforeUnmount(() => { sequence++; clearTimeout(noticeTimer); drawer.value?.clo
       <button class="button secondary danger" :disabled="offline" @click="emit('remove',watchItem)">确认移除</button>
     </footer>
     <footer v-else :class="{'issue-actions':canOffer}">
-      <template v-if="watchItem">
-        <button v-if="!personal" class="button danger unfollow" @click="removing=true">取消关注</button>
-        <button class="button secondary" @click="emit('edit',watchItem)">{{ personal ? '关联项目' : '编辑关注' }}</button>
-      </template>
-      <button v-if="watchItem && row.today.issue" class="button copy" :class="canOffer ? 'secondary' : 'primary'" :disabled="copying" @click="emit('open',row)">{{ row.link.url ? '复制并打开' : '复制异常' }}</button>
+      <button v-if="watchItem && !personal" class="button danger unfollow" @click="removing=true">取消关注</button>
+      <button v-if="watchItem && row.today.issue" class="button copy footer-icon-btn" :class="canOffer ? 'secondary' : 'primary'" :disabled="copying" @click="emit('open',row)">
+        <WorkspaceIcon v-if="row.link.url" name="folder" />{{ row.link.url ? '复制并打开' : '复制异常' }}
+      </button>
       <button v-if="row.today.issue && row.today.issueRunKey" class="button secondary" :disabled="offline || resolving || !!today.rerunningKey" @click="markResolved">{{ resolving ? '处理中…' : '标记已处理' }}</button>
       <button v-if="canOffer" ref="rerunButton" class="button primary"
         :disabled="offline || resolving || !!today.rerunningKey"
-        @click="confirmAction('start')">一键重跑</button>
-      <a v-if="row.link.url && !(watchItem && row.today.issue)" class="button primary" :href="row.link.url" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">打开项目</a>
+        @click="confirmAction('start')">重新运行</button>
+      <a v-if="row.link.url && !(watchItem && row.today.issue)" class="button primary footer-icon-btn" :href="row.link.url" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
+        <WorkspaceIcon name="folder" />打开项目
+      </a>
     </footer>
     <div v-if="submitted" class="toast rerun-toast" role="status"><span class="toast-icon">✓</span>已提交到本机影刀运行</div>
   </dialog>
 </template>
 
 <style scoped>
-.automation-drawer{position:fixed;inset:0 0 0 auto;margin:0;padding:0;width:min(572px,100vw);height:100dvh;max-width:100%;max-height:100dvh;border:0;color:var(--text);box-shadow:-8px 0 32px #1935220f;overflow:hidden}
+.automation-drawer{position:fixed;inset:0 0 0 auto;margin:0;padding:0;width:min(572px,100vw);height:100dvh;max-width:100%;max-height:100dvh;border:0;border-left:1px solid var(--border);color:var(--text);box-shadow:-8px 0 32px rgba(17,24,20,.1);outline:none;overflow:hidden;animation:drawer-slide 200ms ease-out}
 .automation-drawer[open]{display:grid;grid-template-rows:auto 1fr auto;grid-template-columns:minmax(0,1fr)}
-.automation-drawer::backdrop{background:#142c2040}
-header, footer,.result,.record{display:flex;gap:12px;align-items:center}
-header,footer{padding:18px 24px;border-bottom:1px solid var(--border)}
-footer{border-top:1px solid var(--border);justify-content:flex-end;flex-wrap:wrap;gap:8px}
-footer .unfollow{margin-right:auto;background:transparent;border-color:transparent;color:var(--muted);padding-inline:4px}
+.automation-drawer::backdrop{background:rgba(17,24,20,.42);animation:drawer-fade 200ms ease-out}
+.automation-drawer.closing{pointer-events:none;animation:drawer-return 180ms ease-in forwards}
+.automation-drawer.closing::backdrop{animation:drawer-fade 180ms ease-in reverse forwards}
+@keyframes drawer-slide{from{transform:translateX(100%)}to{transform:none}}
+@keyframes drawer-return{from{transform:none}to{transform:translateX(100%)}}
+@keyframes drawer-fade{from{opacity:0}to{opacity:1}}
+header, footer,.result,.record{display:flex;gap:10px;align-items:center}
+header{justify-content:space-between;min-height:62px;padding:14px 24px;border-bottom:1px solid var(--border-soft)}
+header h2{font-size:17px;font-weight:600;color:#162e22;margin:0}
+.drawer-header-actions{display:flex;align-items:center;gap:8px}
+.header-edit-btn{height:32px;padding:0 10px;border:1px solid transparent;border-radius:8px;background:transparent;color:#486053;font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background-color 140ms ease,color 140ms ease}
+.header-edit-btn:hover{background:#eef5f0;color:var(--brand-strong)}
+.header-divider{width:1px;height:16px;background:var(--border)}
+.automation-drawer .modal-close{border-radius:8px;color:#5c7065}
+.automation-drawer .modal-close:hover{background:#f0f4f1;color:var(--ink)}
+footer{border-top:1px solid var(--border-soft);background:#fcfdfc;padding:14px 24px;justify-content:flex-end;flex-wrap:wrap;gap:10px}
+footer .button{min-height:38px;border-radius:9px;padding-inline:14px;font-size:13.5px}
+footer .unfollow{margin-right:auto;background:transparent;border-color:transparent;color:var(--muted);padding-inline:6px;min-height:34px}
 footer .unfollow:hover:not(:disabled){background:var(--coral-soft);border-color:transparent;color:var(--state-failed)}
 footer .danger:not(.unfollow):hover:not(:disabled){background:var(--coral-soft);border-color:#dc9686}
+.footer-icon-btn{display:inline-flex;align-items:center;gap:6px}
+.footer-icon-btn svg{width:15px;height:15px;flex:none}
 .project-name{display:block;overflow-wrap:anywhere}
-section{padding:20px 24px;min-height:0;overflow:auto;overflow-wrap:anywhere}
-h2{flex:1;font-size:var(--workspace-item-title);margin:0;overflow-wrap:anywhere}
-h3{font-size:15px;margin:20px 0 10px}
+.meta-project-link{display:inline-flex;align-items:center;gap:5px;max-width:100%;color:var(--brand-strong);font-weight:500}
+.meta-project-link:hover{text-decoration:underline;text-underline-offset:3px}
+.meta-project-link svg{width:15px;height:15px;flex:none}
+.related-tables{font-family:Consolas,"SFMono-Regular",monospace;font-size:13px;color:#2a4034}
+section{padding:20px 24px 24px;min-height:0;overflow:auto;overflow-wrap:anywhere}
+h2{font-size:var(--workspace-item-title);margin:0;overflow-wrap:anywhere}
+h3{font-size:14.5px;font-weight:600;color:#1c3327;margin:20px 0 10px}
 h3 small{color:#b13828;margin-left:8px;font-weight:400}
-dl.meta-card{display:grid;grid-template-columns:80px 1fr;gap:10px 14px;font-size:13.5px;margin:16px 0 0;padding:12px 14px;border-radius:10px;background:var(--surface-subtle);border:1px solid var(--border-soft);align-items:baseline}
+dl.meta-card{display:grid;grid-template-columns:78px 1fr;gap:11px 14px;font-size:13.5px;margin:14px 0 0;padding:13px 16px;border-radius:12px;background:#f7faf8;border:1px solid #e6eee8;align-items:baseline}
 .meta-empty{color:var(--muted)}
 .extra-plans{border-block:1px solid var(--border-soft);padding:12px 0;margin-top:14px;color:var(--muted);font-size:13px}
 dt,small,.result,p{color:var(--muted)}
 dd{margin:0;min-width:0}
 p{font-size:14px;white-space:pre-wrap;margin:8px 0 0}
-.hint{background:var(--surface-subtle);padding:12px;border-radius:8px;color:var(--ink)}
-article{border-top:1px solid var(--border-soft);padding:13px 0;font-size:14px}
-.plain{color:var(--brand-strong);border:none;background:none;padding:2px;cursor:pointer;font-size:14px}
+.hint{background:var(--surface-subtle);padding:12px 14px;border-radius:10px;color:var(--ink)}
+article{border-top:1px solid var(--border-soft);padding:12px 0;font-size:14px}
+.plain{color:var(--brand-strong);border:none;background:none;padding:2px 4px;cursor:pointer;font-size:13.5px}
+.plain:hover:not(:disabled){text-decoration:underline;text-underline-offset:3px}
 .record button{margin-left:auto}
-.run-machine{color:var(--muted);font-size:12.5px}
-.log{margin-top:10px;padding:12px;background:var(--surface-subtle);font-size:13px;border-radius:8px}
+.run-machine{color:var(--muted);font-size:13px}
+.log{margin-top:10px;padding:0;background:none}
 .log button{margin:6px 10px 0 0}
-pre{max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:13px/1.7 Consolas,monospace}
+.log-box{max-height:280px;overflow:auto;overscroll-behavior:contain;padding:14px;background:#17231c;color:#eff9f1;border-radius:9px;color-scheme:dark;font:13px/1.7 Consolas,"SFMono-Regular",monospace;white-space:pre-wrap;word-break:break-word}
+.log-line{display:flex;gap:8px;align-items:baseline}
+.log-line + .log-line{margin-top:2px}
+.log-time{color:#8ea898;flex:none;font-variant-numeric:tabular-nums}
+.log-level{color:#8ea898;flex:none}
+.log-msg{min-width:0;flex:1;color:#eff9f1}
+.log-line.is-error .log-level,.log-line.is-error .log-msg{color:#ffb4a6}
+.log-muted{color:#9eb5a6}
 a{text-decoration:none}
-@media(max-width:500px){header,footer,section{padding:14px}footer .button{padding-inline:8px}.record{gap:6px;flex-wrap:wrap}}
-#watch-title {display:flex;align-items:center;gap:7px;font-size:18px;margin-bottom:8px}
-.result {font-size:13.5px;flex-wrap:wrap}
-.hint.danger {color:#ae3926;background:#fff4ef;border:1px solid #ffd6c8;margin-top:14px}
+@media(max-width:500px){header,footer,section{padding:14px}footer .button{padding-inline:10px}.record{gap:6px;flex-wrap:wrap}}
+@media(prefers-reduced-motion:reduce){.automation-drawer,.automation-drawer.closing,.automation-drawer::backdrop,.automation-drawer.closing::backdrop{animation:none}}
+#watch-title {display:flex;align-items:center;gap:7px;font-size:18px;font-weight:600;letter-spacing:-.01em;color:#142a1f;margin-bottom:8px}
+.result {font-size:13px;flex-wrap:wrap;margin-top:8px}
+.source-pill{background:#f2f4f3;color:var(--muted);border:1px solid #e4e8e5;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:500;line-height:18px}
+.hint.danger {color:#61261a;background:#fff8f6;border:1px solid #f3d6cf;border-left:3px solid #d4523d;margin-top:12px;font-size:13.5px;line-height:1.65}
 summary {cursor:pointer}
 summary span {float:right}
-.log {padding:0;background:none}
-.log pre {padding:14px;background:#17231c;color:#eff9f1;border-radius:9px}
-.issue-actions .button {padding-inline:10px;font-size:14px}
+.issue-actions .button {padding-inline:12px;font-size:13.5px}
 .confirm-rerun {background:var(--surface-subtle);font-size:14px;line-height:1.65;max-height:50dvh;overflow:auto}
 .confirm-rerun>span,.confirm-rerun p {width:100%;overflow-wrap:anywhere}
 .confirm-rerun strong {display:inline-block;max-width:100%;vertical-align:top}
 .confirm-rerun small {display:block;font-size:13px;margin-top:2px}
 .confirm-rerun p,.recovery [role=alert] {color:var(--state-failed);margin:0}
-.recovery {margin-top:14px;padding:12px 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface-subtle);font-size:13px}
+.recovery {margin-top:14px;padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--surface-subtle);font-size:13px}
 .recovery.running {background:#f2f7fd;border-color:#d5e5f6;color:var(--state-running)}
 .recovery.success {background:#f2faf5;border-color:#cce6d5;color:#195838}
 .progress-status,.progress-actions,.progress-status strong {display:flex;align-items:center;flex-wrap:wrap;gap:5px 14px}
@@ -347,15 +474,12 @@ summary span {float:right}
 .progress-actions button {font-size:13px;min-height:25px;padding:0}
 .progress-actions button:enabled:hover {text-decoration:underline}
 .progress-actions .stop {color:var(--muted)}
-.recovery pre {margin:0}
 .rerun-toast {position:absolute;top:8px;bottom:auto;left:50%;right:auto;translate:-50% 0;min-width:0;width:max-content;padding:7px 12px;font-size:14px;pointer-events:none}
 @media(max-width:534px){
   .rerun-toast {left:auto;right:49px;translate:none}
   .issue-actions {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
-  .issue-actions .button {padding-inline:4px}
-  .issue-actions .unfollow {grid-column:1/3}
-  .issue-actions .copy {grid-column:1}
-  .issue-actions .button:has(+ .copy) {grid-column:3}
+  .issue-actions .button {padding-inline:6px}
+  .issue-actions .unfollow {grid-column:1/-1;justify-self:start}
 }
 @media(max-width:355px){
   .automation-drawer:has(.rerun-toast) header h2 {visibility:hidden}

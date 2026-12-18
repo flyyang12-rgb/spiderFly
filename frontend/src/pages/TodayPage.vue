@@ -37,14 +37,14 @@ const greeting = computed(() => {
 })
 const tasksReady = computed(() => today.ready && tasksLoaded.value)
 const waiting = computed(() => [
-  !tasksReady.value && !today.error && !tasksLoadError.value && '任务中心',
+  !tasksReady.value && !today.error && !tasksLoadError.value && 'Python 任务',
   !cloud.loaded.value && (cloud.readingDesktop.value ? '影刀个人触发器' : '影刀'),
 ].filter(Boolean))
 const pending = computed(() => waiting.value.length > 0)
 const hasData = computed(() => tasksReady.value || rows.value.length > 0
   || (cloud.loaded.value && !cloud.error.value && !cloud.personalError.value))
 const unavailable = computed(() => [
-  (today.error || tasksLoadError.value) && '任务中心',
+  (today.error || tasksLoadError.value) && 'Python 任务',
   (cloud.error.value || cloud.personalError.value || cloud.watches.value.some(w => w.sync_error)) && '影刀',
 ].filter(Boolean))
 const summary = computed(() => todaySummary([

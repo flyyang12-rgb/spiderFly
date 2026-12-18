@@ -58,7 +58,7 @@ function showCreated() {
 </script>
 
 <template>
-  <section class="my-automations" aria-label="我的自动化">
+  <section class="my-automations" aria-label="影刀看板">
     <div class="center-header">
       <nav class="center-tabs" aria-label="触发器来源">
         <button v-for="item in origins" :key="item.id" :class="{ active: origin === item.id }" :aria-pressed="origin === item.id"
@@ -97,10 +97,10 @@ function showCreated() {
       </div>
       <article v-for="row in visible" :key="row.key" class="auto-line auto-row" :class="{ abnormal: row.today.issue }" :aria-label="row.name">
         <time :datetime="row.clock || undefined" :title="row.time ? '最近运行 ' + timeText(row.time, true) : row.schedule">{{ row.schedule }}</time>
-        <button class="auto-title" :title="row.name" @click="dialogs.open(row.key)">
+        <button class="auto-title" :title="row.name" @click="dialogs.open(row.key, row.today.job || '')">
           <HarnessIcon :family="row.source"/><span>{{ row.name }}</span>
         </button>
-        <button class="auto-status" :title="row.today.resolved ? ('已标记已处理' + (row.today.resolved.note ? '：' + row.today.resolved.note : '')) : row.today.recovered ? row.today.label : (row.today.hint || '查看运行记录')" @click="dialogs.open(row.key)">
+        <button class="auto-status" :title="row.today.resolved ? ('已标记已处理' + (row.today.resolved.note ? '：' + row.today.resolved.note : '')) : row.today.recovered ? row.today.label : (row.today.hint || '查看运行记录')" @click="dialogs.open(row.key, row.today.job || '')">
           <span class="run-badge" :class="row.today.time ? row.today.state : 'neutral'">{{ row.today.label }}</span>
           <time v-if="row.today.time" class="status-time">{{ entryTime(row.today) }}</time>
           <small v-if="row.disabled && row.today.time">已停用</small>
@@ -108,8 +108,8 @@ function showCreated() {
         <span class="auto-tables" :title="row.tables.join('、')">{{ tableLabel(row.tables) || '—' }}</span>
         <span class="auto-machine" :title="row.machine || row.triggerLabel">{{ row.machine || '—' }}</span>
         <div class="auto-operation">
-          <button v-if="row.watch && row.today.issue" type="button" class="row-action accent" @click="dialogs.open(row.key)">
-            去处理
+          <button v-if="row.watch && row.today.issue" type="button" class="row-action accent" @click="dialogs.open(row.key, row.today.job || '')">
+            查看日志
           </button>
           <a v-else-if="row.link.url" class="row-action" :href="row.link.url" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
             <WorkspaceIcon name="folder" />打开项目

@@ -5,11 +5,10 @@ import { useVisibleInterval } from './lib/useVisibleTimer.js'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { maintenanceSummary, maintenanceResult } from './maintenanceSummary'
 const props = defineProps({ canManage: Boolean })
-const emit = defineEmits(['open-task', 'open-execution', 'open-remote-run', 'notify'])
+const emit = defineEmits(['open-task', 'open-execution', 'open-remote-run'])
 const state = ref({ items: [], unread_count: 0 }), open = ref(false), error = ref('')
 const noticeTrigger = ref(null), noticeDialog = ref(null)
 let previousFocus = null
-const announced = new Set()
 let alive = true, loading = false
 const labels = { activated: '修复已启用', review: '维护完成 · 保留原版本', failed: '维护未成功', budget: '维护预算不足', cancelled: '维护已停止', interrupted: '维护被中断' }
 async function load() {
@@ -32,9 +31,6 @@ async function load() {
     }
     if (!alive) return
     state.value = value; error.value = ''
-    const unseen = value.items.filter(item => !item.read_at && !announced.has(item.notice_key))
-    unseen.forEach(item => announced.add(item.notice_key))
-    if (unseen.length) emit('notify', `${unseen.length} 条运行提醒`, '')
   } catch (cause) { if (alive) error.value = cause.message }
   finally { loading = false }
 }

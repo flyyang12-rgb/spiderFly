@@ -31,6 +31,7 @@ const {
   sourceLabel,
   programStatusLabel,
   suspendExecutionHistory,
+  view,
 } = useWorkspaceContext()
 const remoteRun = ref(null)
 const remoteId = computed(() => {
@@ -97,7 +98,7 @@ onBeforeUnmount(suspendExecutionHistory)
 
 <template>
   <section class="history-view" aria-label="任务执行记录" :aria-busy="executionHistoryLoading">
-    <Teleport defer to="#workspace-tools">
+    <Teleport defer :to="view === 'management' ? '#center-tools' : '#workspace-tools'">
       <div class="center-actions">
         <button class="center-icon" type="button" aria-label="刷新" title="刷新运行记录"
           :disabled="offline || executionHistoryLoading" @click="loadExecutionHistory({ reuseFilters: true })">
@@ -196,7 +197,7 @@ onBeforeUnmount(suspendExecutionHistory)
       </div>
       <div v-else-if="!executionHistoryError" class="empty-state">
         <strong>暂无运行记录</strong>
-        <button class="button secondary" type="button" @click="navigateTo('tasks')">打开任务中心</button>
+        <button class="button secondary" type="button" @click="navigateTo('tasks')">打开 Python 任务</button>
       </div>
       <footer v-if="executionHistoryTotal" class="history-footer">
         <span class="history-count" role="status">共 {{ executionHistoryTotal }} 条</span>

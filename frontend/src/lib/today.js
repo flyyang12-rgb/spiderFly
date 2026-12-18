@@ -126,8 +126,8 @@ export function scheduleCaption(item, time) {
 // The feed has four rows. Give unused space to the other source.
 export function activityGroups(items, pages, recent) {
   const groups = [
-    { target: 'tasks', name: '任务中心', icon: 'tasks' },
-    { target: 'local-automations', name: '我的自动化', icon: 'calendar' },
+    { target: 'tasks', name: 'Python 任务', icon: 'tasks' },
+    { target: 'local-automations', name: '影刀看板', icon: 'calendar' },
   ].map(group => ({
     ...group,
     rows: items.filter(item => item.target === group.target)

@@ -21,6 +21,7 @@ test('今日动态按显示的运行时间升序，两个来源独立翻页，�
   const rows = [...tasks, ...list('local-automations', 8)]
   const keys = group => group.items.map(item => item.key)
   assert.deepEqual(activityGroups([], {}, true), [])
+  assert.deepEqual(activityGroups(rows, {}, true).map(g => g.name), ['Python 任务', '影刀看板'])
   assert.deepEqual(activityGroups(rows, {}, true).map(keys), [[11,12], [6,7]])
   assert.deepEqual(activityGroups(rows, {tasks:6}, true).map(keys), [[9,10], [6,7]])
   assert.deepEqual(activityGroups(rows, {}, false).map(keys), [[0,1], [0,1]])

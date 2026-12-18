@@ -40,7 +40,7 @@ export function useRunFeedback({ me, showToast, openExecution, openRemoteRun, na
       persist()
     }
     showToast(outcome[0], outcome[1], `${run.name} · #${run.id}${run.duration_ms == null ? '' : ' · ' + formatDuration(run.duration_ms)}`, {
-      sticky: true,
+      sticky: outcome[0] === 'error',
       actionLabel: '查看日志',
       onDismiss: acknowledge,
       action: () => {
@@ -48,7 +48,6 @@ export function useRunFeedback({ me, showToast, openExecution, openRemoteRun, na
         if (run.kind === 'remote') {
           openRemoteRun(run.id)
         } else {
-          navigateTo('runtime')
           openExecution({ id: run.id, task_name: run.name })
         }
       },

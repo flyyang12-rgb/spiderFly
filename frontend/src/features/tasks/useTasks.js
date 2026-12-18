@@ -284,8 +284,11 @@ export function useTasks({
         trackRun?.('remote', result.remote_run_id, task.name)
         showToast('success', '任务已提交到 ' + result.target_host_name,
           result.waiting_reason || '只会在这台电脑执行，不会转到主控部署机')
-        remoteRunTarget.value = result.remote_run_id
-        navigateTo('management', 'hosts')
+        if (isAdmin.value) {
+          detail.value = null
+          remoteRunTarget.value = result.remote_run_id
+        }
+        await loadAll({ quiet: true, includeAdmin: false })
         return
       }
       const position = result?.queue_position
@@ -295,7 +298,7 @@ export function useTasks({
         position ? '任务已加入主控部署机队列' : '已提交到主控部署机',
         position ? '当前排在第 ' + position + ' 位' : '主控部署机会按顺序执行',
       )
-      navigateTo('runtime')
+      remoteRunTarget.value = null
       if (result?.execution_id) openExecution?.({ id: result.execution_id, task_name: task.name })
       await loadAll({ quiet: true, includeAdmin: false })
     } catch (error) {

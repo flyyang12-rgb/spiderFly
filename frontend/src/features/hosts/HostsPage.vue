@@ -333,7 +333,7 @@ async function copyCode() {
     </template>
     <AgentFinder v-if="finderOpen" @close="finderOpen = false" />
     <UiDialog v-if="deletingHost" title="永久删除电脑" :close-disabled="Boolean(busy)" @close="deletingHost = null">
-      <p>删除「{{ deletingHost.name }}」的登记和接入凭据。运行中心将不再显示这台电脑和它的记录。再次使用需重新接入。</p>
+      <p>删除「{{ deletingHost.name }}」的登记和接入凭据。运行记录将不再显示这台电脑和它的记录。再次使用需重新接入。</p>
       <p v-if="actionError" class="danger-text" role="alert">{{ actionError }}</p>
       <template #footer><button class="button secondary" type="button" :disabled="Boolean(busy)" @click="deletingHost = null">取消</button><button class="button danger" type="button" :disabled="offline || Boolean(busy)" @click="confirmDeleteHost">{{ busy ? '删除中…' : '确认永久删除' }}</button></template>
     </UiDialog>

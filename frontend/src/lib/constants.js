@@ -1,12 +1,12 @@
 export const baseNavItems = [
   { id: 'overview', label: '工作台', mark: 'W' },
-  { id: 'tasks', label: '任务中心', mark: 'T' },
-  { id: 'runtime', label: '运行中心', mark: 'R' },
+  { id: 'tasks', label: 'Python 任务', mark: 'T' },
 ]
 
 export const adminNavItems = [{ id: 'management', label: '管理中心', mark: 'M' }]
 
 export const managementTabs = [
+  { id: 'runtime', label: '运行记录' },
   { id: 'hosts', label: '宿主机' },
   { id: 'services', label: '管理配置' },
   { id: 'audit', label: '操作记录' },

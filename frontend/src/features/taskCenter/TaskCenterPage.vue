@@ -16,7 +16,7 @@ import { taskDetailFields } from './taskDescription'
 
 const { me, isAdmin, tasks, tasksLoaded, tasksLoadError,
   createObjectOpen, filters, ownerOptions, triggerOptions, envStatusLabel, statusLabel,
-  loadAll, resetFilters, openCreate, openAi, openEdit, taskIsActive, viewTaskExecution, runTask, toggleTask,
+  loadAll, resetFilters, openCreate, openEdit, taskIsActive, viewTaskExecution, runTask, toggleTask,
   deletingTask, rebuildTaskEnvironment } = useWorkspaceContext()
 const refreshBusy = ref(false)
 const today = useToday()
@@ -120,7 +120,6 @@ watch(me, (user, previous) => {
   <section class="view-stack task-center-page">
     <Teleport defer to="#workspace-tools">
       <div v-if="isAdmin" class="center-header-actions">
-        <button class="button secondary compact" type="button" @click="openAi()" :disabled="offline">AI 创建</button>
         <button class="button primary compact" type="button" :disabled="offline" @click="openCreate()"><WorkspaceIcon name="add" />新建任务</button>
       </div>
     </Teleport>
@@ -139,7 +138,7 @@ watch(me, (user, previous) => {
         <label class="center-query"><WorkspaceIcon name="search" />
           <input v-model="filters.name" type="search" placeholder="搜索任务名称或表名" aria-label="搜索任务名称">
         </label>
-        <UiSelect v-model="targetFilter" label="执行电脑" :options="[{value:'all',label:'执行电脑'},{value:'local',label:'主控部署机'}, ...targetOptions.map(([value,label]) => ({value,label}))]" />
+        <UiSelect v-model="targetFilter" label="执行电脑" :options="[{value:'all',label:'全部电脑'},{value:'local',label:'主控部署机'}, ...targetOptions.map(([value,label]) => ({value,label}))]" />
         <button class="center-icon" type="button" title="更多筛选" aria-label="更多筛选" :aria-expanded="filtersExpanded" :class="{selected:filters.owner!=='all'||!periods.some(p=>p[0]===filters.trigger_type)}" @click="filtersExpanded=!filtersExpanded"><WorkspaceIcon name="settings"/></button>
         <button class="center-icon" type="button" title="刷新" aria-label="刷新" :disabled="offline || refreshBusy" @click="refreshAll"><WorkspaceIcon name="refresh"/></button>
       </div>
@@ -208,7 +207,6 @@ watch(me, (user, previous) => {
                       <button v-else class="text-button" type="button" :disabled="offline || taskIsActive(row)" @click="openEdit(row)">
                         {{ expandedFields.project ? '补全路径' : '设置目录' }}
                       </button>
-                      <button class="text-button" type="button" @click="openAi(row)" :disabled="offline">AI 助手</button>
                       <button v-if="row.environment_status === 'failed'" class="text-button" type="button" @click="rebuildTaskEnvironment(row)" :disabled="offline">修复环境</button>
                       <button class="text-button danger-text" type="button" @click="deletingTask = row" :disabled="offline">删除</button>
                     </div>
@@ -282,7 +280,7 @@ watch(me, (user, previous) => {
 .task-name-cell { position: relative; }
 .task-detail-link {
   margin: 0; padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer;
-  color: var(--ink); max-width: calc(100% - 18px);
+  color: var(--ink); max-width: 100%;
 }
 .task-detail-link > span { display: block; overflow: hidden; text-overflow: ellipsis; }
 .task-detail-link::before { content: ''; position: absolute; inset: 0; }
@@ -293,7 +291,7 @@ watch(me, (user, previous) => {
 .task-detail-link:is(:hover, :focus-visible) { color: var(--brand-strong); }
 .task-detail-link:is(:hover, :focus-visible)::after { border-color: currentColor; }
 .plan-program { color: var(--muted); font-size: 14px; }
-.trigger-cell { font-size: 14px; text-wrap: balance; }
+.trigger-cell { font-size: 14px; text-wrap: balance; word-break: keep-all; overflow-wrap: break-word; }
 .plans-table .plan-state { width: max-content; white-space: nowrap; }
 .plan-time, .center-object-actions { white-space: nowrap; }
 .plan-time { font-size: 14px; font-variant-numeric: tabular-nums; }
