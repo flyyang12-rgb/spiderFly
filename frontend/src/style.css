@@ -506,7 +506,7 @@ label.center-query input[type=search] { width: 0; height: 100%; min-width: 0; fl
 .row-action:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .row-action:active { background: #d9f1e1; }
 
-.management-workspace {
+.management-workspace, .auto-pagination {
   --action-green: #197044;
   --action-green-hover: #115936;
   --control-line: #bfcec3;
@@ -515,8 +515,8 @@ label.center-query input[type=search] { width: 0; height: 100%; min-width: 0; fl
   --control-hover: #e7f0e9;
   --control-focus: #18754b;
 }
-.management-workspace .button.secondary, .management-workspace .host-button { border-color: var(--control-line); background: var(--control-tint); color: var(--control-ink); }
-.management-workspace .button.secondary:hover:not(:disabled), .management-workspace .host-button:hover:not(:disabled) { border-color: #8fa995; background: var(--control-hover); }
+:is(.management-workspace, .auto-pagination) .button.secondary, .management-workspace .host-button { border-color: var(--control-line); background: var(--control-tint); color: var(--control-ink); }
+:is(.management-workspace, .auto-pagination) .button.secondary:hover:not(:disabled), .management-workspace .host-button:hover:not(:disabled) { border-color: #8fa995; background: var(--control-hover); }
 .management-workspace :is(.button, .host-button).primary { border-color: var(--action-green); background: var(--action-green); color: white; }
 .management-workspace :is(.button, .host-button).primary:hover:not(:disabled) { border-color: var(--action-green-hover); background: var(--action-green-hover); }
 .management-workspace :is(.button, .host-button).danger { border-color: #deb5aa; background: #fff5f1; color: #923c28; }
@@ -676,6 +676,11 @@ label.center-query input[type=search] { width: 0; height: 100%; min-width: 0; fl
   .workspace-header:has(.live-state) .header-actions { flex-wrap: wrap; }
   .workspace-header:has(.live-state) .header-actions .live-state { order: 0; }
 }
+@media (max-width: 370px) {
+  .workspace:has(.auto-toolbar) .workspace-header h1 { font-size: 20px; }
+  .workspace:has(.auto-toolbar) .header-actions > .button { padding-inline: 6px; font-size: 13px; gap: 3px; }
+  .workspace:has(.auto-toolbar) .header-actions .notice-count { margin-left: 0; padding-inline: 4px; }
+}
 
 /* Shared content boundary and filters follow the object list they control. */
 .workspace-body { width: min(var(--content-width), 100%); min-width: 0; margin: 0 auto; }
@@ -684,6 +689,10 @@ label.center-query input[type=search] { width: 0; height: 100%; min-width: 0; fl
 @media (min-width: 721px) and (max-height: 820px) {
   .workspace:has(.history-view) { padding-block: 16px; }
   .workspace:has(.history-view) .workspace-header { margin-bottom: 14px; }
+}
+@media (min-width: 901px) and (max-height: 760px) {
+  .workspace:has(.auto-toolbar) { padding-block: 16px; }
+  .workspace:has(.auto-toolbar) .workspace-header { margin-bottom: 10px; }
 }
 
 /* Task editors. */
