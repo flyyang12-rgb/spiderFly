@@ -6,6 +6,7 @@ import { compactTime, formatDuration, formatTime, programStatusLabel, publicTabl
   sourceLabel, tableLabel, taskOwnerName, timestampOf } from '../../lib/format'
 import { useWorkspaceContext } from '../../workspace/context'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
+import HarnessIcon from '../localAutomations/HarnessIcon.vue'
 import TaskHostStatus from './TaskHostStatus.vue'
 import TaskRunLog from './TaskRunLog.vue'
 import { useToday } from '../../workspace/useToday'
@@ -39,6 +40,16 @@ const runKey = run => run.kind + ':' + run.id
 const autoExpanded = ref(false)
 const canView = run => run.kind === 'local' || isAdmin.value
 const status = run => run.status === 'queued' ? '排队中' : programStatusLabel(run.status)
+function compactDuration(ms) {
+  if (ms == null) return ''
+  const sec = Math.max(0, Number(ms) || 0) / 1000
+  if (sec < 1) return '<1秒'
+  if (sec < 10) return Number(sec.toFixed(1)) + '秒'
+  const total = Math.round(sec)
+  if (total < 60) return total + '秒'
+  const m = Math.floor(total / 60), s = total % 60
+  return s ? `${m}分${s}秒` : `${m}分钟`
+}
 const runs = computed(() => {
   const latest = activity.value?.items || []
   if (recent.value) return latest
@@ -258,16 +269,11 @@ onBeforeUnmount(() => {
       </header>
       <div class="modal-body task-detail-body">
         <section class="task-profile" aria-label="基本信息">
-          <h3 class="task-title">{{ task.name }}</h3>
-          <div class="result">
-            <span class="run-badge" :class="current.run?.status || (current.issue ? 'failed' : 'neutral')">{{ today.ready ? (current.resolved ? current.rawLabel : current.label) : '—' }}</span>
-            <time v-if="current.time">{{ compactTime(current.time) }}</time>
-            <span class="python">Python</span>
+          <div class="task-title-row">
+            <h3 class="task-title"><HarnessIcon family="python" /><span>{{ task.name }}</span></h3>
+            <span class="source-pill">Python</span>
             <span v-if="!task.enabled" class="disabled-tag">已停用</span>
           </div>
-          <IssueResolutionBanner :entry="current" :name="task.name" />
-          <FailureAdvice v-if="current.issue" :reason="reason"
-            :pending="current.run?.failure_pending ?? matchingFailure?.failure_pending" />
           <dl class="meta-card">
             <dt>执行电脑</dt>
             <dd><TaskHostStatus :task="task" inline /></dd>
@@ -297,6 +303,9 @@ onBeforeUnmount(() => {
             <dd v-else-if="folder" :title="description.project">{{ folder }}</dd>
             <dd v-else class="meta-empty">-</dd>
           </dl>
+          <IssueResolutionBanner :entry="current" :name="task.name" />
+          <FailureAdvice v-if="current.issue" :reason="reason"
+            :pending="current.run?.failure_pending ?? matchingFailure?.failure_pending" />
         </section>
 
         <div v-if="offline || error" class="load-error" role="alert">
@@ -318,7 +327,7 @@ onBeforeUnmount(() => {
                 <div class="record" :class="{ clickable: canView(run) }" @click="canView(run) && (expanded = expanded === runKey(run) ? '' : runKey(run))">
                   <span class="run-time">{{ run.started_at ? (recent ? formatTime(run.started_at) : compactTime(run.started_at,{showToday:false})) : '未开始' }}</span>
                   <span class="run-badge" :class="run.status">{{ status(run) }}</span>
-                  <span class="run-meta">{{ [formatDuration(run.duration_ms), sourceLabel(run.trigger_source)].filter(v => v && v !== '—').join(' · ') }}</span>
+                  <span class="run-meta">{{ [compactDuration(run.duration_ms), sourceLabel(run.trigger_source)].filter(Boolean).join(' · ') }}</span>
                   <button v-if="canView(run)" type="button" class="plain" :aria-expanded="expanded === runKey(run)" @click.stop="expanded = expanded === runKey(run) ? '' : runKey(run)">
                     {{ expanded === runKey(run) ? '收起' : '查看日志' }}
                   </button>
@@ -378,12 +387,12 @@ onBeforeUnmount(() => {
 .task-detail-body { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; min-height: 0; align-content: start; padding: 20px 24px 24px; gap: 20px; color: var(--ink); font-size: 14px; font-variant-numeric: tabular-nums; }
 .task-detail-body :is(h3, p, dl, dd) { margin: 0; overflow-wrap: anywhere; }
 .task-detail-body h3 { font-size: 14.5px; font-weight: 600; color: #1c3327; }
-.task-title, .detail-heading, .load-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.task-detail-body .task-title { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; color: #142a1f; }
+.detail-heading, .load-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.task-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.task-detail-body .task-title { display: inline-flex; align-items: center; gap: 7px; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; color: #142a1f; min-width: 0; }
 .task-profile .task-log { margin-top: 14px; border-radius: 10px; }
-.task-profile .result { display: flex; gap: 10px; color: var(--muted); align-items: center; flex-wrap: wrap; margin: 10px 0 0; font-size: 13px; }
-.python { background: #f2f4f3; color: var(--muted); border: 1px solid #e4e8e5; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 18px; }
-.disabled-tag { background: #f2f4f3; color: var(--muted); padding: 1px 8px; border-radius: 999px; font-size: 12px; }
+.source-pill { background: #f2f4f3; color: var(--muted); border: 1px solid #e4e8e5; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 18px; flex: none; }
+.disabled-tag { background: #f2f4f3; color: var(--muted); padding: 1px 8px; border-radius: 999px; font-size: 12px; flex: none; }
 .task-detail-body .meta-card {
   display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 11px 14px; margin: 14px 0 0;
   padding: 13px 16px; border-radius: 12px; background: #f7faf8; border: 1px solid #e6eee8;
@@ -418,7 +427,8 @@ onBeforeUnmount(() => {
 .run-row:last-child { border-bottom: 0; }
 .record { display: flex; align-items: center; gap: 10px; min-height: 28px; }
 .record.clickable { cursor: pointer; }
-.run-time { color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.run-time { color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 64px; }
+.record .run-badge { min-width: 68px; justify-content: center; flex: none; }
 .run-meta { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .record .plain, .record .restricted { margin-left: auto; flex: none; }
 .record .plain { border: 0; background: none; padding: 2px 4px; color: var(--brand-strong); font: inherit; font-size: 13.5px; cursor: pointer; }

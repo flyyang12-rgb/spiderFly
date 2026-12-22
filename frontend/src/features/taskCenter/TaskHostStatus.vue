@@ -90,7 +90,6 @@ onBeforeUnmount(hide)
   <div v-if="inline" class="host-summary">
     <span>{{ name }}</span>
     <span class="task-host" :data-state="info.state"><i aria-hidden="true"></i>{{ label }}</span>
-    <small v-if="remote && isAdmin">最近心跳 {{ formatTime(task.target_host_status?.last_seen_at) }}</small>
   </div>
   <button v-else ref="trigger" type="button" class="task-host" :data-state="info.state"
     :aria-label="name + '，' + label" :aria-describedby="visible ? id : undefined"
@@ -134,7 +133,6 @@ onBeforeUnmount(hide)
 .task-host span { overflow: hidden; text-overflow: ellipsis; }
 .host-summary { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .host-summary .task-host { height: 24px; margin: 0; border-color: var(--edge); font-size: 12px; cursor: default; }
-.host-summary small { width: 100%; font-size: 12px; color: var(--muted); }
 .task-host-tip {
   position: fixed; z-index: 1200; pointer-events: none; width: min(232px, calc(100vw - 16px));
   padding: 12px 14px; border: 1px solid #36413a; border-radius: 6px;

@@ -276,10 +276,25 @@ onBeforeUnmount(() => {
       </div>
     </header>
     <section>
-      <h2 id="watch-title"><HarnessIcon :family="row.source"/>{{ row.name }}</h2>
-      <div class="result"><span class="run-badge" :class="row.today.time ? (row.today.resolved ? row.state.kind : row.today.state) : 'neutral'">{{ row.today.resolved ? row.today.rawLabel : row.today.label }}</span>
-        <span v-if="row.today.time && !row.today.recovered">{{ compactTime(row.today.time) }}</span>
-        <span v-if="watchItem" class="source-pill">{{ row.triggerLabel }}</span><small v-if="row.state.provider">{{ row.state.provider }} 判定</small></div>
+      <div class="title-row">
+        <h2 id="watch-title"><HarnessIcon :family="row.source"/><span>{{ row.name }}</span></h2>
+        <span v-if="watchItem" class="source-pill">{{ row.triggerLabel }}</span>
+        <small v-if="row.state.provider" class="provider-note">{{ row.state.provider }} 判定</small>
+      </div>
+      <dl v-if="watchItem" class="meta-card">
+        <dt>调度机器</dt>
+        <dd :class="{ 'meta-empty': !latestMachine }">{{ latestMachine || '-' }}</dd>
+        <dt>关联数据表</dt>
+        <dd v-if="watchItem.tables.length" class="related-tables" :title="watchItem.tables.join('、')">{{ tableLabel(watchItem.tables) }}</dd>
+        <dd v-else class="meta-empty">-</dd>
+        <dt>项目目录</dt>
+        <dd v-if="projectName && row.link.url" class="project-name">
+          <a class="meta-project-link" :href="row.link.url" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer" :title="'打开项目 · ' + watchItem.project">
+            <WorkspaceIcon name="folder" /><span>{{ projectName }}</span>
+          </a>
+        </dd>
+        <dd v-else class="project-name" :class="{ 'meta-empty': !projectName }" :title="watchItem.project || undefined">{{ projectName || '-' }}</dd>
+      </dl>
       <IssueResolutionBanner :entry="row.today" :name="row.name" />
       <div v-if="recovery" ref="progress" class="recovery" :class="{running, success: recovery.state === 'success'}"
         tabindex="-1" role="region" aria-label="本机重跑进展">
@@ -316,20 +331,6 @@ onBeforeUnmount(() => {
         :pending="!recovery && watchItem.latest?.failure_pending" />
       <p v-else-if="row.state.hint && (!row.time || row.today.time) && (!watchItem || !row.today.issueRunKey || row.state.kind !== 'failed')"
         class="hint" :class="{danger:row.today.issue}">{{ row.state.hint }}</p>
-      <dl v-if="watchItem" class="meta-card">
-        <dt>调度机器</dt>
-        <dd :class="{ 'meta-empty': !latestMachine }">{{ latestMachine || '-' }}</dd>
-        <dt>关联数据表</dt>
-        <dd v-if="watchItem.tables.length" class="related-tables" :title="watchItem.tables.join('、')">{{ tableLabel(watchItem.tables) }}</dd>
-        <dd v-else class="meta-empty">-</dd>
-        <dt>项目目录</dt>
-        <dd v-if="projectName && row.link.url" class="project-name">
-          <a class="meta-project-link" :href="row.link.url" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer" :title="'打开项目 · ' + watchItem.project">
-            <WorkspaceIcon name="folder" /><span>{{ projectName }}</span>
-          </a>
-        </dd>
-        <dd v-else class="project-name" :class="{ 'meta-empty': !projectName }" :title="watchItem.project || undefined">{{ projectName || '-' }}</dd>
-      </dl>
       <details v-if="watchItem && (watchItem.plans.length > 1 || watchItem.plan_error)" class="extra-plans">
         <summary>全部计划 <span>{{ watchItem.plans.length }} 条{{ row.disabled ? ' · 已停用' : '' }}</span></summary>
         <p v-for="(p,i) in watchItem.plans" :key="i">{{ planLabel(p) }}{{ p.enabled === false ? '（已停用）' : '' }}</p>
@@ -454,9 +455,10 @@ article{border-top:1px solid var(--border-soft);padding:12px 0;font-size:14px}
 a{text-decoration:none}
 @media(max-width:500px){header,footer,section{padding:14px}footer .button{padding-inline:10px}.record{gap:6px;flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){.automation-drawer,.automation-drawer.closing,.automation-drawer::backdrop,.automation-drawer.closing::backdrop{animation:none}}
-#watch-title {display:flex;align-items:center;gap:7px;font-size:18px;font-weight:600;letter-spacing:-.01em;color:#142a1f;margin-bottom:8px}
-.result {font-size:13px;flex-wrap:wrap;margin-top:8px}
-.source-pill{background:#f2f4f3;color:var(--muted);border:1px solid #e4e8e5;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:500;line-height:18px}
+.title-row {display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+#watch-title {display:inline-flex;align-items:center;gap:7px;font-size:18px;font-weight:600;letter-spacing:-.01em;color:#142a1f;margin:0;min-width:0}
+.provider-note {font-size:12px;color:var(--muted);flex:none}
+.source-pill{background:#f2f4f3;color:var(--muted);border:1px solid #e4e8e5;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:500;line-height:18px;flex:none}
 .hint.danger {color:#61261a;background:#fff8f6;border:1px solid #f3d6cf;border-left:3px solid #d4523d;margin-top:12px;font-size:13.5px;line-height:1.65}
 summary {cursor:pointer}
 summary span {float:right}
