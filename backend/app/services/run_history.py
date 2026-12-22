@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 from fastapi import HTTPException
 
+from . import failure_reason
 from ..database import connection, fetch_one, table_exists
 from ..scheduling import shanghai_day_utc_bounds
 
@@ -82,9 +83,12 @@ def task_activity(task_id: int, now: str, *, admin: bool) -> dict:
                    CASE WHEN :admin OR kind = 'local' THEN error END AS reason
             FROM history WHERE status IN ('failed', 'timeout') AND julianday(recorded_at) >= julianday(:start)
         """ + order + " LIMIT 1", params).fetchone()
+        items = [dict(row) for row in rows]
+        failure = dict(failure) if failure else None
+        failure_reason.attach(conn, items + ([failure] if failure else []), restricted=not admin)
     return {
         "stats": dict(stats), "last_started_at": last["started_at"] if last else None,
-        "items": [dict(row) for row in rows], "failure": dict(failure) if failure else None,
+        "items": items, "failure": failure,
     }
 
 
@@ -103,9 +107,10 @@ def _history_hosts(conn, *, admin: bool) -> list[dict]:
 def remote_history_revision(*, admin: bool) -> str:
     """Let the history view detect Agent updates without fetching logs or all runs."""
     with connection() as conn:
-        if not table_exists(conn, "remote_runs"):
-            return ""
         conn.execute("BEGIN")
+        revision = conn.execute("SELECT revision FROM failure_settings").fetchone()[0] if table_exists(conn, "failure_settings") else 0
+        if not table_exists(conn, "remote_runs"):
+            return str(revision) if revision else ""
         # Deleting a host must invalidate its filter even if all its runs predate the latest 100.
         hosts = _history_hosts(conn, admin=admin)
         rows = conn.execute("""
@@ -117,7 +122,7 @@ def remote_history_revision(*, admin: bool) -> str:
         # Purging older pages changes counts even when the most recent 100
         # runs haven't changed. Include the cleanup revision in the same snapshot.
         pruned = conn.execute("SELECT MAX(id) FROM audit_logs WHERE action='prune_history_daily'").fetchone()[0]
-        return hashlib.sha256(repr((hosts, [tuple(row) for row in rows], pruned)).encode()).hexdigest()
+        return hashlib.sha256(repr((hosts, [tuple(row) for row in rows], pruned, revision)).encode()).hexdigest()
 
 
 # The same numeric id can exist on both sides. The host belongs to the run,
@@ -217,5 +222,6 @@ def execution_history_page(*, admin, host, task_name, status, requester, start, 
         for item in items:
             if item["kind"] == "local":
                 item.update(details[item["id"]])
+        failure_reason.attach(conn, items, restricted=not admin)
     return {"items": items, "hosts": hosts, "total": total, "page": page, "page_size": page_size,
             "total_pages": max(1, (total + page_size - 1) // page_size)}

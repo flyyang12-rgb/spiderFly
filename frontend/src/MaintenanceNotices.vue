@@ -1,4 +1,5 @@
 <script setup>
+import { failureText } from './lib/today.js'
 import WorkspaceIcon from './components/WorkspaceIcon.vue'
 import { controllerFetch, offline } from './lib/connection.js'
 import { useVisibleInterval } from './lib/useVisibleTimer.js'
@@ -26,8 +27,9 @@ async function load() {
       unread_count: maintenance.unread_count + remote.unread_count,
       items: [
         ...maintenance.items.map((item) => ({ ...item, notice_type: 'maintenance', notice_key: `maintenance:${item.id}`, occurred_at: item.ended_at })),
+        ...(maintenance.failures || []).map(item => ({ ...item, notice_type: 'failure', notice_key: 'failure:' + item.id })),
         ...remote.items.map((item) => ({ ...item, notice_type: 'remote', notice_key: `remote:${item.id}`, occurred_at: item.finished_at })),
-      ].sort((left, right) => String(right.occurred_at).localeCompare(String(left.occurred_at))).slice(0, 50),
+      ].sort((left, right) => Number(!!left.read_at) - Number(!!right.read_at) || String(right.occurred_at).localeCompare(String(left.occurred_at))).slice(0, 50),
     }
     if (!alive) return
     state.value = value; error.value = ''
@@ -38,6 +40,7 @@ async function read(item) {
   try {
     const url = item.notice_type === 'remote'
       ? `/api/remote-run-notices/${item.id}/read`
+      : item.notice_type === 'failure' ? '/api/maintenance/failures/' + item.id + '/read'
       : `/api/maintenance/notices/${item.id}/read`
     const response = await controllerFetch(url, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     if (!response.ok) throw new Error('未能标记已读，请重试')
@@ -73,9 +76,15 @@ onBeforeUnmount(() => { alive = false })
         <p v-if="error" class="notices-error" role="alert">{{ error }}</p><p v-if="!error && !state.items.length" class="notices-empty">暂无运行提醒</p>
         <article v-for="item in state.items" :key="item.notice_key" :class="{ unread: !item.read_at }">
           <div class="notice-item-heading"><strong>{{ item.task_name }}</strong><span v-if="!item.read_at" class="notice-unread">未读</span><small>{{ new Date(item.occurred_at).toLocaleString('zh-CN') }}</small></div>
-          <span class="notice-status">{{ item.notice_type === 'remote' ? `远程运行${item.status === 'timed_out' ? '超时' : '失败'} · ${item.host_name}` : (maintenanceResult(item) || labels[item.status] || item.status) }}</span>
-          <p>{{ item.notice_type === 'remote' ? (item.error || '未返回错误摘要，请查看日志。') : maintenanceSummary(item) }}</p>
-          <div class="notice-item-actions"><button v-if="item.notice_type === 'remote'" type="button" class="button ghost compact" @click="open = false; emit('open-remote-run', item.id)">查看远程运行</button><button v-if="item.rerun_execution_id" type="button" class="button ghost compact" @click="open = false; emit('open-execution', item.rerun_execution_id)">查看重跑日志</button><button v-if="item.notice_type === 'maintenance' && canManage" type="button" class="button ghost compact" @click="open = false; emit('open-task', item.task_id)">查看维护记录</button><button v-if="!item.read_at" type="button" class="button secondary compact" @click="read(item)" :disabled="offline">标为已读</button><span v-else>已读</span></div>
+          <span v-if="item.notice_type === 'failure'" class="notice-status">
+            {{ item.source === 'remote' ? '远程运行' : '本机运行' }}{{ item.status === 'failed' ? '失败' : '超时' }}
+          </span>
+          <span v-else class="notice-status">{{ item.notice_type === 'remote' ? `远程运行${item.status === 'timed_out' ? '超时' : '失败'} · ${item.host_name}` : (maintenanceResult(item) || labels[item.status] || item.status) }}</span>
+          <p v-if="item.notice_type === 'maintenance'">{{ maintenanceSummary(item) }}</p>
+          <p v-else class="notice-reason" :title="failureText(item)"><span>初步分析</span>{{ failureText(item) }}</p>
+          <div class="notice-item-actions">
+            <button v-if="item.notice_type === 'failure' && item.execution_id" type="button" class="button ghost compact" @click="open = false; emit('open-execution', item.execution_id)">查看运行日志</button>
+            <button v-if="item.notice_type === 'remote'" type="button" class="button ghost compact" @click="open = false; emit('open-remote-run', item.id)">查看远程运行</button><button v-if="item.rerun_execution_id" type="button" class="button ghost compact" @click="open = false; emit('open-execution', item.rerun_execution_id)">查看重跑日志</button><button v-if="item.notice_type === 'maintenance' && canManage" type="button" class="button ghost compact" @click="open = false; emit('open-task', item.task_id)">查看维护记录</button><button v-if="!item.read_at" type="button" class="button secondary compact" @click="read(item)" :disabled="offline">标为已读</button><span v-else>已读</span></div>
         </article>
       </div>
     </section>
@@ -96,6 +105,7 @@ onBeforeUnmount(() => { alive = false })
 .notice-unread { color: #00752e; font-size: var(--workspace-caption); }
 .notice-status { display: block; margin-top: 8px; color: #656d65; font-size: var(--workspace-caption); line-height: 20px; overflow-wrap: anywhere; }
 .notices-dialog article p { margin: 8px 0 0; color: #292b28; font-size: var(--workspace-body); line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice-reason span { margin-right: 10px; color: var(--muted); font-size: var(--workspace-caption); }
 .notice-item-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .notice-item-actions > span { color: #757a75; font-size: var(--workspace-caption); }
 .notices-error { margin: 16px 0; padding: 12px; border: 1px solid #efd0c6; border-radius: 8px; background: #fff4f0; color: #a53721; font-size: var(--workspace-body); overflow-wrap: anywhere; }

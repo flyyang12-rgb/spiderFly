@@ -43,6 +43,7 @@ class UserUpdatePayload(BaseModel):
 
 
 class TaskPayload(BaseModel):
+    owner_id: int | None = Field(default=None, gt=0)
     name: str = Field(min_length=1, max_length=100)
     description: str = Field(default="", max_length=500)
     app_id: int = Field(ge=1)

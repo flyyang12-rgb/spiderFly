@@ -1,6 +1,27 @@
 import { formatClock, programStatusLabel, shanghaiDateKey, timestampOf, triggerDetail } from './format.js'
 import { taskDescription } from '../features/taskCenter/taskDescription.js'
 
+export const unknownFailure = '原因待确认，请查看日志'
+
+export function failureText(run, fallback = '') {
+  if (run?.failure_reason) return run.failure_reason
+  if (['timeout', 'timed_out'].includes(run?.status)) return '运行超时'
+  for (const message of [run?.result_message, run?.error_message, run?.reason, run?.error, run?.stderr, fallback]) {
+    for (const raw of String(message || '').slice(-3000).split(/\r?\n/).slice(-16).reverse()) {
+      const text = raw.trim().split(/飞书(?:群|群聊)?(?:告警|通知|消息)(?:已发送|发送成功|已发出)|诊断文件|[，,；;]在原空间完成/)[0]
+        .replace(/^.*重试(?:\s*\d+\s*次)?后失败[\s:：，,]*/, '')
+        .replace(/^[\[【\s]*(?:\d{4}[-/]\d\d[-/]\d\d[ T])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:\d\d)?[\]】\s|:-]*/, '')
+        .replace(/(?:\b(?:cookie|authorization|token|password|secret|api[_-]?key)\s*[:=]|sk-[a-z0-9_-]{12,}).*/i, '')
+        .replace(/^新增\s*\d+天[；;]\s*(?:待核对[^；;]*[；;])?/, '')
+        .replace(/^(?:【[^】]*】)?任务失败[，,]?\s*(?:在【[^】]*】中第\s*\d+\s*行)?[\s:：]*/, '')
+        .replace(/^(?:[\[【]?(?:ERROR|FATAL|错误|异常|出错|运行失败|执行失败|RuntimeError|ValueError|Exception|AssertionError)[\]】]?[\s:：|-]+)+/i, '')
+        .replace(/^[\s，,；;。:：|-]+|[\s，,；;。:：|-]+$/g, '')
+      if (text && !/^(?:[-—.。…\s]*|(?:Python\s*)?(?:退出码|exit code)\s*[:：=]?\s*-?\d+|(?:任务|运行|执行)?失败|出错|Traceback.*|File ["'].*|[\^~ ]+|(?:开始运行|运行结束|执行结束|日志路径|SPIDERFLY_\w+).*|未配置\s*API|AI\s*不可用|分析中…*)$/i.test(text)) return text.slice(0, 240)
+    }
+  }
+  return unknownFailure
+}
+
 export function latestRuns(items, day) {
   const byTask = new Map()
   for (const run of items) {
@@ -41,7 +62,7 @@ export function pythonEntry(task, run, day, resolutions) {
     key: task.id, target: 'tasks', name: task.name, type: 'Python', schedule: triggerDetail(task),
     time: run?.time, end: run?.ended_at, run, state: resolved ? 'resolved' : run?.status, next, due, tables: taskDescription(task.description).tables,
     issue: rawIssue && !resolved, resolved, issueSource, issueRunKey, rawLabel,
-    success: run?.status === 'success', label, hint: run?.error_message,
+    success: run?.status === 'success', label, hint: rawIssue ? failureText(run) : run?.error_message,
   }
 }
 
@@ -88,7 +109,9 @@ export function automationEntry(row, day, resolutions, recoveries) {
   return {
     key: row.key, target: 'local-automations', name: row.name, type: row.watch ? '影刀' : 'Codex',
     schedule: row.schedule, time: shanghaiDateKey(recoveryTime) === day ? recoveryTime : time,
-    next, due, tables: row.tables, label, rawLabel, hint: recovery?.reason || row.state.hint,
+    next, due, tables: row.tables, label, rawLabel, hint: rawIssue && row.watch
+      ? (recovery?.reason ? failureText(recovery) : failureText(row.watch.latest, row.state.hint))
+      : recovery?.reason || row.state.hint,
     state: recovered?.state || (resolved ? 'resolved' : row.state.kind),
     issue: rawIssue && !resolved && !recovered, resolved, recovery, recovered, issueSource, issueRunKey,
     success: recovered?.state === 'success' || (!!time && row.state.kind === 'success'),
@@ -109,6 +132,12 @@ export function todaySummary(entries, now) {
   const other = active.filter(item => item.time && !item.issue && !item.success && !item.resolved)
   const inProgress = other.filter(item => ['pending','queued','preparing','running','stopping'].includes(item.state))
   return { active, issues, completed, resolved, finished, pending, upcoming, inProgress, remaining: other.length - inProgress.length }
+}
+
+export function taskListTime(task, entry) {
+  const clock = entryTime(entry)
+  const scheduled = entry.run?.trigger_source === 'schedule' && entry.run?.started_at
+  return scheduled && entry.success && task.trigger_config?.time === clock ? '' : clock
 }
 
 export function entryTime(entry) {

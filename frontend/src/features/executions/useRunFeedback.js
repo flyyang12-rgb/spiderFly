@@ -1,5 +1,6 @@
 import { onBeforeUnmount, watch } from 'vue'
 import { request } from '../../lib/api'
+import { failureText } from '../../lib/today.js'
 import { formatDuration } from '../../lib/format'
 
 const outcomes = Object.assign(Object.create(null), {
@@ -39,7 +40,8 @@ export function useRunFeedback({ me, showToast, openExecution, openRemoteRun, na
       records = records.filter((item) => identity(item) !== identity(run))
       persist()
     }
-    showToast(outcome[0], outcome[1], `${run.name} · #${run.id}${run.duration_ms == null ? '' : ' · ' + formatDuration(run.duration_ms)}`, {
+    const title = run.status === 'failed' && run.failureReason ? `运行失败 · ${run.failureReason}` : outcome[1]
+    showToast(outcome[0], title, `${run.name} · #${run.id}${run.duration_ms == null ? '' : ' · ' + formatDuration(run.duration_ms)}`, {
       sticky: outcome[0] === 'error',
       actionLabel: '查看日志',
       onDismiss: acknowledge,
@@ -74,6 +76,7 @@ export function useRunFeedback({ me, showToast, openExecution, openRemoteRun, na
         if (disposed || session !== generation || !records.includes(run)) return
         if (outcomes[result?.status]) {
           run.status = result.status
+          if (run.status === 'failed') run.failureReason = failureText(result)
           const duration = run.kind === 'remote'
             ? Date.parse(result.finished_at) - Date.parse(result.started_at)
             : result.duration_ms

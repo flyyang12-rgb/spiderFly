@@ -10,7 +10,6 @@ import LoginPage from './features/auth/LoginPage.vue'
 import TaskCenterPage from './features/taskCenter/TaskCenterPage.vue'
 import RunHistoryPage from './features/executions/RunHistoryPage.vue'
 import ServiceSettingsPage from './features/settings/ServiceSettingsPage.vue'
-import AuditPage from './features/members/AuditPage.vue'
 import HostsPage from './features/hosts/HostsPage.vue'
 import LocalAutomationsPage from './features/localAutomations/LocalAutomationsPage.vue'
 import TaskEditor from './features/tasks/TaskEditor.vue'
@@ -230,8 +229,6 @@ function closeAccountMenu(event) {
         <RunHistoryPage v-else-if="view === 'runtime' || (view === 'management' && managementTab === 'runtime' && isAdmin)" />
 
         <ServiceSettingsPage v-else-if="view === 'management' && managementTab === 'services' && isAdmin" :key="me.id" @session-expired="handleSessionExpired" />
-
-        <AuditPage v-else-if="view === 'management' && managementTab === 'audit' && isAdmin" />
 
         <HostsPage v-else-if="view === 'management' && managementTab === 'hosts' && isAdmin" :open-run-id="remoteRunTarget" @run-opened="clearRemoteRunTarget" />
       </div>

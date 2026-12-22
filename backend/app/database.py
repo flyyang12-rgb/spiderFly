@@ -432,6 +432,8 @@ def init_db() -> None:
 
         task_columns = _column_names(conn, "tasks")
         task_migrations = {
+            "owner_id": "ALTER TABLE tasks ADD COLUMN owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+            "owner_revision": "ALTER TABLE tasks ADD COLUMN owner_revision INTEGER NOT NULL DEFAULT 0",
             "first_environment_ready": "ALTER TABLE tasks ADD COLUMN first_environment_ready INTEGER NOT NULL DEFAULT 1",
             "failure_screenshot": "ALTER TABLE tasks ADD COLUMN failure_screenshot INTEGER NOT NULL DEFAULT 0",
             "app_name": "ALTER TABLE tasks ADD COLUMN app_name TEXT NOT NULL DEFAULT ''",

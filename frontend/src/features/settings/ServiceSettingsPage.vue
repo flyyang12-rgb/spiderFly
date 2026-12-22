@@ -23,7 +23,7 @@ watch(me, (next, previous) => {
           <h2>AI 模型与密钥配置</h2>
           <span class="optional-pill">选配</span>
         </div>
-        <p>仅用于内置自动维护任务，默认收起且不读取密钥。</p>
+        <p>用于分析运行错误和生成维护建议。收起时不读取密钥。</p>
       </div>
       <button type="button" class="button secondary compact ai-collapse-toggle" :aria-expanded="false" @click="aiConfigOpen = true">
         展开配置

@@ -9,7 +9,6 @@ import { localErrorLog, remoteLogBlocks, missingReason } from '../executions/run
 const props = defineProps({ run: { type: Object, required: true } })
 const { handleSessionExpired, isAdmin } = useWorkspaceContext()
 const remote = props.run.kind === 'remote'
-const emit = defineEmits(['visible-reason', 'load-error'])
 const detail = ref(null)
 const log = ref(null)
 const error = ref('')
@@ -26,15 +25,6 @@ const errorLog = computed(() => {
 })
 const hasLocalText = computed(() => Boolean(detail.value?.stdout || errorLog.value))
 
-// The drawer may repeat this run's reason above the log. Keep that fallback
-// until the full log is loaded, and restore it if a refresh fails.
-watch([detail, error], ([run, failure]) => {
-  const reason = remote ? run?.error : run?.error_message
-  emit('visible-reason', (failure || run?.status === 'succeeded') ? '' : (reason || ''))
-})
-watch(error, value => emit('load-error', Boolean(value)), { immediate: true })
-
-// Wait for the parent to remove its duplicate reason before positioning the log.
 // Later refreshes must leave the reader's scroll position alone.
 watch([detail, error], async () => {
   await nextTick()

@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from . import ai_settings, ai_tools, maintenance_runtime as runtime
 from .config import DATA_DIR, RPA_APPS_DIR
 from .database import fetch_one, fetch_all, transaction, utc_now, execute, TASK_EXECUTION_STATUS_SQL
+from .services import task_notices
 from .security import admin_user, super_admin_user, ready_user, write_audit
 
 router = APIRouter(prefix='/api/maintenance', tags=['自动维护'])
@@ -58,7 +59,7 @@ def init_tables():
           FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
         ''')
         columns = {row[1] for row in conn.execute('PRAGMA table_info(maintenance_jobs)')}
-        for name, declaration in (('rerun_execution_id', 'INTEGER'), ('rerun_reason', "TEXT NOT NULL DEFAULT ''")):
+        for name, declaration in (('notice_owner_id', 'INTEGER'), ('rerun_execution_id', 'INTEGER'), ('rerun_reason', "TEXT NOT NULL DEFAULT ''")):
             if name not in columns:
                 conn.execute(f'ALTER TABLE maintenance_jobs ADD COLUMN {name} {declaration}')
         conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS uq_maintenance_rerun ON maintenance_jobs(rerun_execution_id) WHERE rerun_execution_id IS NOT NULL')
@@ -66,6 +67,7 @@ def init_tables():
         _settle_reruns(conn)
         from .task_versions import init_tables as init_versions
         init_versions(conn)
+        task_notices.init_tables(conn)
 
 def available(conn):
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='maintenance_policies'").fetchone() is not None
@@ -132,7 +134,7 @@ def capture_snapshot(conn, task_id):
         try: contract = declared_contract(source)
         except (ValueError,TypeError,json.JSONDecodeError): contract = {}
         conn.execute("INSERT INTO maintenance_policies(task_id,owner_id,mode,runtime,contract,active_version_id,pause_on_failure,updated_at) VALUES(?,?,'auto','native',?,?,0,?)",
-            (task_id,task['created_by'] or 0,json.dumps(contract,ensure_ascii=False),base['id'],utc_now()))
+            (task_id,task['owner_id'] or task['created_by'] or 0,json.dumps(contract,ensure_ascii=False),base['id'],utc_now()))
         from .collection import uses_collection, validate
         from .dp_runtime import uses_dp
         if uses_collection(source):
@@ -713,15 +715,25 @@ def notices(user:dict=Depends(ready_user)):
     # Results survive closing the browser and restarting the host. Each recipient
     # has their own receipt; an administrator reading never clears the owner's copy.
     args = (user['id'],user['id'],int(user['role']=='super_admin'))
-    scope = "FROM maintenance_jobs j JOIN tasks t ON t.id=j.task_id LEFT JOIN executions e ON e.id=j.rerun_execution_id LEFT JOIN maintenance_notice_reads r ON r.job_id=j.id AND r.user_id=? WHERE j.ended_at IS NOT NULL AND (t.created_by=? OR ?=1)"
+    scope = "FROM maintenance_jobs j JOIN tasks t ON t.id=j.task_id LEFT JOIN executions e ON e.id=j.rerun_execution_id LEFT JOIN maintenance_notice_reads r ON r.job_id=j.id AND r.user_id=? WHERE j.ended_at IS NOT NULL AND (COALESCE(j.notice_owner_id,t.owner_id,t.created_by)=? OR ?=1)"
     items = fetch_all('SELECT j.id,j.task_id,t.name AS task_name,j.status,j.note,j.ended_at,j.rerun_execution_id,j.rerun_reason,e.status AS rerun_status,r.read_at '+scope+' ORDER BY (r.read_at IS NULL) DESC,j.id DESC LIMIT 50',args)
     count = fetch_one('SELECT COUNT(*) AS count '+scope+' AND r.read_at IS NULL',args)['count']
-    return {'items':items,'unread_count':count}
+    failures, unread = task_notices.for_owner(user)
+    return {'items': items, 'failures': failures, 'unread_count': count + unread}
+
+
+@router.post('/failures/{notice_id}/read')
+def read_failure(notice_id: int, user: dict = Depends(ready_user)):
+    with transaction() as conn:
+        if not task_notices.mark_read(conn, notice_id, user):
+            raise HTTPException(404, '通知不存在')
+    return {'read': True}
+
 
 @router.post('/notices/{job_id}/read')
 def read_notice(job_id:int,user:dict=Depends(ready_user)):
     with transaction() as conn:
-        row = conn.execute('SELECT j.id FROM maintenance_jobs j JOIN tasks t ON t.id=j.task_id WHERE j.id=? AND j.ended_at IS NOT NULL AND (t.created_by=? OR ?=1)',(job_id,user['id'],int(user['role']=='super_admin'))).fetchone()
+        row = conn.execute('SELECT j.id FROM maintenance_jobs j JOIN tasks t ON t.id=j.task_id WHERE j.id=? AND j.ended_at IS NOT NULL AND (COALESCE(j.notice_owner_id,t.owner_id,t.created_by)=? OR ?=1)',(job_id,user['id'],int(user['role']=='super_admin'))).fetchone()
         if not row: raise HTTPException(404,'通知不存在')
         conn.execute('INSERT OR IGNORE INTO maintenance_notice_reads(job_id,user_id,read_at) VALUES(?,?,?)',(job_id,user['id'],utc_now()))
     return {'read':True}

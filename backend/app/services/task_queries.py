@@ -14,6 +14,15 @@ from ..scheduling import (
 )
 
 
+def validate_owner(conn, owner_id: int) -> str:
+    owner = conn.execute(
+        "SELECT display_name FROM users WHERE id=? AND active=1 AND deleted_at IS NULL", (owner_id,)
+    ).fetchone()
+    if not owner:
+        raise HTTPException(400, "负责人不存在或已停用，请重新选择")
+    return owner["display_name"]
+
+
 def validate_target_host(conn, host_id: int | None) -> None:
     if host_id is None:
         return
@@ -71,16 +80,21 @@ TASK_SELECT = """
         a.environment_error,
         a.revision AS app_revision,
         creator.display_name AS created_by_name,
+        owner.id AS active_owner_id,
+        owner.display_name AS owner_name,
         updater.display_name AS updated_by_name
     FROM tasks t
     LEFT JOIN rpa_apps a ON a.id = t.app_id
     LEFT JOIN users creator ON creator.id = t.created_by
+    LEFT JOIN users owner ON owner.id = COALESCE(t.owner_id, t.created_by)
+        AND owner.active = 1 AND owner.deleted_at IS NULL
     LEFT JOIN users updater ON updater.id = t.updated_by
 """
 
 
 def _public_task(task: dict, *, hosts: dict | None = None) -> dict:
     item = dict(task)
+    item["owner_id"] = item.pop("active_owner_id", item.get("owner_id") or item.get("created_by"))
     item["trigger_config"] = decode_trigger_config(item.get("trigger_config"))
     from ..project_packages import for_app
     from ..database import connection

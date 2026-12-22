@@ -4,6 +4,7 @@ from pathlib import PureWindowsPath
 from uuid import UUID
 from typing import Literal
 
+from ..services import failure_reason
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -107,6 +108,7 @@ def desktop_apps(request: Request, user=Depends(owner)):
         'SELECT * FROM personal_trigger_links WHERE owner=? AND local_scope=?', (user['id'], scope))}
     watches = []
     for key, app in directory.items():
+        failure_reason.personal(app)
         link = links.get(key, {})
         watches.append({
             'origin': 'personal', 'id': f'personal-{scope}-{key}', 'selection':scope,
@@ -188,6 +190,8 @@ def history(watch_id: int, page: int = Query(1, ge=1, le=10000), user=Depends(ow
     own(watch_id, user)
     records = db.fetch_all("""SELECT * FROM automation_jobs WHERE watch_id=?
         ORDER BY coalesce(started,triggered) DESC,triggered DESC LIMIT 31 OFFSET ?""", (watch_id, (page-1)*30))
+    with db.connection() as conn:
+        failure_reason.attach(conn, records, 'cloud')
     return {'runs': records[:30], 'more': len(records) > 30}
 
 

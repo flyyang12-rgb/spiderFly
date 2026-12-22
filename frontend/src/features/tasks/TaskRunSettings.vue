@@ -5,6 +5,7 @@ import { hostStateLabels } from '../hosts/useHosts'
 import FieldHelp from '../../components/FieldHelp.vue'
 import UiSelect from '../../components/UiSelect.vue'
 import { computed } from 'vue'
+import TaskOwnerSelect from './TaskOwnerSelect.vue'
 import PlanFields from '../schedule/PlanFields.vue'
 
 const props = defineProps({
@@ -14,7 +15,7 @@ const props = defineProps({
 })
 const emit = defineEmits(['unauthorized'])
 
-const { runningExecution, settings, tasksLoaded } = useWorkspaceContext()
+const { isAdmin, runningExecution, settings, tasksLoaded } = useWorkspaceContext()
 const stateLabels = { ...hostStateLabels, idle: '空闲', non_dispatch: '暂不可调度', uncertain: '待确认', unknown: '状态未知' }
 const controllerState = computed(() => {
   if (offline.value || !tasksLoaded.value || !lastUpdate.value || settings.value.queue_worker !== 'running') return 'unknown'
@@ -62,6 +63,9 @@ const computerHint = computed(() => {
       <h3>运行设置</h3>
       <template #hint>单次运行最长 10 分钟，排队不计时。</template>
     </FieldHelp>
+    <div v-if="creating && isAdmin" class="field"><span>负责人</span>
+      <TaskOwnerSelect v-model="form.owner_id" :disabled="disabled" />
+    </div>
     <label v-if="showTarget" class="field schedule-target-field computer-picker"><span>运行电脑</span>
       <UiSelect v-model="form.target_host_id" label="运行电脑" :disabled="disabled || hostsLoading" :options="computers">
         <template #option="{ option }">

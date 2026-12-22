@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from .. import database, project_archive, project_packages
 from ..collection_progress import feed_progress, progress_view
 from ..config import DATA_DIR, SERVER_URL
+from . import failure_reason
 
 PROTOCOL_VERSION = 1
 CURRENT_AGENT_VERSION = "0.5.5"
@@ -902,6 +903,8 @@ def run_detail(run_id: int) -> dict:
     with database.transaction() as conn:
         _expire_leases(conn)
         item = public_run(conn, _run_row(conn, run_id))
+        if item["status"] in {"failed", "timed_out"}:
+            failure_reason.attach(conn, [item], "remote")
         record = conn.execute('SELECT report_json,received_at FROM remote_environment_records WHERE run_id=?', (run_id,)).fetchone()
         item['environment'] = {**json.loads(record['report_json']), 'received_at': record['received_at']} if record else None
         item["events"] = [dict(json.loads(row["payload_json"]), created_at=row["created_at"]) for row in conn.execute(
@@ -937,6 +940,7 @@ def list_failure_notices(user: dict) -> dict:
             item = dict(row)
             item["error"] = ai_settings.redact(item["error"])[:1000]
             items.append(item)
+        failure_reason.attach(conn, items, "remote")
         return {"items": items, "unread_count": unread}
 
 

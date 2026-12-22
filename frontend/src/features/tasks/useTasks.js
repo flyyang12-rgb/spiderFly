@@ -1,5 +1,5 @@
 import { computed, reactive, ref } from 'vue'
-import { triggerConfig, taskOwnerKey } from '../../lib/format'
+import { triggerConfig, taskOwnerKey, taskOwnerName } from '../../lib/format'
 import { triggerOptions } from '../../lib/constants'
 import { emptyPlan, validatePlan } from '../../lib/plans'
 import { request } from '../../lib/api'
@@ -120,14 +120,18 @@ export function useTasks({
 
   const ownerOptions = computed(() => {
     const owners = new Map()
+    const currentUserValue = me.value?.id ? 'user:' + me.value.id : ''
+    if (currentUserValue) owners.set(currentUserValue, {
+      value: currentUserValue, label: (me.value.display_name || me.value.username) + '（我）',
+    })
     for (const task of tasks.value) {
       const value = taskOwnerKey(task)
       if (owners.has(value)) continue
-      const name = String(task.created_by_name || '').trim() || '系统迁移'
-      const isCurrentUser = Number(task.created_by) === Number(me.value?.id)
-      owners.set(value, { value, label: isCurrentUser ? `${name}（我）` : name })
+      owners.set(value, { value, label: taskOwnerName(task) })
     }
-    const currentUserValue = me.value?.id ? `user:${me.value.id}` : ''
+    if (!owners.has(filters.owner) && filters.owner !== 'all') {
+      owners.set(filters.owner, { value: filters.owner, label: '此负责人暂无任务' })
+    }
     return [...owners.values()].sort((left, right) => {
       if (left.value === currentUserValue) return -1
       if (right.value === currentUserValue) return 1
@@ -326,6 +330,34 @@ export function useTasks({
     }
   }
 
+  async function transferTask(taskId, ownerId, revision) {
+    if (!me.value || !isAdmin.value) return false
+    const current = operation()
+    try {
+      const task = await api('/tasks/' + taskId + '/transfer', {
+        method: 'POST', body: JSON.stringify({ owner_id: Number(ownerId), owner_revision: revision }),
+      })
+      if (!current()) return false
+      // The transfer response is authoritative for ownership only. Keep live run and host state intact.
+      const row = tasks.value.find(item => item.id === taskId)
+      if (row && row.owner_revision <= task.owner_revision) {
+        row.owner_id = task.owner_id
+        row.owner_name = task.owner_name
+        row.owner_revision = task.owner_revision
+      }
+      const hidden = filters.owner !== 'all' && filters.owner !== taskOwnerKey(task)
+      showToast('success', '负责人已更改为' + taskOwnerName(task),
+        hidden ? '取消负责人筛选后可查看这项任务' : '')
+      void loadAll({ quiet: true, includeAdmin: false })
+      return true
+    } catch (error) {
+      if (!current()) return false
+      reportError(error, '转交失败')
+      if ([404, 409].includes(error.status)) await loadAll({ quiet: true, includeAdmin: false })
+      return false
+    }
+  }
+
   async function confirmDelete() {
     if (!deletingTask.value || !isAdmin.value) return
     const current = operation()
@@ -333,6 +365,7 @@ export function useTasks({
     try {
       await api('/tasks/' + target.id, { method: 'DELETE' })
       if (!current() || deletingTask.value !== target) return
+      if (editingTask.value?.id === target.id) taskModalOpen.value = false
       showToast('success', '任务已彻底删除', '程序、独立环境和运行记录已清理')
       deletingTask.value = null
       await loadAll({ quiet: true, includeAdmin: false })
@@ -362,6 +395,7 @@ export function useTasks({
     runTask,
     toggleTask,
     confirmDelete,
+    transferTask,
     toggleWeekday,
     resetFilters,
     loadTargetHosts,

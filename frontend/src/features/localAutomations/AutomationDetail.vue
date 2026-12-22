@@ -2,7 +2,8 @@
 import { ref, nextTick, onMounted, computed, onBeforeUnmount, watch } from 'vue'
 import { useToday } from '../../workspace/useToday'
 import { useWorkspaceContext } from '../../workspace/context'
-import { resolutionKey, recoveryActive } from '../../lib/today'
+import FailureAdvice from '../executions/FailureAdvice.vue'
+import { resolutionKey, recoveryActive, failureText } from '../../lib/today'
 import { tableLabel, compactTime } from '../../lib/format'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection'
@@ -290,7 +291,7 @@ onBeforeUnmount(() => {
           <span v-if="running">{{ recovery.started_at ? '开始于' : '提交于' }} {{ compactTime(recovery.started_at || recovery.created_at, {showToday:false}) }}</span>
           <span v-else-if="recovery.ended_at">结束于 {{ compactTime(recovery.ended_at, {showToday:false}) }}</span>
         </div>
-        <p v-if="!running && recovery.state !== 'success' && recovery.reason">{{ plainText(recovery.reason) }}</p>
+        <p v-if="!row.today.issue && !running && recovery.state !== 'success' && recovery.reason">{{ plainText(recovery.reason) }}</p>
         <div v-if="today.canLocalRerun" class="progress-actions">
           <button class="plain" :disabled="offline || reading" :aria-expanded="!!rerunLogs" @click="readRerunLogs()">{{ rerunLogs ? '收起重跑日志' : '查看重跑日志' }}</button>
           <button v-if="running" ref="stopButton" class="plain stop" :disabled="offline || !!today.rerunningKey" @click="confirmAction('stop')">停止重跑</button>
@@ -311,7 +312,10 @@ onBeforeUnmount(() => {
           <button v-if="cursor || logsError" class="plain" :disabled="reading || offline" @click="readRerunLogs(true)">{{ logsError ? '重新读取' : '更多日志' }}</button>
         </div>
       </div>
-      <p v-if="row.state.hint && (!row.time || row.today.time)" class="hint" :class="{danger:row.today.issue}">{{ recovery ? '原运行异常：' : '' }}{{ row.state.hint }}</p>
+      <FailureAdvice v-if="watchItem && row.today.issue" :reason="row.today.hint"
+        :pending="!recovery && watchItem.latest?.failure_pending" />
+      <p v-else-if="row.state.hint && (!row.time || row.today.time) && (!watchItem || !row.today.issueRunKey || row.state.kind !== 'failed')"
+        class="hint" :class="{danger:row.today.issue}">{{ row.state.hint }}</p>
       <dl v-if="watchItem" class="meta-card">
         <dt>调度机器</dt>
         <dd :class="{ 'meta-empty': !latestMachine }">{{ latestMachine || '-' }}</dd>
@@ -340,7 +344,7 @@ onBeforeUnmount(() => {
             <span class="run-badge" :class="run.state">{{ states[run.state] || run.label || '待确认' }}</span>
             <span v-if="run.machine && !personal" class="run-machine" title="调度机器">{{ plainText(run.machine) }}</span>
             <button class="plain" :aria-expanded="current===run.job_uuid" @click="readLogs(run)">{{ current === run.job_uuid ? '收起' : '查看日志' }}</button></div>
-          <p v-if="run.reason && plainText(run.reason) !== row.state.hint">{{ plainText(run.reason) }}</p>
+          <p v-if="run.reason && run.job_uuid !== watchItem.latest?.job_uuid">{{ run.state === 'failed' ? failureText(run) : plainText(run.reason) }}</p>
           <div v-if="current===run.job_uuid" class="log">
             <p v-if="logError" role="alert">{{ logError }}</p>
             <div v-else class="log-box" tabindex="0">

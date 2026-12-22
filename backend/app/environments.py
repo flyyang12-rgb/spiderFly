@@ -654,6 +654,7 @@ def create_managed_task_bundle(
     trigger_config: str = "{}",
     next_run_at: str | None = None,
     target_host_id: int | None = None,
+    owner_id: int | None = None,
     enabled: bool = True,
     request_id: str | None = None,
     on_created=None,
@@ -677,6 +678,7 @@ def create_managed_task_bundle(
             task_trigger_config=trigger_config,
             task_next_run_at=next_run_at,
             task_target_host_id=target_host_id,
+            owner_id=owner_id,
             task_enabled=enabled,
             request_id=request_id,
             on_created=on_created,
@@ -700,6 +702,7 @@ def _create_managed_app_locked(
     task_trigger_config: str = "{}",
     task_next_run_at: str | None = None,
     task_target_host_id: int | None = None,
+    owner_id: int | None = None,
     task_enabled: bool = True,
     request_id: str | None = None,
     on_created=None,
@@ -729,6 +732,7 @@ def _create_managed_app_locked(
         'description': task_description, 'trigger_type': task_trigger_type,
         'trigger_config': json.loads(task_trigger_config), 'enabled': task_enabled,
         'target_host_id': task_target_host_id,
+        **({'owner_id': owner_id} if owner_id is not None else {}),
         'dependency_decisions': dependency_decisions or [],
         **({'project_entry': project['entry'], 'project_digest': project['digest']} if project else {}),
     })
@@ -745,6 +749,9 @@ def _create_managed_app_locked(
                     from fastapi import HTTPException
                     raise HTTPException(409, '该请求对应的任务已删除，不能重复创建')
                 return {**dict(saved), 'active_task_count': 1, 'creation_replayed': True}
+            if owner_id is not None:
+                from .services.task_queries import validate_owner
+                validate_owner(conn, owner_id)
             # Re-evaluate submitted content; client summaries/hashes are never trusted.
             analysis = project.get('analysis') if project else None
             if analysis is not None:
@@ -872,8 +879,8 @@ def _create_managed_app_locked(
                         name, description, app_id, app_name, script_path, python_path,
                         enabled, trigger_type, trigger_config, target_host_id, next_run_at,
                         timeout_seconds, notify_on_success, notify_on_failure, failure_screenshot,
-                        created_by, updated_by, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        owner_id, created_by, updated_by, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         name,
@@ -888,6 +895,7 @@ def _create_managed_app_locked(
                         task_next_run_at,
                         DEFAULT_TASK_TIMEOUT_SECONDS,
                         0, 0, 0,  # Legacy notification columns remain inactive.
+                        owner_id or user_id,
                         user_id,
                         user_id,
                         now,
@@ -914,7 +922,7 @@ def _create_managed_app_locked(
                         """INSERT OR IGNORE INTO maintenance_policies
                            (task_id,owner_id,mode,runtime,contract,active_version_id,pause_on_failure,updated_at)
                            VALUES (?,?,'off','native','{}',?,0,?)""",
-                        (task_id, user_id, first_version["id"], utc_now()),
+                        (task_id, owner_id or user_id, first_version["id"], utc_now()),
                     )
             app = conn.execute(
                 "SELECT * FROM rpa_apps WHERE id = ?", (app_id,)

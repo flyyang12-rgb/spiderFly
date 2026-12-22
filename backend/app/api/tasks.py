@@ -22,6 +22,7 @@ from ..services.task_queries import (
     _public_task,
     _schedule_values,
     _task_or_404,
+    validate_owner,
     validate_target_host,
     validate_cron_runtime,
 )
@@ -89,6 +90,10 @@ def create_task(
         with transaction() as conn:
             if payload.target_host_id is not None and user["role"] not in {"admin", "super_admin"}:
                 raise HTTPException(status_code=403, detail="只有管理员可以指定默认运行电脑")
+            if payload.owner_id and payload.owner_id != user["id"] and user["role"] not in {"admin", "super_admin"}:
+                raise HTTPException(403, "只有管理员可以指定其他负责人")
+            owner_id = payload.owner_id or user["id"]
+            owner_name = validate_owner(conn, owner_id)
             validate_target_host(conn, payload.target_host_id)
             if payload.trigger_type == "cron" and payload.target_host_id is not None:
                 raise HTTPException(status_code=400, detail="Cron 首版仅支持主控本机，请选择主控本机")
@@ -121,8 +126,8 @@ def create_task(
                     name, description, app_id, app_name, script_path, python_path,
                     enabled, trigger_type, trigger_config, target_host_id, next_run_at,
                     timeout_seconds, notify_on_success, notify_on_failure, failure_screenshot,
-                    created_by, updated_by, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    owner_id, created_by, updated_by, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload.name,
@@ -138,6 +143,7 @@ def create_task(
                     next_run_at,
                     payload.timeout_seconds,
                     0, 0, 0,  # Compatibility columns in existing task databases.
+                    owner_id,
                     user["id"],
                     user["id"],
                     now,
@@ -146,7 +152,7 @@ def create_task(
             )
             task_id = int(cursor.lastrowid)
             security.write_audit(request, user, 'create_task', target_type='task', target_id=task_id,
-                                 summary=f'创建任务 {payload.name}', conn=conn)
+                                 summary=f'创建任务 {payload.name}，负责人 {owner_name}', conn=conn)
     except sqlite3.IntegrityError as exc:
         detail = (
             "这个程序已经绑定任务，请上传一个新的程序"
@@ -154,6 +160,42 @@ def create_task(
             else "任务名称已存在"
         )
         raise HTTPException(status_code=409, detail=detail) from exc
+    return _task_or_404(task_id, public=True)
+
+
+class TaskTransferPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    owner_id: int = Field(gt=0)
+    owner_revision: int = Field(ge=0)
+
+
+@router.post("/api/tasks/{task_id}/transfer")
+def transfer_task(task_id: int, payload: TaskTransferPayload, request: Request,
+                  user: dict = Depends(admin_user)) -> dict:
+    # Ownership changes must not invalidate a scheduled run or a code version.
+    with transaction() as conn:
+        task = conn.execute(f"{TASK_SELECT} WHERE t.id=? AND t.archived=0", (task_id,)).fetchone()
+        if not task:
+            raise HTTPException(404, "任务不存在")
+        if task["owner_revision"] != payload.owner_revision:
+            raise HTTPException(409, "负责人已变更，请刷新后重新选择")
+        owner_name = validate_owner(conn, payload.owner_id)
+        previous = task["owner_id"] or task["created_by"]
+        if previous == payload.owner_id:
+            raise HTTPException(400, "请选择其他负责人")
+        conn.execute("UPDATE tasks SET owner_id=?, owner_revision=owner_revision+1 WHERE id=?",
+                     (payload.owner_id, task_id))
+        if table_exists(conn, "maintenance_policies"):
+            conn.execute("UPDATE maintenance_policies SET owner_id=? WHERE task_id=?", (payload.owner_id, task_id))
+        if table_exists(conn, "maintenance_jobs"):
+            # Completed notices stay with their original recipient, including unread ones.
+            conn.execute("""UPDATE maintenance_jobs SET notice_owner_id=?
+                            WHERE task_id=? AND ended_at IS NOT NULL AND notice_owner_id IS NULL""",
+                         (previous or 0, task_id))
+        before = task["owner_name"] or "待分配"
+        security.write_audit(request, user, "transfer_task", target_type="task", target_id=task_id,
+                             summary=f"任务 {task['name']} 由 {before}（{previous or 0}）转交给 {owner_name}（{payload.owner_id}）",
+                             conn=conn)
     return _task_or_404(task_id, public=True)
 
 

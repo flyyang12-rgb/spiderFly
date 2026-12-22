@@ -17,7 +17,7 @@ from ..scheduling import reconcile_schedules, scheduler_loop
 from ..security import ensure_bootstrap_admin
 from ..services.execution_queue import _enqueue_task, _queue_worker_loop
 from ..services.host_dispatch import dispatch_scheduled_task, init_tables as init_host_tables
-from . import local_automation_monitor, watch_sync
+from . import local_automation_review, watch_sync
 from .history_retention import latest_cleanup_time, prune_history
 
 
@@ -64,7 +64,7 @@ async def startup() -> None:
         _queue_worker_task = asyncio.create_task(_queue_worker_loop())
         _environment_worker_task = asyncio.create_task(_environment_worker_loop())
         _retention_task = asyncio.create_task(_history_retention_loop())
-        local_automation_monitor.start()
+        local_automation_review.startup()
         watch_sync.start()
     except BaseException:
         await _stop_background_tasks()
@@ -94,7 +94,7 @@ async def _history_retention_loop() -> None:
 async def _stop_background_tasks() -> None:
     global _scheduler_task, _queue_worker_task, _environment_worker_task, _retention_task
     await asyncio.to_thread(watch_sync.stop)
-    await asyncio.to_thread(local_automation_monitor.stop)
+    await asyncio.to_thread(local_automation_review.shutdown)
     await ai_agent.stop()
     tasks = [
         item

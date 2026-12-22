@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { activityGroups, automationEntry, latestRuns, pythonEntry, resolutionKey, scheduleCaption, todaySummary, watchTime } from '../src/lib/today.js'
+import { failureText, activityGroups, automationEntry, latestRuns, pythonEntry, resolutionKey, scheduleCaption, todaySummary, watchTime } from '../src/lib/today.js'
 import { descriptionFields, formatDescription, taskDescription } from '../src/features/taskCenter/taskDescription.js'
 
 const day = '2026-12-14'
@@ -219,4 +219,18 @@ test('个人触发器重跑以应用和原运行编号关联，正常记录不�
   assert.equal(automationEntry(failedWatch('job-a'),day,null,attempts).issue,true)
   item.state = {kind:'success',label:'成功'}
   assert.equal(automationEntry(item,day,null,attempts).recovery,null)
+})
+
+test('真实错误剥离，等待时列表没有状态文字', () => {
+  const fact = '推广下载中心未刷出报表'
+  for (const reason of ['【】任务失败，在【主流程】中第11行：出错：' + fact,
+    '[2026-12-22 09:00:00] [ERROR] ' + fact,
+    '新增0天；待核对 20261221；20261221 推广 重试后失败 ' + fact + '；飞书群告警已发送…']) {
+    assert.equal(failureText({ reason, failure_pending: true }), fact)
+  }
+  assert.equal(failureText({error_message:'Python 退出码 1',failure_pending:true}), '原因待确认，请查看日志')
+  const run = {id:9, status:'failed', kind:'remote', failure_reason:fact+'（网页等待超时）'}
+  assert.equal(pythonEntry({id:2},run,day).hint, run.failure_reason)
+  const row = {time:day+'T05:00:00Z',state:{kind:'failed'},watch:{plans:[],latest:run}}
+  assert.equal(automationEntry(row,day).hint,run.failure_reason)
 })

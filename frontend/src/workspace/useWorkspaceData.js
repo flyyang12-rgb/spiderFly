@@ -26,7 +26,6 @@ export function useWorkspaceData({
   activeExecutions,
   aiOpen,
   aiSourceThread,
-  auditLogs,
   changePasswordOpen,
   deletingTask,
   deletingUser,
@@ -160,7 +159,6 @@ export function useWorkspaceData({
     executionHistoryPage.value = 1
     Object.assign(executionFilters, emptyHistoryFilters())
     users.value = []
-    auditLogs.value = []
     settings.value = {}
     detail.value = null
     managementTab.value = managementTabs[0].id

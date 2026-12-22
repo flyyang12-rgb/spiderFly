@@ -73,11 +73,11 @@ def check(browser, url, password):
 
     assert not calls[history+'/today'], calls
     calls.clear()
-    click('任务中心')
+    click('Python 任务')
     expect(page.locator('.task-host').first).to_be_visible()
     assert calls[tasks] == calls[queue] == calls['/health'] == 1, calls
     assert not calls[workflows], calls
-    search = page.get_by_placeholder('搜索任务名称')
+    search = page.get_by_placeholder('搜索任务名称或表名')
     search.fill('库存')
     tick(5000)
     assert calls[tasks] == calls[queue] == calls['/health'] == 2, calls
@@ -102,7 +102,11 @@ def check(browser, url, password):
     database.execute("UPDATE executions SET status='running' WHERE id=?", (run,))
     calls.clear()
     in_runtime = True
-    click('运行中心')
+    click('管理中心')
+    tabs = page.get_by_role('navigation', name='管理中心功能')
+    expect(tabs.get_by_role('button')).to_have_text(['运行记录', '宿主机', '管理配置'])
+    expect(tabs.locator('[aria-current="page"]')).to_have_text('运行记录')
+    expect(tabs.get_by_text('操作记录')).to_have_count(0)
     expect(page.get_by_role('navigation', name='运行中心功能')).to_have_count(0)
     expect(page.locator('.execution-history-table')).to_be_visible()
     assert calls[history] == 1 and not calls[overview], calls
@@ -152,9 +156,7 @@ def check(browser, url, password):
     assert '/api/schedules/cron' not in runtime_requests and tasks not in runtime_requests, runtime_requests
     in_runtime = False
     calls.clear()
-    click('管理中心')
-    tabs = page.get_by_role('navigation', name='管理中心功能')
-    expect(tabs.get_by_role('button')).to_have_text(['宿主机', '管理配置', '操作记录'])
+    click('宿主机')
     expect(tabs.locator('[aria-current="page"]')).to_have_text('宿主机')
     expect(page.get_by_role('region', name='宿主机管理')).to_be_visible()
     assert not calls['/api/users'], calls
@@ -162,38 +164,13 @@ def check(browser, url, password):
     assert calls['/api/users'] == 1, calls
     tick(15000)
     assert calls['/api/users'] == 1 and not calls[overview] and not calls[tasks], calls
-    # Exercise page boundaries with the real audit endpoint in the isolated fixture.
-    with database.transaction() as conn:
-        conn.executemany("""INSERT INTO audit_logs(username,action,target_type,target_id,summary,created_at)
-            VALUES ('agent','remote_run_finished','agent_host',4,?,?)""",
-            [(f'远程运行 {n}：succeeded', database.utc_now()) for n in range(1, 13)])
-        audit_total = conn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0]
-    click('操作记录')
-    expect(page.get_by_role('heading', name='操作记录', exact=True)).to_be_visible()
-    expect(page.get_by_text('运行信息', exact=True)).to_have_count(0)
-    expect(page.locator('.runtime-settings')).to_have_count(0)
-    audit = page.locator('.audit-panel')
-    expect(audit.locator('tbody tr')).to_have_count(10)
-    expect(audit.locator('.panel-heading')).to_have_count(0)
-    expect(audit.get_by_text(f'共 {audit_total} 条', exact=True)).to_have_count(1)
-    expect(audit.locator('.audit-action').first).to_have_text('远程运行结束')
-    expect(audit.locator('.audit-target').first).to_have_text('宿主机 #4')
-    expect(audit.locator('.audit-detail').first).to_contain_text('运行 #12')
-    expect(audit.locator('.run-badge').first).to_have_text('成功')
-    click('下一页')
-    expect(audit.locator('.audit-detail').first).to_contain_text('运行 #2')
-    click('刷新')
-    expect(audit.locator('.audit-detail').first).to_contain_text('运行 #2')
+    expect(page.locator('.audit-panel')).to_have_count(0)
+    assert not calls['/api/audit-logs'] and not calls['/api/audit-logs/history'], calls
     for width in (390, 320):
-        page.set_viewport_size({'width':width,'height':850})
-        assert audit.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
-        assert audit.locator('.table-wrap').evaluate('el => el.scrollWidth <= el.clientWidth + 1')
-        assert abs(tabs.bounding_box()['y'] - page.locator('.audit-tools').bounding_box()['y']) < 3
-    page.set_viewport_size({'width':1704,'height':920})
-    click('上一页')
-    expect(audit.locator('.audit-detail').first).to_contain_text('运行 #12')
-    tick(15000)
-    assert not calls[settings], calls
+        page.set_viewport_size({'width': width, 'height': 850})
+        for tab in tabs.get_by_role('button').all():
+            expect(tab).to_be_visible()
+    page.set_viewport_size({'width': 1704, 'height': 920})
     calls.clear()
     click('工作台')
     assert not calls[overview] and calls[queue] == calls[tasks] == 1, calls

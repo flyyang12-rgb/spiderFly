@@ -3,13 +3,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { request } from '../../lib/api'
 import { lastUpdate, offline } from '../../lib/connection'
 import { compactTime, formatDuration, formatTime, programStatusLabel, publicTableLabel, shanghaiDateKey,
-  sourceLabel, tableLabel, timestampOf } from '../../lib/format'
+  sourceLabel, tableLabel, taskOwnerName, timestampOf } from '../../lib/format'
 import { useWorkspaceContext } from '../../workspace/context'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import TaskHostStatus from './TaskHostStatus.vue'
 import TaskRunLog from './TaskRunLog.vue'
 import { useToday } from '../../workspace/useToday'
-import { resolutionKey } from '../../lib/today'
+import FailureAdvice from '../executions/FailureAdvice.vue'
+import { resolutionKey, failureText } from '../../lib/today'
 import IssueResolutionBanner from '../../components/IssueResolutionBanner.vue'
 import { copyText, plainText, projectUrl } from '../localAutomations/watches'
 import { localErrorLog, remoteLogBlocks } from '../executions/runLog.js'
@@ -17,7 +18,7 @@ import { taskDetailFields } from './taskDescription'
 
 const props = defineProps({ initialRun:Object, task: { type: Object, required: true }, nextRun: { type: String, required: true } })
 const emit = defineEmits(['close', 'view-run'])
-const { handleSessionExpired, isAdmin, me, openEdit, taskIsActive, runTask, showToast } = useWorkspaceContext()
+const { handleSessionExpired, isAdmin, me, openEdit, taskIsActive, envStatusLabel, rebuildTaskEnvironment, runTask, showToast } = useWorkspaceContext()
 const dialog = ref(null)
 const closing = ref(false)
 const activity = ref(null)
@@ -29,9 +30,6 @@ let copiedTimer
 const today = useToday()
 const current = computed(() => today.python.get(props.task.id))
 const expanded = ref('')
-const visibleReason = ref('')
-const logLoadError = ref(false)
-watch(expanded, () => { visibleReason.value = ''; logLoadError.value = false }, { flush: 'sync' })
 const recent = ref(false)
 const failure = computed(() => activity.value?.failure)
 const description = computed(() => taskDetailFields(props.task))
@@ -39,10 +37,6 @@ const folder = computed(() => description.value.project.split(/[\\/]+/).filter(B
 const projectLink = computed(() => projectUrl(description.value.project))
 const runKey = run => run.kind + ':' + run.id
 const autoExpanded = ref(false)
-function reasonInLog(run, message) {
-  return run && expanded.value === runKey(run) && visibleReason.value.trim()
-    && visibleReason.value.trim() === message?.trim()
-}
 const canView = run => run.kind === 'local' || isAdmin.value
 const status = run => run.status === 'queued' ? '排队中' : programStatusLabel(run.status)
 const runs = computed(() => {
@@ -64,20 +58,10 @@ watch([runs, recent], ([list, isRecent]) => {
     autoExpanded.value = true
   }
 }, { immediate: true })
-const reason = computed(() => current.value?.hint || (failure.value && current.value?.run &&
-  runKey(failure.value) === runKey(current.value.run) && failure.value.reason) || '')
-const specificAdvice = computed(() => {
-  const text = reason.value || ''
-  if (current.value?.run?.status === 'timeout') return ['运行超时', '查看最后一条日志确认停在哪一步，再核对超时设置。']
-  if (/ModuleNotFoundError|No module named/i.test(text)) return ['缺少 Python 模块', '核对模块名和任务依赖，确认执行电脑已安装所需依赖。']
-  if (/PermissionError|Access is denied|拒绝访问/i.test(text)) return ['访问被拒绝', '检查运行账号权限；若在写文件，确认目标文件未被占用。']
-  if (/FileNotFoundError|No such file or directory/i.test(text)) return ['找不到文件或目录', '核对日志里的路径，确认执行电脑上文件存在。']
-  if (/ConnectionError|ReadTimeout|ConnectTimeout|ECONNREFUSED|连接超时/i.test(text)) return ['连接异常', '在执行电脑上检查网络和目标服务是否可用。']
-  return null
-})
-const currentRunExpanded = computed(() => Boolean(current.value?.run && canView(current.value.run) && expanded.value === runKey(current.value.run)))
-const showIssueCard = computed(() => current.value?.issue
-  && (Boolean(specificAdvice.value) || logLoadError.value || (!currentRunExpanded.value && !reasonInLog(current.value.run, reason.value))))
+const matchingFailure = computed(() => failure.value && current.value?.run &&
+  runKey(failure.value) === runKey(current.value.run) ? failure.value : null)
+const reason = computed(() => current.value?.run?.failure_reason ||
+  failureText(matchingFailure.value, current.value?.hint))
 const blocked = computed(() => offline.value || taskIsActive(props.task))
 const runDisabledReason = computed(() => {
   if (offline.value) return '连接已中断'
@@ -282,16 +266,23 @@ onBeforeUnmount(() => {
             <span v-if="!task.enabled" class="disabled-tag">已停用</span>
           </div>
           <IssueResolutionBanner :entry="current" :name="task.name" />
-          <section v-if="showIssueCard" class="issue-card" aria-label="异常详情">
-            <div class="issue-card-head">
-              <strong><i aria-hidden="true"></i>{{ specificAdvice ? specificAdvice[0] : '异常原因' }}</strong>
-            </div>
-            <p v-if="!reasonInLog(current.run, reason)" class="issue-reason">{{ reason || '未返回错误摘要，请查看下方运行日志。' }}</p>
-            <p v-if="specificAdvice" class="issue-tip">建议：{{ specificAdvice[1] }}</p>
-          </section>
+          <FailureAdvice v-if="current.issue" :reason="reason"
+            :pending="current.run?.failure_pending ?? matchingFailure?.failure_pending" />
           <dl class="meta-card">
             <dt>执行电脑</dt>
             <dd><TaskHostStatus :task="task" inline /></dd>
+            <dt>执行程序</dt>
+            <dd>{{ task.project_entry || task.script_filename || '—' }}</dd>
+            <template v-if="!task.target_host_id && task.environment_status && task.environment_status !== 'ready'">
+              <dt>运行环境</dt>
+              <dd>{{ envStatusLabel(task.environment_status) }}
+                <span v-if="task.environment_status === 'failed'" class="danger-text">{{ task.environment_error }}</span>
+                <button v-if="isAdmin && task.environment_status === 'failed'" type="button" class="text-button"
+                  :disabled="offline" @click="rebuildTaskEnvironment(task)">修复环境</button>
+              </dd>
+            </template>
+            <dt>负责人</dt>
+            <dd>{{ taskOwnerName(task) }}</dd>
             <dt>关联数据表</dt>
             <dd v-if="description.tables.length" class="related-tables">
               <span v-for="table in description.tables" :key="table" :title="table">{{ description.tables.length === 1 ? tableLabel(table) : publicTableLabel(table) }}</span>
@@ -333,7 +324,7 @@ onBeforeUnmount(() => {
                   </button>
                   <span v-else class="restricted">仅管理员</span>
                 </div>
-                <TaskRunLog v-if="canView(run) && expanded === runKey(run)" :run="run" @visible-reason="visibleReason = $event" @load-error="logLoadError = $event" />
+                <TaskRunLog v-if="canView(run) && expanded === runKey(run)" :run="run" />
               </article>
             </div>
           </section>
@@ -393,22 +384,13 @@ onBeforeUnmount(() => {
 .task-profile .result { display: flex; gap: 10px; color: var(--muted); align-items: center; flex-wrap: wrap; margin: 10px 0 0; font-size: 13px; }
 .python { background: #f2f4f3; color: var(--muted); border: 1px solid #e4e8e5; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 18px; }
 .disabled-tag { background: #f2f4f3; color: var(--muted); padding: 1px 8px; border-radius: 999px; font-size: 12px; }
-.issue-card {
-  margin-top: 14px; padding: 13px 15px; border-radius: 12px;
-  border: 1px solid #f3d6cf; border-left: 3px solid #d4523d; background: #fff8f6; color: #61261a;
-  display: grid; gap: 6px; font-size: 13.5px; line-height: 1.65;
-}
-.issue-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.issue-card-head strong { display: inline-flex; align-items: center; gap: 6px; color: #a83724; font-size: 13px; font-weight: 600; }
-.issue-card-head strong i { width: 6px; height: 6px; border-radius: 50%; background: #d4523d; flex: none; }
-.issue-reason { max-height: 132px; overflow-y: auto; white-space: pre-wrap; color: #5b251a; }
-.issue-tip { padding-top: 6px; border-top: 1px dashed rgba(190, 88, 66, 0.22); color: #8c4534; font-size: 12.5px; }
 .task-detail-body .meta-card {
   display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 11px 14px; margin: 14px 0 0;
   padding: 13px 16px; border-radius: 12px; background: #f7faf8; border: 1px solid #e6eee8;
   font-size: 13.5px; align-items: baseline;
 }
 .meta-empty { color: var(--muted); }
+.meta-card dd { overflow-wrap:anywhere }
 .meta-project-link {
   display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
   color: var(--brand-strong); text-decoration: none; font-weight: 500;

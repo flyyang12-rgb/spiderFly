@@ -91,7 +91,7 @@ const shortcuts = computed(() => [
 const showLog = e => (e.job && !e.recovered) || (e.run && (e.run.kind === 'local' || isAdmin.value))
 function message(item, full = false) {
   if (item.recovered && item.success) return '本机影刀重跑通过'
-  if (item.issue) return item.hint || (item.label === '超时' ? '运行超时，任务已停止' : '查看运行详情')
+  if (item.issue) return item.hint || '原因待确认，请查看日志'
   if (item.resolved) return item.resolved.note || (item.resolved.shared && item.resolved.resolved_by_name ? '由 ' + item.resolved.resolved_by_name + ' 标记已处理' : '已手动标记已处理')
   const tables = (item.tables || []).filter(t => t && t !== '-' && t !== '—')
   return tables.length ? '关联数据表　' + (full ? tables.join('、') : tableLabel(tables)) : scheduleCaption(item, item.time)
@@ -165,7 +165,7 @@ async function refresh() {
             <span class="flag" :class="{ok:item.success, handled:item.resolved}"><WorkspaceIcon :name="item.success || item.resolved ? 'check' : item.label==='超时' ? 'clockalert' : 'bad'"/></span>
             <span class="job">
               <span class="task-name" :title="item.name">{{ item.name }}</span>
-              <span class="message"><span :class="item.issue ? 'fail' : item.resolved ? 'handled' : 'success'">{{ item.label }}</span><em :title="message(item, true)">{{ message(item) }}</em></span>
+              <span class="message"><span v-if="!item.issue" :class="item.resolved ? 'handled' : 'success'">{{ item.label }}</span><em :class="{fail:item.issue}" :title="message(item, true)">{{ message(item) }}</em></span>
             </span>
             <time>{{ entryTime(item) }}</time><span class="viewlog">{{ showLog(item) ? '查看日志' : '查看详情' }}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></span>
           </button>

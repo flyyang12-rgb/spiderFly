@@ -203,6 +203,9 @@ def get_execution(
     from ..database import connection
     with connection() as conn:
         project = for_execution(conn, execution_id)
+        if item["status"] in {"failed", "timeout"}:
+            from ..services import failure_reason
+            failure_reason.attach(conn, [item], "local")
     if project:
         from ..project_archive import display_name
         item.update(project_entry=display_name(project["entry"]), project_version=project["digest"][:12])

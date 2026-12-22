@@ -1,4 +1,5 @@
 <script setup>
+import { failureText } from '../../lib/today.js'
 import { offline } from '../../lib/connection.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { maintenanceResult } from '../../maintenanceSummary'
@@ -112,7 +113,7 @@ onBeforeUnmount(() => {
         </template>
       </div>
       <div class="modal-body log-body">
-        <FailureAdvice v-if="failed" :status="detail.status" :message="errorLog || detail.error_message || detail.result_message" />
+        <FailureAdvice v-if="failed" :reason="failureText(detail, errorLog)" :pending="detail.failure_pending" />
         <div v-if="failed && errorLog">
           <span class="log-label danger-text">错误日志</span>
           <pre class="error-log" tabindex="0">{{ errorLog }}</pre>
@@ -159,7 +160,7 @@ onBeforeUnmount(() => {
           <span class="notice-icon">{{ detail.business_outcome === 'success' ? '✓' : '!' }}</span>
           <div>
             <strong>{{ businessOutcomeLabel(detail.business_outcome) }}<template v-if="detail.result_code"> · {{ detail.result_code }}</template></strong>
-            <small v-if="detail.result_message">{{ detail.result_message }}</small>
+            <small v-if="detail.result_message && !errorLog.includes(detail.result_message)">{{ detail.result_message }}</small>
             <small v-if="detail.retryable != null">建议重试：{{ detail.retryable ? '是' : '否' }}</small>
             <small v-if="detail.manual_code">人工处理编码：{{ detail.manual_code }}</small>
             <small v-if="detail.manual_action_url"

@@ -9,7 +9,6 @@ export const managementTabs = [
   { id: 'runtime', label: '运行记录' },
   { id: 'hosts', label: '宿主机' },
   { id: 'services', label: '管理配置' },
-  { id: 'audit', label: '操作记录' },
 ]
 
 export const triggerOptions = [

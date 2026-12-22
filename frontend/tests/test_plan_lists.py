@@ -4,6 +4,7 @@ import secrets
 import socket
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 
 import uvicorn
 from playwright.sync_api import expect, sync_playwright
@@ -20,6 +21,10 @@ def check(browser, url, password):
             task = conn.execute("""INSERT INTO tasks(name,description,script_path,trigger_type,trigger_config,
                 enabled,created_at,updated_at) VALUES (?,?,'demo.py','daily',?,1,?,?)""",
                 (f'每日_市场部_示例商品评价采集入库_{i:02d}', description, json.dumps({'time': f'07:{i:02d}'}), now, now)).lastrowid
+            if i == 1:
+                tomorrow = datetime.now(timezone(timedelta(hours=8))) + timedelta(days=1)
+                conn.execute("""UPDATE tasks SET created_by=(SELECT id FROM users WHERE username='trend-qa'),
+                    next_run_at=? WHERE id=?""", (tomorrow.replace(hour=7, minute=1, second=0).isoformat(), task))
             if i <= 2:
                 conn.execute("""INSERT INTO executions(task_id,status,trigger_source,created_at,started_at,ended_at)
                     VALUES (?,?,'schedule',?,?,?)""", (task, 'success' if i == 1 else 'failed', now, now, now))
@@ -91,20 +96,115 @@ def check(browser, url, password):
         page.locator('.auto-periods').get_by_text('全部周期').click()
 
     page.locator('.center-actions').get_by_text('新建任务').click()
-    page.get_by_role('dialog', name='新建任务').get_by_text('取消', exact=True).click()
+    create = page.get_by_role('dialog', name='新建任务')
+    owner = create.get_by_role('combobox', name='负责人')
+    expect(owner).to_be_enabled()
+    expect(owner).to_have_text('QA（我）')
+    owner.click()
+    page.get_by_role('option', name='测试成员').click()
+    expect(owner).to_have_text('测试成员')
+    owner.click()
+    page.get_by_role('option', name='QA（我）').click()
+    create.get_by_text('取消', exact=True).click()
     bar.get_by_text('下一页').click()
     page.locator('.auto-periods').get_by_text('每日', exact=True).click()
     expect(bar.locator('strong')).to_have_text('1 / 3')
     page.locator('.auto-periods').get_by_text('全部周期').click()
     rows.first.locator('.auto-title').click()
-    expect(page.get_by_role('dialog', name='任务详情')).to_be_visible()
+    detail = page.get_by_role('dialog', name='任务详情')
+    expect(detail).to_be_visible()
+    metadata = detail.locator('.meta-card')
+    expect(metadata).to_contain_text('执行程序')
+    expect(metadata).to_contain_text('负责人QA')
+    expect(metadata.get_by_text('创建人', exact=True)).to_have_count(0)
+    expect(detail.get_by_role('button', name='变更记录')).to_have_count(0)
     page.get_by_role('button', name='关闭任务详情').click()
     expect(rows.first.locator('.auto-title')).to_be_focused()
     rows.first.locator('.auto-tables button').click()
     expect(page.locator('.related-tables')).to_contain_text('extra_01')
     page.keyboard.press('Escape')
-    rows.first.get_by_role('button', name='更多', exact=True).click()
-    expect(page.locator('.plan-expanded')).to_contain_text('下次执行')
+    # Delay the picker response. Its first click should open even while members are loading.
+    waiting = []
+    page.route('**/api/users', lambda route: waiting.append(route))
+    with page.expect_request('**/api/users'):
+        rows.first.get_by_role('button', name='更多', exact=True).click()
+    expanded = page.locator('.plan-expanded')
+    expect(expanded).to_contain_text('下次执行')
+    expect(expanded.locator('.next-run')).to_have_text('明天')
+    expanded.locator('.next-run').click()
+    expect(expanded.locator('.next-run')).to_contain_text('07:01')
+    expanded.locator('.next-run').click()
+    assert all(label not in expanded.inner_text() for label in ('删除', '打开项目', '创建人', '执行程序'))
+    expect(expanded.get_by_role('switch')).to_have_count(1)
+    expect(rows.first.locator('.auto-title')).not_to_contain_text('每日_')
+    assert '每日_' in rows.first.locator('.auto-title').get_attribute('title')
+    transfer = expanded.get_by_role('button', name='转交负责人，当前为QA', exact=True)
+    expect(transfer).to_have_text('QA')
+    assert '转交' not in expanded.inner_text() and expanded.inner_text().count('QA') == 1
+    expect(expanded.locator('.plan-state + .next-fact + .owner-fact')).to_have_count(1)
+    menu = expanded.get_by_role('dialog', name='转交')
+    confirm = menu.get_by_role('button', name='确认转交')
+    transfer.click()
+    expect(menu).to_contain_text('正在加载成员')
+    request = waiting.pop()
+    members = request.fetch().json()
+    extras = [dict(id=1000+i, display_name=f'示例组员{i}', username=f'member{i}', active=True) for i in range(10)]
+    request.fulfill(json=members + extras)
+    expect(menu.get_by_role('option', name='QA（我）')).to_have_count(0)
+    search_owner = menu.get_by_role('searchbox', name='搜索成员')
+    search_owner.fill('示例组员8')
+    search_owner.press('Enter')
+    expect(confirm).to_be_enabled()
+    search_owner.fill('示例组员9')
+    expect(confirm).to_be_disabled()
+    page.keyboard.press('Escape')
+    expect(menu).to_have_count(0)
+    page.unroute('**/api/users')
+    positions = '''e => [e, ...e.querySelectorAll('.plan-state,.owner-name,.transfer,.next-run')].map(item => {
+        const r = item.getBoundingClientRect(); return [r.x,r.y,r.width,r.height]
+    })'''
+    for width in (1704, 390, 320, 1024):
+        page.set_viewport_size({'width': width, 'height': 920})
+        assert expanded.evaluate("""el => {
+            const state = el.querySelector('.plan-state').getBoundingClientRect()
+            const next = el.querySelector('.next-fact').getBoundingClientRect()
+            const owner = el.querySelector('.owner-fact').getBoundingClientRect()
+            return state.right < next.left && (innerWidth <= 390
+                ? owner.top > next.bottom && owner.left === state.left
+                : owner.left > next.right && owner.left - next.right < 60)
+        }""")
+        expanded.locator('.next-run').click()
+        assert expanded.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+        expanded.locator('.next-run').click()
+        transfer.scroll_into_view_if_needed()
+        original = expanded.evaluate(positions)
+        transfer.click()
+        expect(menu).to_be_visible()
+        expect(confirm).to_be_disabled()
+        menu.get_by_role('option', name='测试成员').click()
+        expect(confirm).to_be_enabled()
+        assert expanded.evaluate(positions) == original
+        assert expanded.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+        assert menu.evaluate('el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight }')
+        if width == 1704:
+            page.keyboard.press('Escape')
+            expect(transfer).to_be_focused()
+        elif width == 1024:
+            page.locator('.center-query input').click()
+        else:
+            menu.get_by_text('取消').click()
+        expect(menu).to_have_count(0)
+    page.set_viewport_size({'width': 1704, 'height': 920})
+    expect(expanded.locator('.owner-name')).to_have_text('QA')
+    rows.nth(1).get_by_text('更多', exact=True).click()
+    assign = expanded.get_by_role('button', name='分配负责人，待分配')
+    expect(assign).to_have_text('待分配')
+    assign.click()
+    expect(expanded.get_by_role('option', name='QA（我）')).to_be_visible()
+    page.keyboard.press('Escape')
+    rows.nth(1).locator('.auto-title').click()
+    expect(metadata).to_contain_text('负责人待分配')
+    page.get_by_role('button', name='关闭任务详情').click()
     bar.get_by_text('下一页').click()
     expect(page.locator('.plan-expanded')).to_have_count(0)
     more = page.get_by_role('button', name='更多筛选')
@@ -118,6 +218,107 @@ def check(browser, url, password):
     more.click()
     page.locator('#task-center-filters').get_by_text('清空筛选').click()
     expect(bar.locator('strong')).to_have_text('1 / 3')
+    more.click()
+    mine = page.get_by_role('checkbox', name='只看我的')
+    mine.check()
+    expect(rows).to_have_count(2)
+    rows.first.get_by_text('编辑', exact=True).click()
+    editor = page.get_by_role('dialog', name='编辑任务')
+    editor.get_by_text('删除任务', exact=True).click()
+    confirmation = page.get_by_role('alertdialog', name='删除任务')
+    expect(confirmation.get_by_text('确认删除')).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(confirmation).to_have_count(0)
+    expect(editor).to_be_visible()
+    editor.get_by_text('取消', exact=True).click()
+    rows.first.get_by_text('更多', exact=True).click()
+    transfer.click()
+    menu.get_by_role('option', name='测试成员').click()
+    confirm.click()
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_contain_text('文件夹监听')
+    mine.uncheck()
+    rows.first.get_by_text('更多', exact=True).click()
+    expect(expanded.locator('.owner-name')).to_have_text('测试成员')
+    rows.first.locator('.auto-title').click()
+    expect(metadata).to_contain_text('负责人测试成员')
+    page.get_by_role('button', name='关闭任务详情').click()
+    more.click()
+    page.get_by_role('combobox', name='负责人', exact=True).click()
+    page.get_by_role('option', name='测试成员').click()
+    expect(rows).to_have_count(1)
+    task_id = int(rows.first.get_attribute('data-object-key').split(':')[1])
+
+    # Only the isolated controller sees this file. Its scheduler is disabled.
+    page.locator('#task-center-filters').get_by_text('清空筛选').click()
+    page.locator('.center-actions').get_by_text('新建任务').click()
+    create.locator('.script-upload input').set_input_files({
+        'name': '代建检查.py', 'mimeType': 'text/x-python', 'buffer': b'print("synthetic test")\n'})
+    owner.click()
+    page.get_by_role('option', name='测试成员').click()
+    with page.expect_response(lambda r: r.url.endswith('/api/apps') and r.request.method == 'POST') as created:
+        create.get_by_role('button', name='保存', exact=True).click()
+    assert created.value.status == 201
+    item = created.value.json()['task']
+    assert item['owner_name'] == '测试成员' and item['created_by_name'] == 'QA'
+    expect(create).to_have_count(0)
+    search.fill('代建检查')
+    expect(rows).to_have_count(1)
+    rows.first.get_by_text('更多', exact=True).click()
+    expect(expanded.locator('.next-fact')).to_have_count(0)
+    expect(expanded.locator('.plan-state + .owner-fact .owner-name')).to_have_text('测试成员')
+    rows.first.get_by_text('编辑', exact=True).click()
+    editor.get_by_text('删除任务', exact=True).click()
+    def is_delete(response):
+        return response.url.endswith('/api/tasks/' + str(item['id'])) and response.request.method == 'DELETE'
+
+    with page.expect_response(is_delete) as pending:
+        confirmation.get_by_text('确认删除').click()
+    assert pending.value.status == 409 and '准备运行环境' in pending.value.text()
+    expect(confirmation).to_be_visible()
+    # No environment worker runs in this fixture. Finish preparation without running any uploaded code.
+    database.execute("UPDATE rpa_apps SET environment_status='ready' WHERE id=?", (item['app_id'],))
+    with page.expect_response(is_delete) as deleted:
+        confirmation.get_by_text('确认删除').click()
+    assert deleted.value.status == 204
+    expect(confirmation).to_have_count(0)
+    expect(editor).to_have_count(0)
+    expect(rows).to_have_count(0)
+    context.close()
+
+    # The recipient sees the assigned task and its new failure but cannot transfer it.
+    reason = "Ego 空间 43 需要验证码，在原空间完成后用 --resume 继续。诊断文件 private.png"
+    database.execute("""INSERT INTO executions(task_id,status,created_at,ended_at,stderr,result_code,
+                        business_outcome,result_source,result_message)
+                        VALUES(?, 'failed',?,?,?,'JD_LOGIN_REQUIRED','manual_required','result_json',?)""",
+                     (task_id, now, now, reason, reason))
+    context = browser.new_context()
+    assert context.request.post(url+'/api/auth/login', data={'username': 'detail-member', 'password': password}).ok
+    page = context.new_page()
+    page.set_default_timeout(5000)
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.route('**/api/my-automations', lambda r: r.fulfill(json=dict(watches=[], connected=True)))
+    page.goto(url)
+    page.locator('.sidebar-nav button').filter(has_text='Python 任务').click()
+    page.get_by_role('checkbox', name='只看我的').check()
+    expect(page.locator('.auto-row')).to_have_count(1)
+    page.locator('.auto-row').get_by_text('更多', exact=True).click()
+    expect(page.locator('.plan-expanded .owner-name')).to_have_text('测试成员')
+    expect(page.locator('.plan-expanded button[aria-haspopup="dialog"]')).to_have_count(0)
+    expect(page.locator('.plan-expanded .transfer')).to_have_count(0)
+    page.locator('.header-actions').get_by_text('运行提醒').click()
+    notice = page.get_by_role('dialog', name='运行提醒').locator('article')
+    expect(notice).to_have_count(1)
+    expect(notice).to_contain_text('本机运行失败')
+    expect(notice.locator('.notice-reason')).to_contain_text('需要验证码')
+    expect(notice).not_to_contain_text('private.png')
+    notice.get_by_text('标为已读').click()
+    expect(notice.get_by_text('已读', exact=True)).to_be_visible()
+    notice.get_by_text('查看运行日志').click()
+    detail = page.get_by_role('dialog', name='执行日志')
+    expect(detail.get_by_label('初步分析')).to_contain_text('需要验证码')
+    expect(detail.locator('.error-log')).to_contain_text('private.png')
+    expect(detail.get_by_text(reason, exact=True)).to_have_count(1)
     assert not errors, errors
     context.close()
 

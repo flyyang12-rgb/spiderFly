@@ -21,8 +21,30 @@ export function triggerConfig(form) {
 }
 
 export function taskOwnerKey(task) {
-  const ownerId = Number(task?.created_by)
+  const ownerId = Number(task?.owner_id === undefined ? task?.created_by : task.owner_id)
   return Number.isInteger(ownerId) && ownerId > 0 ? `user:${ownerId}` : 'legacy'
+}
+
+export function taskOwnerName(task) {
+  const name = task.owner_id === undefined ? task.created_by_name : task.owner_name
+  return name?.trim() || '待分配'
+}
+
+export function taskListName(task) {
+  return task.trigger_type === 'daily' ? task.name.replace(/^每日_(?=\S)/, '') : task.name
+}
+
+export function shortNextRun(task, now) {
+  if (!task.enabled || task.trigger_type === 'manual') return ''
+  if (!task.next_run_at) return nextRunText(task)
+  const date = shanghaiDateKey(task.next_run_at)
+  const today = shanghaiDateKey(now)
+  const clock = formatClock(task.next_run_at)
+  if (task.trigger_type === 'daily' && clock === task.trigger_config?.time) {
+    if (date === today) return '今天'
+    if (date === shanghaiDateKey(now + 86400000)) return '明天'
+  }
+  return (date.slice(0, 4) === today.slice(0, 4) ? date.slice(5) : date) + ' ' + clock
 }
 
 export function triggerLabel(type) {
@@ -142,6 +164,7 @@ export function auditActionLabel(action) {
     delete_user: '删除成员',
     create_task: '创建任务',
     update_task: '修改任务',
+    transfer_task: '转交任务',
     maintenance_rollback: '启用历史版本',
     delete_task: '删除任务',
     archive_task: '删除任务',

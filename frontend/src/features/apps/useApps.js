@@ -6,14 +6,14 @@ function emptyForm() {
   return { name: '', name_from_file: false, description: '', requirements_text: '', requirements_filename: '', script: null, project_entry: '', project_entries: [], project_loading: false,
     dependency_decisions: [], dependency_status: '',
     enabled: true,
-    ...emptyPlan(), target_host_id: '' }
+    ...emptyPlan(), target_host_id: '', owner_id: '' }
 }
 
 export function hasTaskDraft(form) {
   const defaults = emptyForm()
   // Ignore transient analysis state and panels the user only expanded.
   return Boolean(form.script || form.name.trim() || form.description.trim() || form.requirements_text.trim()
-    || ['target_host_id', 'trigger_type', 'enabled']
+    || ['target_host_id', 'owner_id', 'trigger_type', 'enabled']
       .some(key => form[key] !== defaults[key]))
 }
 
@@ -177,6 +177,7 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, tasks, task
     const form = pendingUpload?.form || new FormData()
     if (!pendingUpload) {
     form.append('name', appForm.name.trim())
+    if (appForm.owner_id) form.append('owner_id', appForm.owner_id)
     form.append('description', appForm.description.trim())
     form.append('requirements_text', appForm.requirements_text.trim())
     form.append('dependency_decisions', JSON.stringify(appForm.dependency_decisions || []))

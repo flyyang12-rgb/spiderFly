@@ -7,6 +7,7 @@ import time
 from uuid import uuid4
 
 from .. import ai_settings, database as db
+from . import failure_reason
 from .yingdao_read import Client, CN, Unavailable, scheduled_plans
 
 _clients = {}
@@ -128,44 +129,50 @@ def sync_plans(owner, watches):
                     conn.execute("UPDATE automation_watches SET plan_error='计划暂未同步' WHERE id=?", (watch['id'],))
 
 
-def _plan_results(conn, row, today):
-    # Cloud jobs lack a schedule ID. Only a unique trigger time can identify
-    # a plan. The drawer still provides the complete application history.
-    by_time = {}
-    for plan in row['plans']:
-        plan.update(latest=None, failures=0)
-        clock = plan['clock']
-        if clock:
-            by_time[clock] = None if clock in by_time else plan
-    if not any(by_time.values()):
-        return
-    for job in conn.execute("""SELECT * FROM automation_jobs WHERE watch_id=? AND triggered IS NOT NULL
-            ORDER BY coalesce(started,triggered) DESC,triggered DESC""", (row['id'],)):
-        plan = by_time.get(job['triggered'][11:16])
-        if plan is None:
-            continue
-        if plan['latest'] is None:
-            plan['latest'] = dict(job)
-        if job['state'] == 'failed' and (job['started'] or job['triggered'])[:10] == today:
-            plan['failures'] += 1
-
-
 def watch_rows(owner):
-    rows = db.fetch_all('SELECT * FROM automation_watches WHERE owner=? ORDER BY id DESC', (owner,))
     today = datetime.now(CN).date().isoformat()
     with db.connection() as conn:
+        conn.execute("BEGIN")
+        rows = [dict(r) for r in conn.execute("SELECT * FROM automation_watches WHERE owner=? ORDER BY id DESC", (owner,))]
+        watches = {}
+        clocks = {}
         for row in rows:
-            row.pop('owner')
-            row['origin'] = 'cloud'
-            row['plans'] = list(scheduled_plans(json.loads(row.pop('plans_json'))))
-            if len(row['plans']) > 1:
-                _plan_results(conn, row, today)
-            row['tables'] = json.loads(row.pop('tables_json'))
-            last = conn.execute("""SELECT * FROM automation_jobs WHERE watch_id=?
-                    ORDER BY coalesce(started,triggered) DESC,triggered DESC LIMIT 1""", (row['id'],)).fetchone()
-            row['latest'] = dict(last) if last else None
-            row['failures'] = conn.execute("""SELECT count(*) FROM automation_jobs WHERE watch_id=?
-                AND state='failed' AND substr(coalesce(started,triggered),1,10)=?""", (row['id'], today)).fetchone()[0]
+            row.pop("owner")
+            row.update(origin="cloud", latest=None, failures=0, tables=json.loads(row.pop("tables_json")),
+                       plans=list(scheduled_plans(json.loads(row.pop("plans_json")))))
+            watches[row["id"]] = row
+            if len(row["plans"]) > 1:
+                for plan in row["plans"]:
+                    plan.update(latest=None, failures=0)
+                    key = (row["id"], plan["clock"])
+                    if plan["clock"]:
+                        clocks[key] = None if key in clocks else plan
+        # Only the latest job per watch/trigger and today's failure counts are needed.
+        jobs = conn.execute("""WITH ranked AS (
+            SELECT j.*, substr(j.triggered,12,5) AS clock,
+              row_number() OVER (PARTITION BY watch_id ORDER BY coalesce(started,triggered) DESC,triggered DESC) AS pos,
+              row_number() OVER (PARTITION BY watch_id,substr(triggered,12,5)
+                                 ORDER BY coalesce(started,triggered) DESC,triggered DESC) AS slot
+            FROM automation_jobs j JOIN automation_watches w ON j.watch_id=w.id WHERE w.owner=?
+        ) SELECT * FROM ranked WHERE pos=1 OR slot=1 OR (state='failed' AND substr(coalesce(started,triggered),1,10)=?)""",
+                            (owner,today))
+        latest = []
+        for record in jobs:
+            job = dict(record)
+            row = watches[job["watch_id"]]
+            plan = clocks.get((row["id"],job.pop("clock")))
+            first, slot = job.pop("pos") == 1, job.pop("slot") == 1
+            if first:
+                row["latest"] = job
+            if plan and slot:
+                plan["latest"] = job
+            if first or (plan and slot):
+                latest.append(job)
+            if job["state"] == "failed" and (job["started"] or job["triggered"] or "")[:10] == today:
+                row["failures"] += 1
+                if plan:
+                    plan["failures"] += 1
+        failure_reason.attach(conn, latest, "cloud")
     return rows
 
 

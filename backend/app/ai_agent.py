@@ -522,6 +522,9 @@ async def worker_loop() -> None:
         if not turn:
             from .maintenance import generate_next
             try:
+                from .services.failure_reason import process_next
+                if await asyncio.to_thread(process_next):
+                    continue
                 if await generate_next():
                     continue
                 from .remote_maintenance import generate_next as generate_remote_maintenance
@@ -588,6 +591,8 @@ async def update_settings(request: Request, user: dict = Depends(super_admin_use
         raise HTTPException(400, "模型配置格式无效") from None
     try:
         result = await asyncio.to_thread(ai_settings.save_settings, payload)
+        from .services.failure_reason import refresh_settings
+        await asyncio.to_thread(refresh_settings)
     except ValueError as exc:
         raise HTTPException(400, ai_settings.redact(str(exc))) from None
     except Exception:

@@ -142,7 +142,9 @@ class Watches(unittest.TestCase):
             with patch.object(local,'recent',side_effect=yd.Unavailable('temporarily unavailable')):
                 self.assertEqual(self.client.get(self.base+'/personal-apps').status_code,503)
             self.assertEqual(current()[0]['latest']['job_uuid'],old_job)
+            status["error"] = "【】任务失败，在【主流程】中第11行：出错：京麦弹出短信验证码"
             events.append(status)
+            self.assertEqual(current()[0]["latest"]["failure_reason"], "京麦弹出短信验证码")
             self.assertEqual(self.post('/disconnect',{}).status_code,200)
             personal,=current()
             self.assertEqual(personal['latest']['state'],'failed')
@@ -237,10 +239,13 @@ class Watches(unittest.TestCase):
     def test_explicit_clock_lists_and_cloud_results(self):
         times = list(yd.scheduled_plans([dict(rule='0 5 8,16 * * ?'),dict(rule='0 */10 * * * ?')]))
         self.assertEqual([p['clock'] for p in times], ['08:05','16:05',''])
-        from unittest.mock import Mock
-        jobs = [dict(triggered='2026-12-03T08:05:20', started='2026-12-03T16:07:34', state='failed'),
-                dict(triggered='2026-12-03T16:05:00', started='2026-12-03T16:09:00', state='success')]
-        sync._plan_results(Mock(execute=Mock(return_value=jobs)),{'id':1,'plans':times},'2026-12-03')
+        self.post('/watches',self.form)
+        db.execute("""UPDATE automation_watches SET plans_json='[{"rule":"0 5 8,16 * * ?"},{"rule":"0 */10 * * * ?"}]'""")
+        today = datetime.now(yd.CN).date().isoformat()
+        for clock, start, state in [('08:05:20','16:07:34','failed'), ('16:05:00','16:09:00','success')]:
+            db.execute("INSERT INTO automation_jobs VALUES(1,?,?,?,NULL,?,'','')",
+                       (clock,today+'T'+start,today+'T'+clock,state))
+        times = sync.watch_rows(1)[0]['plans']
         self.assertEqual([p['failures'] for p in times], [1,0,0])
         self.assertEqual(times[1]['latest']['state'],'success')
         self.assertIsNone(times[2]['latest'])
@@ -286,6 +291,27 @@ class Watches(unittest.TestCase):
             plans = client.plans(Event())[self.app].values()
         self.assertEqual([p['clock'] for p in yd.scheduled_plans(plans)],
                          ['00:00', '09:05', '', '', '', '', '', '08:05', '16:05'])
+
+    def test_cloud_async_cache(self):
+        from app.services import failure_reason
+        self.post('/watches',self.form)
+        now = datetime.now(yd.CN).isoformat()
+        raw = "【】任务失败，在【主流程】中第11行：出错：推广下载中心未刷出报表"
+        with patch.object(sync.ai_settings,"settings",return_value={"key_configured":True}), \
+                patch.object(sync.ai_settings,"model_request") as model:
+            with db.transaction() as conn:
+                failure_reason.init_tables(conn)
+                conn.execute("INSERT INTO automation_jobs VALUES(1,?,?,?,?,'failed',?,'')", (self.job,now,now,now,raw))
+                conn.execute("UPDATE automation_jobs SET state='failed'")
+            latest = self.client.get(self.base).json()["watches"][0]["latest"]
+            self.assertEqual(latest["failure_reason"],"推广下载中心未刷出报表")
+            self.assertTrue(latest["failure_pending"])
+            model.assert_not_called()
+            model.return_value = {"choices":[{"finish_reason":"stop","message":{"content":'{"reason":"网页等待超时"}'}}]}
+            self.assertTrue(failure_reason.process_next())
+            self.assertFalse(failure_reason.process_next())
+            self.assertEqual(sync.watch_rows(1)[0]["latest"]["failure_reason"],"推广下载中心未刷出报表（网页等待超时）")
+            model.assert_called_once()
 
     def test_cadences(self):
         for cron, expected in [('0 7,9 * * *','每日'), ('0 9 * * 1-5','每周'), ('0 9 1 * *','每月')]:

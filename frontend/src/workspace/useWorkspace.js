@@ -81,7 +81,6 @@ export function useWorkspace() {
   })
 
   const members = useMembers({
-    auditLogs: membersState.auditLogs,
     creatingUser: membersState.creatingUser,
     deletingUser: membersState.deletingUser,
     deletingUserBusy: membersState.deletingUserBusy,
@@ -122,7 +121,6 @@ export function useWorkspace() {
     activeExecutions: executions.activeExecutions,
     aiOpen: appsState.aiOpen,
     aiSourceThread: appsState.aiSourceThread,
-    auditLogs: membersState.auditLogs,
     changePasswordOpen: authState.changePasswordOpen,
     deletingTask: tasksState.deletingTask,
     deletingUser: membersState.deletingUser,

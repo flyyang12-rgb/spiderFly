@@ -7,6 +7,7 @@ const props = defineProps({
   options: { type: Array, default: () => [] },
   label: String,
   searchPlaceholder: String,
+  confirmText: String,
   placeholder: { type: String, default: '请选择' },
   disabled: Boolean,
   required: Boolean,
@@ -22,10 +23,15 @@ const id = useId()
 const selected = computed(() => props.options.find(option => String(option.value) === String(props.modelValue)))
 const query = ref('')
 const filter = ref(null)
+const listbox = ref(null)
+const pending = ref(null)
+const chosen = computed(() => props.confirmText ? pending.value : props.modelValue)
 const choices = computed(() => {
   const text = query.value.trim().toLowerCase()
   return text ? props.options.filter(item => (item.label + ' ' + item.value).toLowerCase().includes(text)) : props.options
 })
+const canConfirm = computed(() => pending.value !== null && choices.value.some(option =>
+  !option.disabled && String(option.value) === String(pending.value)))
 const enabled = computed(() => choices.value.map((option, index) => option.disabled ? -1 : index).filter(index => index >= 0))
 let search = ''
 let searchTimer
@@ -43,14 +49,16 @@ function place() {
   }
   const below = innerHeight - rect.bottom - 14
   const above = rect.top - 14
-  const upwards = below < Math.min(240, props.options.length * 40 + 12) && above > below
-  const width = Math.min(Math.max(rect.width, 160), innerWidth - 16)
+  const maxHeight = props.confirmText ? 324 : 240
+  const height = props.options.length * 40 + 12 + (props.confirmText ? 54 : 0) + (props.searchPlaceholder ? 48 : 0)
+  const upwards = below < Math.min(maxHeight, height) && above > below
+  const width = Math.min(Math.max(rect.width, props.confirmText ? 224 : 160), innerWidth - 16)
   menuStyle.value = {
     left: Math.max(8, Math.min(rect.left, innerWidth - width - 8)) + 'px',
     width: width + 'px',
     top: upwards ? 'auto' : rect.bottom + 6 + 'px',
     bottom: upwards ? innerHeight - rect.top + 6 + 'px' : 'auto',
-    maxHeight: Math.max(20, Math.min(240, upwards ? above : below)) + 'px',
+    maxHeight: Math.max(20, Math.min(maxHeight, upwards ? above : below)) + 'px',
   }
 }
 
@@ -61,6 +69,7 @@ function outside(event) {
 function close(restore = false) {
   if (!open.value) return
   open.value = false
+  pending.value = null
   query.value = ''
   document.removeEventListener('pointerdown', outside, true)
   window.removeEventListener('resize', place)
@@ -83,7 +92,7 @@ async function show(index) {
   place()
   if (!open.value) return
   menu.value.showPopover()
-  ;(filter.value || menu.value).focus({ preventScroll: true })
+  ;(filter.value || listbox.value).focus({ preventScroll: true })
   scroll()
   document.addEventListener('pointerdown', outside, true)
   window.addEventListener('resize', place)
@@ -93,7 +102,17 @@ async function show(index) {
 function choose(index) {
   const option = choices.value[index]
   if (unavailable() || !option || option.disabled) return
+  if (props.confirmText) {
+    pending.value = option.value
+    return
+  }
   emit('update:modelValue', option.value)
+  close(true)
+}
+
+function confirm() {
+  if (!canConfirm.value || unavailable()) return
+  emit('update:modelValue', pending.value)
   close(true)
 }
 
@@ -101,6 +120,7 @@ function keydown(event) {
   if (unavailable() || event.isComposing) return
   if (event.target === filter.value && !['Tab', 'Enter', 'Escape', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
   if (event.key === 'Tab') {
+    if (props.confirmText) return
     close(true)
     return
   }
@@ -112,6 +132,7 @@ function keydown(event) {
     }
     return
   }
+  if (props.confirmText && event.target.closest('button') && event.target !== trigger.value) return
   if (['Enter', ' '].includes(event.key)) {
     event.preventDefault()
     if (open.value) choose(current.value)
@@ -145,6 +166,7 @@ function keydown(event) {
   }
 }
 
+watch(query, () => { pending.value = null })
 watch(() => props.disabled, value => { if (value) close() })
 watch(() => props.modelValue, () => {
   if (open.value) {
@@ -180,27 +202,38 @@ onBeforeUnmount(() => {
       <option v-if="!selected" value="">{{ placeholder }}</option>
       <option v-for="option in options" :key="String(option.value)" :value="option.value" :disabled="option.disabled">{{ option.label }}</option>
     </select>
-    <button ref="trigger" v-bind="$attrs" class="ui-select-trigger" type="button" role="combobox"
-      :aria-label="label" aria-haspopup="listbox" :aria-expanded="open" :aria-controls="id"
-      :aria-required="required" :disabled="disabled" @click="open ? close() : show()">
-      <slot v-if="selected" name="option" :option="selected"><span>{{ selected.label || placeholder }}</span></slot>
-      <span v-else class="placeholder">{{ placeholder }}</span>
-      <i aria-hidden="true"></i>
+    <button ref="trigger" v-bind="$attrs" class="ui-select-trigger" type="button"
+      :role="confirmText ? undefined : 'combobox'" :aria-haspopup="confirmText ? 'dialog' : 'listbox'"
+      :aria-label="label" :aria-expanded="open" :aria-controls="id"
+      :aria-required="confirmText ? undefined : required" :disabled="disabled" @click="open ? close() : show()">
+      <slot name="trigger">
+        <slot v-if="selected" name="option" :option="selected"><span>{{ selected.label || placeholder }}</span></slot>
+        <span v-else class="placeholder">{{ placeholder }}</span>
+        <i aria-hidden="true"></i>
+      </slot>
     </button>
-    <div v-if="open" :id="id" ref="menu" class="ui-select-menu" popover="manual" :style="menuStyle"
-      role="listbox" :aria-label="label" :aria-activedescendant="current >= 0 ? id + '-' + current : undefined" tabindex="-1">
+    <div v-if="open" ref="menu" class="ui-select-menu" :class="{ 'confirm-menu': confirmText }"
+      popover="manual" :style="menuStyle" :id="confirmText ? id : undefined"
+      :role="confirmText ? 'dialog' : undefined" :aria-label="confirmText ? label : undefined">
       <div v-if="searchPlaceholder" class="ui-select-search">
         <input ref="filter" v-model="query" type="search" autocomplete="off" :placeholder="searchPlaceholder" :aria-label="searchPlaceholder">
       </div>
-      <div v-for="(option, index) in choices" :id="id + '-' + index" :key="String(option.value)"
-        class="ui-select-option" role="option" :aria-selected="String(option.value) === String(modelValue)"
-        :aria-disabled="Boolean(option.disabled)" :data-active="index === current"
-        @pointermove="!option.disabled && (current = index)" @pointerdown.prevent
-        @click.stop="choose(index)">
-        <slot name="option" :option="option"><span>{{ option.label }}</span></slot>
-        <b v-if="String(option.value) === String(modelValue)" aria-hidden="true">✓</b>
+      <div ref="listbox" :id="confirmText ? undefined : id" class="ui-select-list" role="listbox" :aria-label="label"
+        :aria-activedescendant="current >= 0 ? id + '-' + current : undefined" tabindex="-1">
+        <div v-for="(option, index) in choices" :id="id + '-' + index" :key="String(option.value)"
+          class="ui-select-option" role="option" :aria-selected="String(option.value) === String(chosen)"
+          :aria-disabled="Boolean(option.disabled)" :data-active="index === current"
+          @pointermove="!option.disabled && (current = index)" @pointerdown.prevent
+          @click.stop="choose(index)">
+          <slot name="option" :option="option"><span>{{ option.label }}</span></slot>
+          <b v-if="String(option.value) === String(chosen)" aria-hidden="true">✓</b>
+        </div>
+        <p v-if="!choices.length"><slot name="empty">暂无选项</slot></p>
       </div>
-      <p v-if="!choices.length">暂无选项</p>
+      <div v-if="confirmText" class="select-actions">
+        <button class="text-button" type="button" @click="close(true)">取消</button>
+        <button class="button primary compact" type="button" :disabled="!canConfirm" @click="confirm">{{ confirmText }}</button>
+      </div>
     </div>
   </div>
 </template>
@@ -219,7 +252,16 @@ onBeforeUnmount(() => {
 .ui-select-menu { position: fixed; inset: auto; margin: 0; box-sizing: border-box; overflow: auto; overscroll-behavior: contain; padding: 5px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); box-shadow: 0 8px 24px #1b372317; outline: none; font-family: inherit; }
 .ui-select-search { position:sticky; top:-5px; background:var(--surface); padding:4px 4px 8px; }
 .ui-select-search input { width:100%; height:36px; padding:0 10px; border:1px solid var(--border); border-radius:7px; font:inherit; }
-.ui-select-search + .ui-select-option, .ui-select-search ~ .ui-select-option { scroll-margin-top:48px; }
+.ui-select-list { outline:none }
+.ui-select-menu:not(.confirm-menu) .ui-select-search ~ .ui-select-list .ui-select-option { scroll-margin-top:48px }
+.confirm-menu:popover-open { display:flex; flex-direction:column; overflow:hidden; animation:select-in 120ms ease-out }
+.confirm-menu .ui-select-list { overflow:auto; overscroll-behavior:contain; min-height:0 }
+.confirm-menu .ui-select-option { white-space:normal; min-height:36px; font-size:14px; padding:7px 10px }
+.select-actions { display:flex; gap:8px; justify-content:flex-end; align-items:center; flex:none; margin-top:4px; padding:8px 4px 4px; border-top:1px solid var(--border-soft) }
+.select-actions .button,.select-actions .text-button { min-height:32px; height:32px; padding:0 12px; font-size:13px }
+.select-actions .text-button { color:var(--muted); border-color:transparent }
+@keyframes select-in { from { opacity:0; transform:translateY(2px) } }
+@media (prefers-reduced-motion:reduce) { .confirm-menu:popover-open { animation:none } }
 .ui-select-menu::backdrop { background: transparent; pointer-events: none; }
 .ui-select-option { display: flex; justify-content: space-between; gap: 12px; min-height: 38px; padding: 8px 10px; border-radius: 6px; font-size: var(--workspace-body, 15px); line-height: 1.5; cursor: pointer; }
 .ui-select-option > span { min-width: 0; overflow-wrap: anywhere; }

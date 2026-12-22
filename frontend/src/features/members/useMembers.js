@@ -3,7 +3,6 @@ import { request } from '../../lib/api'
 
 export function createMembersState() {
   const users = ref([])
-  const auditLogs = ref([])
   const creatingUser = ref(false)
   const editingUser = ref(null)
   const deletingUser = ref(null)
@@ -20,7 +19,6 @@ export function createMembersState() {
   })
   return {
     users,
-    auditLogs,
     creatingUser,
     editingUser,
     deletingUser,
@@ -32,7 +30,6 @@ export function createMembersState() {
 }
 
 export function useMembers({
-  auditLogs,
   creatingUser,
   deletingUser,
   deletingUserBusy,
@@ -66,9 +63,7 @@ export function useMembers({
       })
       Object.assign(userForm, { username: '', display_name: '', role: 'operator', password: '123321' })
       showToast('success', '成员账号已创建')
-      const results = await Promise.all([request('/users'), request('/audit-logs?limit=100')])
-      users.value = results[0]
-      auditLogs.value = results[1]
+      await refreshMembers()
     } catch (error) {
       showToast('error', '账号创建失败', error.message)
     } finally {
@@ -98,9 +93,7 @@ export function useMembers({
 
   async function refreshMembers() {
     if (!isAdmin.value) return
-    const result = await Promise.all([request('/users'), request('/audit-logs?limit=100')])
-    users.value = result[0]
-    auditLogs.value = result[1]
+    users.value = await request('/users')
   }
 
   async function saveUser() {

@@ -58,7 +58,7 @@ export function useHosts({ onSessionExpired, drawerOnly = false }) {
       detailError.value = ''
       if (drawerOnly) {
         if (activeRunStates.has(result.status)) poll.schedule(2500)
-        else if (['pending', 'generating'].includes(result.maintenance?.status)) poll.schedule(5000)
+        else if (result.failure_pending || ['pending', 'generating'].includes(result.maintenance?.status)) poll.schedule(5000)
       }
     } catch (error) {
       if (!signal.aborted) fail(error, detailError)

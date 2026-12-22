@@ -32,6 +32,7 @@ defineEmits(['period', 'issues', 'refresh'])
         异常 <b>{{ issueCount ?? '—' }}</b>
       </button>
     </div>
+    <slot name="before-search" />
     <label class="center-query">
       <WorkspaceIcon name="search" />
       <input v-model="query" type="search" :placeholder="placeholder" :aria-label="placeholder">

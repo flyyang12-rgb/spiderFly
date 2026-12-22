@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..security import admin_user, super_admin_user
 from . import host_presence
 from ..services import agent_updates
-from ..services import local_automation_clients, local_automation_monitor, local_automation_review
+from ..services import local_automation_clients, local_automation_review
 from ..services import host_dispatch as service
 
 router = APIRouter()
@@ -293,9 +293,7 @@ async def local_automation_snapshot(request: Request):
             raise ValueError()
     except (ValueError, UnicodeError):
         raise HTTPException(422, '本机任务快照格式无效') from None
-    result = await asyncio.to_thread(local_automation_clients.accept, host_id, payload)
-    await asyncio.to_thread(local_automation_monitor.check_client_once, host_id)
-    return result
+    return await asyncio.to_thread(local_automation_clients.accept, host_id, payload)
 
 
 @router.post('/api/agent/upgrade-pause')

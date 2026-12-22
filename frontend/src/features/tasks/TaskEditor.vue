@@ -12,6 +12,7 @@ import UiDialog from '../../components/UiDialog.vue'
 
 const {
   editingTask,
+  deletingTask,
   tasks,
   isAdmin,
   isSuperAdmin,
@@ -58,7 +59,7 @@ function projectUpdated(result) {
 </script>
 
 <template>
-  <UiDialog title="编辑任务" wide :close-disabled="locked" @close="taskModalOpen = false">
+  <UiDialog title="编辑任务" :inert="Boolean(deletingTask)" wide :close-disabled="locked" @close="taskModalOpen = false">
     <fieldset class="task-edit-fields" :disabled="locked">
       <legend class="sr-only">任务设置</legend>
       <div class="editor-layout">
@@ -77,11 +78,14 @@ function projectUpdated(result) {
       </div>
     </fieldset>
     <template #footer>
+      <button v-if="isAdmin && editingTask" type="button" class="button ghost danger-text delete-task"
+        :disabled="offline || locked || reviewing" @click="deletingTask = editingTask">删除任务</button>
       <button class="button secondary" type="button" :disabled="locked" @click="taskModalOpen = false">取消</button>
       <button class="button primary" type="button" :disabled="offline || locked || reviewing || tooLong" @click="saveTask">{{ saving ? '正在保存…' : '保存' }}</button>
     </template>
   </UiDialog>
 </template>
 <style scoped>
+.delete-task { margin-right:auto }
 .task-edit-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
 </style>

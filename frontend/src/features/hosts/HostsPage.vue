@@ -1,4 +1,6 @@
 <script setup>
+import FailureAdvice from '../executions/FailureAdvice.vue'
+import { failureText } from '../../lib/today.js'
 import { offline } from '../../lib/connection.js'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import UiSelect from '../../components/UiSelect.vue'
@@ -360,7 +362,8 @@ async function copyCode() {
                   <p v-if="runDetail.stop_requested && activeRunStates.has(runDetail.status)" class="host-inline-warning">正在停止，等待电脑确认。</p>
                   <p v-if="runDetail.status === 'uncertain'" class="host-inline-warning">运行状态待确认，暂不接收新任务。</p>
                   <p v-if="runDetail.waiting_reason" class="host-help">{{ runDetail.waiting_reason }}</p>
-                  <p v-if="runMessage" class="host-feedback" :class="runDetail.status === 'succeeded' ? 'success' : ['failed', 'timed_out'].includes(runDetail.status) ? 'error' : ''">{{ runMessage }}</p>
+                  <FailureAdvice v-if="['failed', 'timed_out'].includes(runDetail.status)" :reason="failureText(runDetail, runMessage)" :pending="runDetail.failure_pending" />
+                  <p v-else-if="runMessage" class="host-feedback" :class="runDetail.status === 'succeeded' ? 'success' : ['failed', 'timed_out'].includes(runDetail.status) ? 'error' : ''">{{ runMessage }}</p>
                   <div v-if="runDetail.collection_progress" class="host-progress">
                     <strong>采集进度</strong>
                     <p>{{ runDetail.collection_progress.latest.stage || '任务上报' }}<template v-if="runDetail.collection_progress.latest.page != null"> · 第 {{ runDetail.collection_progress.latest.page }} 页</template><template v-if="runDetail.collection_progress.latest.collected != null"> · 已采集 {{ runDetail.collection_progress.latest.collected }} 条</template><template v-if="runDetail.collection_progress.latest.total != null"> / {{ runDetail.collection_progress.latest.total }} 条</template></p>

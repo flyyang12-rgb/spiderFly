@@ -168,6 +168,7 @@ async def create_app(
     request_id: Annotated[str | None, Form(min_length=16, max_length=100, pattern=r'^[a-zA-Z0-9_-]+$')] = None,
     dependency_decisions: Annotated[str, Form(max_length=60000)] = '[]',
     user: dict = Depends(admin_user),
+    owner_id: Annotated[int | None, Form(gt=0)] = None,
 ) -> dict:
     try:
         clean_description, clean_trigger_type, encoded_config, next_run_at = (
@@ -220,7 +221,7 @@ async def create_app(
                 return JSONResponse({'duplicate_tasks': matches})
         def created_callback(conn, task_id):
             security.write_audit(request, user, 'create_task', target_type='task', target_id=task_id,
-                summary=f'创建任务 {name} 并准备独立 Python 环境', conn=conn)
+                summary=f'创建任务 {name} 并准备独立 Python 环境，负责人 ID {owner_id or user["id"]}', conn=conn)
 
         created = await asyncio.to_thread(
             create_managed_task_bundle,
@@ -236,6 +237,7 @@ async def create_app(
             trigger_config=encoded_config,
             next_run_at=next_run_at,
             target_host_id=target_host_id,
+            owner_id=owner_id,
             enabled=enabled,
             request_id=request_id,
             dependency_decisions=decisions,

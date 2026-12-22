@@ -1,0 +1,125 @@
+"""Headless Edge, isolated controller, no scheduler, external services or real credentials."""
+import secrets
+import socket
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import uvicorn
+from playwright.sync_api import expect, sync_playwright
+from test_runtime import app, case, database, seed
+from app.services import failure_reason
+
+
+def check(browser, url, password):
+    now = database.utc_now()
+    clock = datetime.now(timezone(timedelta(hours=8))).isoformat()
+    fact = "点击日期框后 8 秒内未展开日历"
+    result = fact + "（页面卡顿或弹窗遮挡）"
+    watch_fact = "推广下载中心未刷出报表"
+    with database.transaction() as conn:
+        conn.execute("UPDATE tasks SET archived=1")
+        owner = conn.execute("SELECT id FROM users WHERE username='trend-qa'").fetchone()[0]
+        task = conn.execute("""INSERT INTO tasks(name,script_path,trigger_type,created_by,enabled,created_at,updated_at)
+            VALUES ('日期测试','demo.py','manual',?,1,?,?)""", (owner,now,now)).lastrowid
+        watch = conn.execute("""INSERT INTO automation_watches(owner,app_uuid,name,project,tables_json,synced_at)
+            VALUES (?,'test','报表测试','','[]',?)""",(owner,now)).lastrowid
+        conn.execute("""INSERT INTO automation_jobs VALUES (?,'test',?,?,?,'failed',?,'QA')""",
+                     (watch,clock,clock,clock,'【】任务失败，在【主流程】中第11行：出错：'+watch_fact))
+        assert not conn.execute("SELECT 1 FROM failure_reasons").fetchone()
+    with patch.object(failure_reason.ai_settings,'settings',return_value={'key_configured': True}):
+        failure_reason.refresh_settings()
+        database.execute("""INSERT INTO executions(task_id,status,created_at,started_at,ended_at,stderr)
+            VALUES (?,'failed',?,?,?,?)""",(task,now,now,now,'[09:12:03] RuntimeError: '+fact))
+        context = browser.new_context(viewport={'width':1440,'height':900})
+        assert context.request.post(url+'/api/auth/login',data={'username':'trend-qa','password':password}).ok
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.route('**/api/my-automations/*/jobs/*/logs*',lambda r:r.fulfill(json=dict(logs=[],more=False)))
+        page.route('**/api/my-automations/personal-apps*',lambda r:r.fulfill(json=dict(watches=[])))
+        page.goto(url)
+        def shot(name):
+            page.screenshot(path=case/(name+'.png'),animations='disabled')
+        def bar(text):
+            line = page.locator('.failure-reason strong')
+            expect(line).to_have_text(text,timeout=25000)
+            expect(line).to_have_attribute('title', text)
+            expect(line).to_be_in_viewport()
+            expect(line).to_have_css('white-space','nowrap')
+            expect(page.locator('.reason-pending')).to_have_count(0)
+        cloud = page.locator('.entry').filter(has_text='报表测试')
+        local = page.locator('.entry').filter(has_text='日期测试')
+        expect(cloud.locator('.message')).to_have_text(watch_fact)
+        expect(local.locator('.message')).to_have_text(fact)
+        expect(local.locator('.message em')).to_have_attribute('title',fact)
+        shot('01-home')
+        cloud.click()
+        bar(watch_fact)
+        shot('02-cloud-no-key')
+        page.keyboard.press('Escape')
+        expect(page.locator('.automation-drawer')).to_have_count(0)
+        local.click()
+        expect(page.locator('.task-log .log-error')).to_contain_text(fact)
+        bar(fact)
+        shot('03-python')
+        with patch.object(failure_reason.ai_settings,'model_request',return_value={'choices':[
+            {'finish_reason':'stop','message':{'content':'{"reason":"页面卡顿或弹窗遮挡"}'}}]}) as model:
+            assert failure_reason.process_next()
+            model.assert_called_once()
+        bar(result)
+        expect(page.locator('.task-log .log-error')).to_contain_text(fact)
+        shot('04-async')
+        page.get_by_role('button',name='标记已处理',exact=True).click()
+        expect(page.get_by_text('今日已处理',exact=True)).to_be_visible()
+        expect(page.locator('.failure-reason')).to_have_count(0)
+        shot('05-handled')
+        page.keyboard.press('Escape')
+        expect(page.locator('.task-drawer')).to_have_count(0)
+        # A local recovery is represented by a read-only fixture, never a rerun action.
+        page.route('**/api/issue-recoveries?*', lambda r: r.fulfill(json={'items':[{
+            'source':'yingdao_cloud', 'run_key':f'{watch}:test', 'state':'success', 'id':8, 'ended_at':now}]}))
+        page.reload()
+        page.get_by_role('button',name='最近完成',exact=True).click()
+        cloud.click()
+        expect(page.get_by_text('已在本机重跑成功')).to_be_visible()
+        expect(page.locator('.failure-reason')).to_have_count(0)
+        shot('06-recovered')
+        page.keyboard.press('Escape')
+        expect(page.locator('.automation-drawer')).to_have_count(0)
+        database.execute("""INSERT INTO executions(task_id,status,created_at,started_at,ended_at,stderr)
+            VALUES (?,'failed',?,?,?,'Python 退出码 1')""",(task,now,now,now))
+        page.reload()
+        expect(local.locator('.message')).to_have_text(failure_reason.UNKNOWN)
+        local.click()
+        expect(page.locator('.reason-pending')).to_have_text('正在补充原因…')
+        expect(page.locator('.failure-reason')).to_have_count(0)
+        shot('07-empty-pending')
+        assert not errors, errors
+        context.close()
+
+
+if __name__ == '__main__':
+    print(case,flush=True)
+    password = secrets.token_urlsafe(24)
+    seed(password)
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        server = uvicorn.Server(uvicorn.Config(app,lifespan='off',log_level='error'))
+        thread = threading.Thread(target=lambda: server.run(sockets=[sock]),daemon=True)
+        thread.start()
+        try:
+            for _ in range(100):
+                if server.started:
+                    break
+                time.sleep(.05)
+            assert server.started
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(channel='msedge',headless=True)
+                check(browser, f'http://127.0.0.1:{sock.getsockname()[1]}', password)
+                browser.close()
+            print('PASS seven failure states')
+        finally:
+            server.should_exit = True
+            thread.join(10)
