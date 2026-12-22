@@ -14,10 +14,10 @@ test('旧任务按创建人筛选，待分配和已转交的任务不回退到�
   assert.equal(taskOwnerName({ ...legacy, owner_id: null }), '待分配')
 })
 
-test('只在列表省略和定时计划重复的每日前缀，保留源名称', () => {
-  assert.equal(taskListName(task), '商品评价')
+test('列表与详情保留完整任务名称，不截掉每日前缀', () => {
+  assert.equal(taskListName(task), '每日_商品评价')
   assert.equal(taskListName({ ...task, trigger_type: 'weekly' }), '每日_商品评价')
-  assert.equal(taskListName({ ...task, name: '每日_'}), '每日_')
+  assert.equal(taskListName({ ...task, name: '每日_' }), '每日_')
   assert.equal(task.name, '每日_商品评价')
 })
 

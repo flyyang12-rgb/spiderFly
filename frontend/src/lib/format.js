@@ -31,7 +31,7 @@ export function taskOwnerName(task) {
 }
 
 export function taskListName(task) {
-  return task.trigger_type === 'daily' ? task.name.replace(/^每日_(?=\S)/, '') : task.name
+  return task?.name || ''
 }
 
 export function shortNextRun(task, now) {
