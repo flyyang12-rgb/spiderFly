@@ -88,16 +88,22 @@ def check(browser, url, password):
     page.set_viewport_size({'width': 1500, 'height': 960})
     for state, label in states:
         card = page.locator('.host-card').filter(has_text='QA-'+state)
-        expect(card.locator('.host-facts')).not_to_be_visible()
-        if state in ('ready', 'offline'):
-            expect(card.locator('.host-card-hint')).not_to_be_visible()
-        card.locator('.host-details-toggle').click(timeout=4000)
         expect(card.locator('.ego-state')).to_have_text(label)
+        if state in ('ready', 'offline'):
+            expect(card.locator('.host-card-hint')).to_have_count(0)
+        card.locator('.host-details-toggle').click(timeout=4000)
+        drawer = page.get_by_role('dialog', name='电脑详情')
+        expect(drawer).to_be_visible()
+        expect(drawer.locator('.ego-state')).to_have_text(label)
+        drawer.get_by_role('button', name='关闭电脑详情').click()
+        expect(drawer).to_have_count(0)
     ready = page.locator('.host-card').filter(has_text='QA-ready')
+    ready.locator('.host-details-toggle').click(timeout=4000)
+    drawer = page.get_by_role('dialog', name='电脑详情')
     for width in (1500, 980, 390):
         page.set_viewport_size({"width": width, "height": 920})
-        ready.screenshot(path=case / f'ego-{width}.png')
-        assert page.locator('.host-facts').evaluate_all('(els) => els.every(el => el.scrollWidth <= el.clientWidth+1)')
+        drawer.screenshot(path=case / f'ego-{width}.png')
+        assert drawer.evaluate('(el) => el.scrollWidth <= el.clientWidth+1')
     assert not errors, errors
     context.close()
 
