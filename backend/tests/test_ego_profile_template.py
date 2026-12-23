@@ -46,6 +46,8 @@ class EgoProfileTemplateTests(unittest.TestCase):
         self.assertEqual(self.mod.avatar_index_for("TM_官方店"), 27)
         self.assertEqual(self.mod.avatar_index_for("TB_旗舰店"), 27)
         self.assertEqual(self.mod.avatar_index_for("DY_抖店"), 31)
+        self.assertEqual(self.mod.avatar_index_for("JST_主账号"), 34)
+        self.assertEqual(self.mod.avatar_index_for("WPH_供应商"), 36)
         self.assertEqual(self.mod.avatar_index_for("OTHER_示例"), 33)
 
     def test_empty_or_reserved_profile_name_is_rejected(self):

@@ -39,6 +39,8 @@ PLATFORM_AVATARS = {
     "TM": 27,   # 折纸猫
     "TB": 27,   # 折纸猫
     "DY": 31,   # 折纸狐狸
+    "JST": 34,  # 折纸企鹅
+    "WPH": 36,  # 折纸兔子
 }
 DEFAULT_AVATAR_INDEX = 33  # 折纸熊猫
 PUBLIC_PROFILE_NAME = "PUBLIC_通用"
