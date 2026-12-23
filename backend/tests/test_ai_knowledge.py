@@ -237,3 +237,18 @@ class KnowledgeTests(unittest.TestCase):
             self.assertIn("auto_port()", imported)
             with self.assertRaises(ValueError):
                 module.ingest(source, source / "output")
+
+    def test_ego_profile_knowledge_is_discoverable_with_native_boundary(self):
+        for query in ("Ego 分身怎么命名", "多店防顶号 Ego 模板", "ego-browser 分身怎么自动建"):
+            with self.subTest(query=query):
+                self.assertTrue(knowledge.is_collection_topic(query))
+                rows = knowledge.search(query)["documents"]
+                self.assertEqual(rows[0]["name"], "ego/overview.md")
+                self.assertEqual(rows[0]["library"], "ego")
+                self.assertIn("不走 WSL 沙箱", rows[0]["integration"])
+        self.assertTrue(knowledge.is_reference_question("Ego 分身怎么用？"))
+        boot = knowledge.bootstrap("Ego 分身怎么隔离多店")["documents"]
+        names = [row["name"] for row in boot]
+        self.assertIn("collection_index.md", names)
+        self.assertIn("ego/overview.md", names)
+        self.assertLessEqual(sum(len(row["content"]) for row in boot), 6000)

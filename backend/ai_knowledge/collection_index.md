@@ -14,6 +14,7 @@
 | --- | --- | --- |
 | Scrapling | [概览](scrapling/overview.md) | 已有受控适配，非全部原生能力 |
 | DrissionPage / DP | [概览](drissionpage/overview.md)、[59 篇本地技术文档](drissionpage/catalog.md) | [drissionpage-v1 原生可选方案](drissionpage/runtime.md)，需固定依赖 |
+| Ego Lite | [持久登录态与分身规范](ego/overview.md) | 宿主机原生 Python 模板（`examples/ego_profile_template.py`），不走 WSL 沙箱或 AI 试跑 |
 | Playwright | [动态页面](scrapling/dynamic.md) | 已有浏览器相关能力，以实际工具为准；暂无独立完整专题 |
 
 ## 浏览器连接问题

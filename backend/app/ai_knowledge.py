@@ -26,12 +26,13 @@ ALIASES = (
     ("去重", "重复", "unique", "dedup"),
     ("安装", "依赖", "版本", "install", "modulenotfounderror"),
     ("spider", "爬虫框架", "爬虫引擎"),
+    ("ego", "ego-browser", "分身", "profile", "多店", "顶号", "头像", "handoff"),
 )
 
 
 def is_collection_topic(text: str) -> bool:
     return bool(re.search(
-        r"scrapling|drissionpage|(?<![a-z0-9_])dp(?![a-z0-9_])|chromium|sessionpage|浏览器|调试端口|采集|抓取|爬虫|爬取|翻页|分页|选择器|网页|网站|cookie|xpath|反爬|断点续|fetcher",
+        r"scrapling|drissionpage|(?<![a-z0-9_])dp(?![a-z0-9_])|(?<![a-z0-9_])ego(?![a-z0-9_])|ego-browser|分身|chromium|sessionpage|浏览器|调试端口|采集|抓取|爬虫|爬取|翻页|分页|选择器|网页|网站|cookie|xpath|反爬|断点续|fetcher",
         text or "", re.I,
     ))
 
@@ -45,7 +46,7 @@ def is_reference_question(text: str) -> bool:
     if re.search(r"(?:能不能|能否|是否可以|可以).{0,8}(?:采集|抓取|访问|爬取)", text):
         return False
     return bool(re.search(r"区别|原理|用法|怎么用|如何使用|解释|介绍|讲解|知识库|文档|是什么|是否支持|支持.{0,20}吗|能否|能不能", text, re.I)
-                or (re.search(r"scrapling|drissionpage|(?<![a-z0-9_])dp(?![a-z0-9_])", text, re.I) and re.search(r"怎么|如何|吗|[？?]", text)))
+                or (re.search(r"scrapling|drissionpage|(?<![a-z0-9_])dp(?![a-z0-9_])|(?<![a-z0-9_])ego(?![a-z0-9_])", text, re.I) and re.search(r"怎么|如何|吗|[？?]", text)))
 
 
 def _libraries(query: str) -> set[str]:
@@ -54,6 +55,8 @@ def _libraries(query: str) -> set[str]:
         libraries.add("scrapling")
     if re.search(r"drissionpage|(?<![a-z0-9_])dp(?![a-z0-9_])|sessionpage|chromiumoptions|auto_port|existing_only", query, re.I):
         libraries.add("drissionpage")
+    if re.search(r"(?<![a-z0-9_])ego(?![a-z0-9_])|ego-browser|分身", query, re.I):
+        libraries.add("ego")
     return libraries
 
 
@@ -169,9 +172,9 @@ def search(query: str, *, root: Path = KNOWLEDGE_DIR, limit: int = 4, max_chars:
         return {"query": query, "documents": [], "note": "请输入主题，如翻页、Cookie、自适应选择器。"}
     root = root.resolve()
     libraries = _libraries(query)
-    topical_terms = terms - {"scrapling", "drissionpage", "dp"}
+    topical_terms = terms - {"scrapling", "drissionpage", "dp", "ego"}
     terms = topical_terms or terms
-    direct = _tokens(query) - {"scrapling", "drissionpage", "dp"}
+    direct = _tokens(query) - {"scrapling", "drissionpage", "dp", "ego"}
     ranked = []
     for path in _paths(root):
         content = path.read_text(encoding="utf-8")
