@@ -21,11 +21,11 @@ test('列表与详情保留完整任务名称，不截掉每日前缀', () => {
   assert.equal(task.name, '每日_商品评价')
 })
 
-test('按北京时间显示下次执行，周月和跨年日期不省略', () => {
+test('按北京时间统一以日期+时刻显示下次执行，跨年保留年份', () => {
   const now = Date.parse('2026-12-31T15:59:59Z')
   const plan = { ...task, next_run_at: '2026-12-31T23:00:00Z' }
-  assert.equal(shortNextRun(plan, now), '明天')
-  assert.equal(shortNextRun(plan, now + 2000), '今天')
+  assert.equal(shortNextRun(plan, now), '2027-01-01 07:00')
+  assert.equal(shortNextRun(plan, now + 2000), '01-01 07:00')
   assert.equal(shortNextRun({ ...plan, trigger_type: 'weekly' }, now), '2027-01-01 07:00')
   assert.equal(shortNextRun({ ...plan, trigger_type: 'monthly' }, now + 2000), '01-01 07:00')
   assert.equal(shortNextRun({ ...plan, trigger_type: 'manual' }, now), '')

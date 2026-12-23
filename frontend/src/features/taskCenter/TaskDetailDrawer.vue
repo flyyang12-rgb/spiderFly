@@ -6,6 +6,7 @@ import { compactTime, formatDuration, formatTime, programStatusLabel, publicTabl
   sourceLabel, tableLabel, taskOwnerName, timestampOf } from '../../lib/format'
 import { useWorkspaceContext } from '../../workspace/context'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
+import EgoAvatar from '../../components/EgoAvatar.vue'
 import HarnessIcon from '../localAutomations/HarnessIcon.vue'
 import TaskHostStatus from './TaskHostStatus.vue'
 import TaskRunLog from './TaskRunLog.vue'
@@ -277,6 +278,14 @@ onBeforeUnmount(() => {
           <dl class="meta-card">
             <dt>执行电脑</dt>
             <dd><TaskHostStatus :task="task" inline /></dd>
+            <dt>Ego 账号</dt>
+            <dd v-if="task.ego_profiles?.length" class="ego-detail-list">
+              <span v-for="name in task.ego_profiles" :key="name" class="ego-detail-chip">
+                <EgoAvatar :name="name" :size="16" />
+                <span>{{ name }}</span>
+              </span>
+            </dd>
+            <dd v-else class="meta-empty">-</dd>
             <dt>执行程序</dt>
             <dd>{{ task.project_entry || task.script_filename || '—' }}</dd>
             <template v-if="!task.target_host_id && task.environment_status && task.environment_status !== 'ready'">
@@ -435,6 +444,12 @@ onBeforeUnmount(() => {
 .record .plain:hover { text-decoration: underline; text-underline-offset: 3px; }
 .related-tables { display: flex; flex-wrap: wrap; gap: 4px 8px; }
 .related-tables span { user-select: all; max-width: 100%; font-family: Consolas, "SFMono-Regular", monospace; font-size: 13px; color: #2a4034; }
+.ego-detail-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.ego-detail-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px 2px 5px; border-radius: 999px; background: #eef4f0; border: 1px solid #d7e5dc;
+  color: #1f3b2c; font-size: 12.5px; line-height: 20px;
+}
 .task-detail-body dt, .detail-heading span, .restricted { color: var(--muted); font-size: 13px; }
 .detail-heading { margin-bottom: 10px; }
 .load-error { padding: 12px 16px; border: 1px solid #f2d2cc; border-radius: 10px; color: #a53c25; background: #fff6f4; font-size: 13px; overflow-wrap: anywhere; }

@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from .. import database, project_archive, project_packages
 from ..collection_progress import feed_progress, progress_view
 from ..config import DATA_DIR, SERVER_URL
+from ..ego_profiles import decode_ego_profiles, encode_ego_profiles
 from . import failure_reason
 
 PROTOCOL_VERSION = 1
@@ -184,6 +185,8 @@ def init_tables() -> None:
             conn.execute("ALTER TABLE remote_runs ADD COLUMN notification_error TEXT NOT NULL DEFAULT ''")
         if "controller_url" not in columns:
             conn.execute("ALTER TABLE remote_runs ADD COLUMN controller_url TEXT NOT NULL DEFAULT ''")
+        if "ego_profiles" not in columns:
+            conn.execute("ALTER TABLE remote_runs ADD COLUMN ego_profiles TEXT NOT NULL DEFAULT '[]'")
         from .. import remote_maintenance
         remote_maintenance.init_tables(conn)
 
@@ -495,6 +498,7 @@ def _run_row(conn, run_id: int, host_id: int | None = None) -> dict:
 def public_run(conn, run: dict) -> dict:
     private = {"script", "requirements", "request_id", "notify_on_failure", "notification_status", "notification_error"}
     item = {key: value for key, value in run.items() if key not in private}
+    item["ego_profiles"] = decode_ego_profiles(item.get("ego_profiles"))
     item["collection_progress"] = progress_view(item.get("collection_progress"))
     host = host_row(conn, run["host_id"], include_deleted=True)
     item["host_name"] = host["name"]
@@ -587,17 +591,19 @@ def create_run_in_transaction(conn, host_id: int, task_id: int, request_id: str,
         from .interval_schedules import ensure_schema, refresh
         ensure_schema(conn)
         refresh(conn, task, database.utc_now())
+    task_ego_profiles = encode_ego_profiles(decode_ego_profiles(dict(task).get("ego_profiles")))
     cursor = conn.execute(
             """INSERT INTO remote_runs(host_id,task_id,task_name,requested_by,request_id,
                trigger_source,scheduled_for,
                code_version_id,version_sequence,script,requirements,package_hash,timeout_seconds,
-               notify_on_failure,notification_status,controller_url,created_at,project_digest,project_entry)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,'disabled',?,?,?,?)""",
+               notify_on_failure,notification_status,controller_url,created_at,project_digest,project_entry,ego_profiles)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,'disabled',?,?,?,?,?)""",
             (host_id, task_id, task["name"], actor["id"], request_id,
              trigger_source, scheduled_for,
              version_id, sequence, script, requirements, digest,
              task["timeout_seconds"], controller_url[:2000],
-             database.utc_now(), project["digest"] if project else None, project["entry"] if project else None),
+             database.utc_now(), project["digest"] if project else None, project["entry"] if project else None,
+             task_ego_profiles),
     )
     _audit(conn, actor, "remote_run_create", host_id, f"分发任务 {task_id}，远程运行 {cursor.lastrowid}")
     return public_run(conn, _run_row(conn, cursor.lastrowid))
@@ -766,14 +772,16 @@ def package(host_id: int, run_id: int) -> dict:
         run = _leased_package(conn, host_id, run_id)
         if run is None:
             return {"stop_requested": True}
+        ego_profiles = decode_ego_profiles(run.get("ego_profiles"))
+        extra = {"ego_profiles": ego_profiles} if ego_profiles else {}
         if run["project_digest"]:
             row = conn.execute("SELECT length(content) FROM remote_project_archives WHERE digest=?",
                                (run["project_digest"],)).fetchone()
             if row is None:
                 raise HTTPException(409, "冻结的项目包不存在")
             return {"project": {"digest": run["project_digest"], "entry": run["project_entry"], "size": row[0]},
-                    "requirements": run["requirements"], "package_hash": run["package_hash"]}
-        return {key: run[key] for key in ("script", "requirements", "package_hash")}
+                    "requirements": run["requirements"], "package_hash": run["package_hash"], **extra}
+        return {key: run[key] for key in ("script", "requirements", "package_hash")} | extra
 
 
 def project_content(host_id: int, run_id: int) -> bytes:

@@ -654,6 +654,7 @@ def create_managed_task_bundle(
     trigger_config: str = "{}",
     next_run_at: str | None = None,
     target_host_id: int | None = None,
+    ego_profiles: str = "[]",
     owner_id: int | None = None,
     enabled: bool = True,
     request_id: str | None = None,
@@ -678,6 +679,7 @@ def create_managed_task_bundle(
             task_trigger_config=trigger_config,
             task_next_run_at=next_run_at,
             task_target_host_id=target_host_id,
+            task_ego_profiles=ego_profiles,
             owner_id=owner_id,
             task_enabled=enabled,
             request_id=request_id,
@@ -702,6 +704,7 @@ def _create_managed_app_locked(
     task_trigger_config: str = "{}",
     task_next_run_at: str | None = None,
     task_target_host_id: int | None = None,
+    task_ego_profiles: str = "[]",
     owner_id: int | None = None,
     task_enabled: bool = True,
     request_id: str | None = None,
@@ -732,6 +735,7 @@ def _create_managed_app_locked(
         'description': task_description, 'trigger_type': task_trigger_type,
         'trigger_config': json.loads(task_trigger_config), 'enabled': task_enabled,
         'target_host_id': task_target_host_id,
+        **({'ego_profiles': json.loads(task_ego_profiles)} if task_ego_profiles and task_ego_profiles != '[]' else {}),
         **({'owner_id': owner_id} if owner_id is not None else {}),
         'dependency_decisions': dependency_decisions or [],
         **({'project_entry': project['entry'], 'project_digest': project['digest']} if project else {}),
@@ -877,10 +881,10 @@ def _create_managed_app_locked(
                     """
                     INSERT INTO tasks (
                         name, description, app_id, app_name, script_path, python_path,
-                        enabled, trigger_type, trigger_config, target_host_id, next_run_at,
+                        enabled, trigger_type, trigger_config, target_host_id, ego_profiles, next_run_at,
                         timeout_seconds, notify_on_success, notify_on_failure, failure_screenshot,
                         owner_id, created_by, updated_by, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         name,
@@ -892,6 +896,7 @@ def _create_managed_app_locked(
                         task_trigger_type,
                         task_trigger_config,
                         task_target_host_id,
+                        task_ego_profiles or "[]",
                         task_next_run_at,
                         DEFAULT_TASK_TIMEOUT_SECONDS,
                         0, 0, 0,  # Legacy notification columns remain inactive.

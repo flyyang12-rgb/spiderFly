@@ -6,6 +6,7 @@ import FieldHelp from '../../components/FieldHelp.vue'
 import UiSelect from '../../components/UiSelect.vue'
 import { computed } from 'vue'
 import TaskOwnerSelect from './TaskOwnerSelect.vue'
+import TaskEgoPicker from './TaskEgoPicker.vue'
 import PlanFields from '../schedule/PlanFields.vue'
 
 const props = defineProps({
@@ -77,6 +78,7 @@ const computerHint = computed(() => {
       </UiSelect>
       <small v-if="computerHint">{{ computerHint }}</small>
     </label>
+    <TaskEgoPicker v-model="form.ego_profiles" :disabled="disabled" />
     <PlanFields :form="form" :creating="creating" :enabled="form.enabled" :remote="Boolean(form.target_host_id)" :disabled="disabled" :identity="identity" @unauthorized="emit('unauthorized')" />
     <div class="editor-enable-row">
       <span>启用任务</span>

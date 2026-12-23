@@ -18,6 +18,7 @@ from .config import (
     WORK_DIR,
 )
 from .database import TASK_EXECUTION_STATUS_SQL, append_execution_output, execute, fetch_one, transaction, utc_now
+from .ego_profiles import decode_ego_profiles, ego_runtime_env
 from .execution_results import (
     ExecutionWorkspace,
     ResolvedOutcome,
@@ -144,6 +145,7 @@ def _runtime_environment(
     execution_id: int | None = None,
     work_dir: Path | None = None,
     template_file: Path | None = None,
+    ego_profiles: list[str] | None = None,
 ) -> dict[str, str]:
     port = MANAGED_BROWSER_PORT
     if type(port) is not int or not 1024 <= port <= 65535:
@@ -179,6 +181,7 @@ def _runtime_environment(
         )
     if template_file is not None:
         environment["SPIDERFLY_TEMPLATE_FILE"] = str(template_file)
+    environment.update(ego_runtime_env(ego_profiles))
     return environment
 
 
@@ -424,6 +427,7 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
             execution_id,
             public_work_dir,
             staged_template,
+            ego_profiles=decode_ego_profiles(task.get("ego_profiles")),
         )
         if project:
             # A nested entry can import both its siblings and modules at the project root.

@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from typing import Annotated
 from .. import project_packages, security
 from ..database import fetch_all, transaction
+from ..ego_profiles import encode_ego_profiles, normalize_ego_profiles
 from ..environments import (
     MAX_SCRIPT_BYTES,
     MAX_TEMPLATE_BYTES,
@@ -163,6 +164,7 @@ async def create_app(
     trigger_type: Annotated[str, Form()] = "manual",
     trigger_config: Annotated[str, Form()] = "{}",
     target_host_id: Annotated[int | None, Form()] = None,
+    ego_profiles: Annotated[str, Form()] = "[]",
     enabled: Annotated[bool, Form()] = True,
     warn_duplicates: Annotated[bool, Form()] = False,
     request_id: Annotated[str | None, Form(min_length=16, max_length=100, pattern=r'^[a-zA-Z0-9_-]+$')] = None,
@@ -176,6 +178,7 @@ async def create_app(
                 description, trigger_type, trigger_config, enabled
             )
         )
+        encoded_ego_profiles = encode_ego_profiles(normalize_ego_profiles(ego_profiles))
         if clean_trigger_type == "cron" and target_host_id is not None:
             raise ValueError("Cron 首版仅支持主控本机，请选择主控本机")
     except ValueError as exc:
@@ -237,6 +240,7 @@ async def create_app(
             trigger_config=encoded_config,
             next_run_at=next_run_at,
             target_host_id=target_host_id,
+            ego_profiles=encoded_ego_profiles,
             owner_id=owner_id,
             enabled=enabled,
             request_id=request_id,

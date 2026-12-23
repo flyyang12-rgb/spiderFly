@@ -304,6 +304,19 @@ def init_db() -> None:
                 FOREIGN KEY(updated_by) REFERENCES users(id) ON DELETE SET NULL
             );
 
+            CREATE TABLE IF NOT EXISTS ego_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                shop_name TEXT NOT NULL DEFAULT '',
+                username TEXT NOT NULL DEFAULT '',
+                password TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS tasks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL UNIQUE,
@@ -316,6 +329,7 @@ def init_db() -> None:
                 trigger_type TEXT NOT NULL DEFAULT 'manual',
                 trigger_config TEXT NOT NULL DEFAULT '{}',
                 target_host_id INTEGER,
+                ego_profiles TEXT NOT NULL DEFAULT '[]',
                 next_run_at TEXT,
                 last_triggered_at TEXT,
                 timeout_seconds INTEGER NOT NULL DEFAULT 600,
@@ -441,6 +455,7 @@ def init_db() -> None:
             "trigger_type": "ALTER TABLE tasks ADD COLUMN trigger_type TEXT NOT NULL DEFAULT 'manual'",
             "trigger_config": "ALTER TABLE tasks ADD COLUMN trigger_config TEXT NOT NULL DEFAULT '{}'",
             "target_host_id": "ALTER TABLE tasks ADD COLUMN target_host_id INTEGER",
+            "ego_profiles": "ALTER TABLE tasks ADD COLUMN ego_profiles TEXT NOT NULL DEFAULT '[]'",
             "next_run_at": "ALTER TABLE tasks ADD COLUMN next_run_at TEXT",
             "last_triggered_at": "ALTER TABLE tasks ADD COLUMN last_triggered_at TEXT",
             "archived": "ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",

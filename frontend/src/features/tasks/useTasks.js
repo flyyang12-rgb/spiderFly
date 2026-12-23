@@ -15,6 +15,7 @@ function taskSettings(task) {
     timeout_seconds: task.timeout_seconds ?? 600,
     enabled: Boolean(task.enabled),
     target_host_id: task.target_host_id ?? null,
+    ego_profiles: [...(task.ego_profiles || [])],
     trigger_type: task.trigger_type, trigger_config: task.trigger_config || {},
   }, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)))
@@ -44,6 +45,7 @@ export function createTasksState() {
     interval_value: 30,
     interval_unit: 'minutes',
     target_host_id: '',
+    ego_profiles: [],
     daily_time: '09:00',
     weekly_days: [1],
     weekly_time: '09:00',
@@ -112,7 +114,7 @@ export function useTasks({
     editingTask.value = null
     deletingTask.value = null
     resetFilters()
-    Object.assign(taskForm, { name: '', description: '', app_id: '', target_host_id: '', ...emptyPlan() })
+    Object.assign(taskForm, { name: '', description: '', app_id: '', target_host_id: '', ego_profiles: [], ...emptyPlan() })
   }
   const manualTasks = computed(() =>
     tasks.value.filter((task) => task.enabled && task.trigger_type === 'manual'),
@@ -180,6 +182,7 @@ export function useTasks({
         ? task.trigger_type
         : 'manual',
       target_host_id: task.target_host_id ? String(task.target_host_id) : '',
+      ego_profiles: [...(task.ego_profiles || [])],
       interval_value: config.value ?? 30,
       interval_unit: config.unit || 'minutes',
       daily_time: config.time || '09:00',
@@ -219,6 +222,7 @@ export function useTasks({
       enabled: taskForm.enabled,
       trigger_type: taskForm.trigger_type,
       trigger_config: triggerConfig(taskForm),
+      ego_profiles: [...(taskForm.ego_profiles || [])],
     }
     if (isAdmin.value) payload.target_host_id = taskForm.target_host_id ? Number(taskForm.target_host_id) : null
     if (editingTask.value) payload.version = editingTask.value.version

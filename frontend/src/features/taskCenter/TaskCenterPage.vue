@@ -85,7 +85,7 @@ const rows = computed(() => {
   const items = []
   for (const task of ownerTasks.value) {
     if (targetFilter.value !== 'all' && String(task.target_host_id || 'local') !== targetFilter.value) continue
-    if (query && ![task.name, ...info(task).tables].some(t => t.toLowerCase().includes(query))) continue
+    if (query && ![task.name, ...info(task).tables, ...(task.ego_profiles || [])].some(t => t.toLowerCase().includes(query))) continue
     if (errorsOnly.value && !info(task).issue) continue
     if (filters.trigger_type !== 'all' && task.trigger_type !== filters.trigger_type) continue
     if (filters.enabled !== 'all' && Boolean(task.enabled) !== (filters.enabled === 'enabled')) continue
@@ -141,7 +141,7 @@ watch(me, (user, previous) => {
     <PlanToolbar v-model:tab="filters.enabled" v-model:query="filters.name" :tabs="tabs" tab-label="启用状态"
       :periods="periods" :period="filters.trigger_type" :errors-only="errorsOnly"
       :issue-count="today.ready ? issueCount : undefined"
-      placeholder="搜索任务名称或表名" :refreshing="refreshBusy"
+      placeholder="搜索任务名称、表名或 Ego" :refreshing="refreshBusy"
       @period="setPeriod" @issues="errorsOnly ? setPeriod('all') : showIssues()" @refresh="refreshAll">
       <template #before-search>
         <label class="mine-filter"><input v-model="mine" type="checkbox">只看我的</label>

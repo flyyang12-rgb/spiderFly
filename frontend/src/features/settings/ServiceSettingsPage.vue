@@ -3,8 +3,9 @@ import { ref, watch } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
 import AiSettings from '../../AiSettings.vue'
 import MembersPage from '../members/MembersPage.vue'
+import EgoProfilesPanel from './EgoProfilesPanel.vue'
 const emit = defineEmits(['session-expired'])
-const { isSuperAdmin, me } = useWorkspaceContext()
+const { isAdmin, isSuperAdmin, me } = useWorkspaceContext()
 const instanceGeneration = ref(0)
 const aiConfigOpen = ref(false)
 watch(me, (next, previous) => {
@@ -16,8 +17,9 @@ watch(me, (next, previous) => {
 </script>
 <template>
   <section class="view-stack service-settings-page">
-    <MembersPage />
-    <section v-if="!aiConfigOpen" class="panel ai-collapse-card" aria-label="AI 模型与密钥配置">
+    <MembersPage v-if="isAdmin" />
+    <EgoProfilesPanel />
+    <section v-if="isAdmin && !aiConfigOpen" class="panel ai-collapse-card" aria-label="AI 模型与密钥配置">
       <div class="ai-collapse-copy">
         <div class="ai-collapse-title">
           <h2>AI 模型与密钥配置</h2>
@@ -30,7 +32,7 @@ watch(me, (next, previous) => {
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
       </button>
     </section>
-    <AiSettings v-else :key="instanceGeneration" :can-edit="isSuperAdmin" collapsible @collapse="aiConfigOpen = false" @session-expired="emit('session-expired')" />
+    <AiSettings v-else-if="isAdmin" :key="instanceGeneration" :can-edit="isSuperAdmin" collapsible @collapse="aiConfigOpen = false" @session-expired="emit('session-expired')" />
   </section>
 </template>
 <style scoped>

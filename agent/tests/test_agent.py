@@ -182,6 +182,16 @@ class WorkerTests(TemporaryJournal):
             worker.run()
         self.assertEqual(self.outcome()["status"], "succeeded")
 
+    def test_remote_run_injects_bound_ego_profiles(self):
+        worker = self.make_worker(
+            "import json, os\n"
+            "assert os.environ['SPIDERFLY_EGO_PROFILE'] == 'JD_自营'\n"
+            "assert json.loads(os.environ['SPIDERFLY_EGO_PROFILES']) == ['JD_自营']\n"
+        )
+        worker.api.request.return_value["ego_profiles"] = ["JD_自营"]
+        worker.run()
+        self.assertEqual(self.outcome()["status"], "succeeded")
+
     def make_worker(self, script: str, *, timeout=10, requirements=""):
         run = {**self.run_info, "timeout_seconds": timeout, "package_hash": package_hash(script, requirements)}
         self.journal.claim(run)

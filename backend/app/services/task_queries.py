@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from fastapi import HTTPException
 from ..database import fetch_one
+from ..ego_profiles import decode_ego_profiles
 from ..environments import active_environment_revision, runtime_ready
 from ..scheduling import (
     compute_next_run,
@@ -96,6 +97,7 @@ def _public_task(task: dict, *, hosts: dict | None = None) -> dict:
     item = dict(task)
     item["owner_id"] = item.pop("active_owner_id", item.get("owner_id") or item.get("created_by"))
     item["trigger_config"] = decode_trigger_config(item.get("trigger_config"))
+    item["ego_profiles"] = decode_ego_profiles(item.get("ego_profiles"))
     from ..project_packages import for_app
     from ..database import connection
     with connection() as conn:

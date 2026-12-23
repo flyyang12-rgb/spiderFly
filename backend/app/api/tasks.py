@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .. import security
 from ..services import host_dispatch
 from ..database import TASK_EXECUTION_STATUS_SQL, connection, fetch_one, table_exists, transaction, utc_now
+from ..ego_profiles import encode_ego_profiles
 from ..environments import app_runtime, delete_task_bundle
 from ..scheduling import decode_trigger_config
 from ..schemas import TaskPatch, TaskPayload
@@ -124,10 +125,10 @@ def create_task(
                 """
                 INSERT INTO tasks (
                     name, description, app_id, app_name, script_path, python_path,
-                    enabled, trigger_type, trigger_config, target_host_id, next_run_at,
+                    enabled, trigger_type, trigger_config, target_host_id, ego_profiles, next_run_at,
                     timeout_seconds, notify_on_success, notify_on_failure, failure_screenshot,
                     owner_id, created_by, updated_by, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload.name,
@@ -140,6 +141,7 @@ def create_task(
                     payload.trigger_type,
                     trigger_config,
                     payload.target_host_id,
+                    encode_ego_profiles(payload.ego_profiles),
                     next_run_at,
                     payload.timeout_seconds,
                     0, 0, 0,  # Compatibility columns in existing task databases.
@@ -249,6 +251,8 @@ def update_task(
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    if "ego_profiles" in values:
+        values["ego_profiles"] = encode_ego_profiles(values["ego_profiles"])
     values.update(
         {
             "app_id": final_app_id,

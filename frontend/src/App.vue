@@ -73,6 +73,7 @@ const navIcons = {
   overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   tasks: 'M8 5h13 M8 12h13 M8 19h13 M3 5h.01 M3 12h.01 M3 19h.01',
   runtime: 'M9 5l10 7-10 7z M4 5v14',
+  services: 'M4 7h16 M4 17h16 M8 4v6 M16 14v6',
   management: 'M4 7h16 M4 17h16 M8 4v6 M16 14v6',
 }
 watch(me, (user) => {
@@ -228,7 +229,7 @@ function closeAccountMenu(event) {
 
         <RunHistoryPage v-else-if="view === 'runtime' || (view === 'management' && managementTab === 'runtime' && isAdmin)" />
 
-        <ServiceSettingsPage v-else-if="view === 'management' && managementTab === 'services' && isAdmin" :key="me.id" @session-expired="handleSessionExpired" />
+        <ServiceSettingsPage v-else-if="(view === 'management' && managementTab === 'services' && isAdmin) || (view === 'services' && !isAdmin)" :key="me.id" @session-expired="handleSessionExpired" />
 
         <HostsPage v-else-if="view === 'management' && managementTab === 'hosts' && isAdmin" :open-run-id="remoteRunTarget" @run-opened="clearRemoteRunTarget" />
       </div>

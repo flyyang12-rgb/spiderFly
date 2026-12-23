@@ -1,6 +1,7 @@
 """One frozen Python package, one owned process tree, one durable outcome."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import queue
@@ -79,6 +80,7 @@ class Worker(threading.Thread):
         self.stop_event = threading.Event()
         self.observer = observer
         self.deadline = 0.0
+        self.ego_profiles: list[str] = []
         self.work = self.root / "runs" / str(self.run_id)
         self.artifacts = self.work / "artifacts"
 
@@ -105,6 +107,10 @@ class Worker(threading.Thread):
                     "SPIDERFLY_EXECUTION_ID": str(self.run_id),
                     "SPIDERFLY_ARTIFACT_DIR": str(self.artifacts),
                     "SPIDERFLY_RESULT_FILE": str(self.artifacts / "result.json")})
+        if self.ego_profiles:
+            env["SPIDERFLY_EGO_PROFILES"] = json.dumps(self.ego_profiles, ensure_ascii=False)
+            if len(self.ego_profiles) == 1:
+                env["SPIDERFLY_EGO_PROFILE"] = self.ego_profiles[0]
         return env
 
     def command(self, command: list[str], *, project_root: Path | None = None) -> int:
@@ -305,6 +311,11 @@ class Worker(threading.Thread):
             package = self.api.request("GET", f"/api/agent/runs/{self.run_id}/package")
             if package.get("stop_requested") is True:
                 raise Interrupted("cancelled")
+            self.ego_profiles = [
+                item.strip()
+                for item in (package.get("ego_profiles") or [])
+                if isinstance(item, str) and item.strip()
+            ]
             requirements = package["requirements"]
             project = package.get("project")
             if project is not None:

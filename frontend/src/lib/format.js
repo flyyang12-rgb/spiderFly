@@ -40,10 +40,6 @@ export function shortNextRun(task, now) {
   const date = shanghaiDateKey(task.next_run_at)
   const today = shanghaiDateKey(now)
   const clock = formatClock(task.next_run_at)
-  if (task.trigger_type === 'daily' && clock === task.trigger_config?.time) {
-    if (date === today) return '今天'
-    if (date === shanghaiDateKey(now + 86400000)) return '明天'
-  }
   return (date.slice(0, 4) === today.slice(0, 4) ? date.slice(5) : date) + ' ' + clock
 }
 
@@ -177,6 +173,9 @@ export function auditActionLabel(action) {
     rebuild_app: '修复运行环境',
     rebuild_environment: '修复运行环境',
     create_user: '创建成员',
+    create_ego_profile: '新增 Ego 账号',
+    update_ego_profile: '修改 Ego 账号',
+    delete_ego_profile: '删除 Ego 账号',
     agent_upgrade: '发起 Agent 升级',
     agent_upgrade_succeeded: 'Agent 升级成功',
     agent_upgrade_failed: 'Agent 升级失败',
@@ -272,6 +271,7 @@ export function auditTarget(item) {
   if (!type) return '—'
   const labels = {
     agent_host: '宿主机', execution: '运行记录', task: '任务', app: '程序', user: '成员',
+    ego_profile: 'Ego 账号',
     ai: '模型配置', ai_thread: 'AI 对话', local_automation: '本机自动化',
   }
   const name = Object.hasOwn(labels, type) ? labels[type] : type

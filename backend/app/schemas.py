@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from .config import DEFAULT_TASK_TIMEOUT_SECONDS
+from .ego_profiles import normalize_ego_profiles
 
 
 class LoginPayload(BaseModel):
@@ -50,8 +51,14 @@ class TaskPayload(BaseModel):
     trigger_type: Literal["manual", "interval", "daily", "weekly", "monthly", "cron"] = "manual"
     trigger_config: dict[str, Any] = Field(default_factory=dict)
     target_host_id: int | None = Field(default=None, ge=1)
+    ego_profiles: list[str] = Field(default_factory=list)
     enabled: bool = True
     timeout_seconds: int = Field(default=DEFAULT_TASK_TIMEOUT_SECONDS, ge=0, le=604800)
+
+    @field_validator("ego_profiles", mode="before")
+    @classmethod
+    def check_ego_profiles(cls, value: Any) -> list[str]:
+        return normalize_ego_profiles(value)
 
     @field_validator("name")
     @classmethod
@@ -80,6 +87,7 @@ class TaskPatch(BaseModel):
     trigger_type: Literal["manual", "interval", "daily", "weekly", "monthly", "cron"] | None = None
     trigger_config: dict[str, Any] | None = None
     target_host_id: int | None = Field(default=None, ge=1)
+    ego_profiles: list[str] | None = None
     enabled: bool | None = None
     timeout_seconds: int | None = Field(default=None, ge=0, le=604800)
     version: int | None = Field(default=None, ge=1)
@@ -91,6 +99,13 @@ class TaskPatch(BaseModel):
         if value is None and info.field_name != "target_host_id":
             raise ValueError("修改字段不能为 null；不修改的字段请省略")
         return value
+
+    @field_validator("ego_profiles", mode="before")
+    @classmethod
+    def check_optional_ego_profiles(cls, value: Any) -> list[str] | None:
+        if value is None:
+            return None
+        return normalize_ego_profiles(value)
 
     @field_validator("name")
     @classmethod

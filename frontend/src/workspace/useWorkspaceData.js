@@ -59,6 +59,7 @@ export function useWorkspaceData({
   resetCreateSession,
   resetExecutionSession,
   resetTaskSession,
+  resetEgoProfiles,
 }) {
   let toastTimer = 0
   const toastQueue = []
@@ -85,7 +86,12 @@ export function useWorkspaceData({
     baseNavItems[0],
     baseNavItems[1],
     { id: 'local-automations', label: '影刀看板', mark: 'L' },
-    ...(isAdmin.value ? adminNavItems : [{ id: 'runtime', label: '运行记录', mark: 'R' }]),
+    ...(isAdmin.value
+      ? adminNavItems
+      : [
+          { id: 'runtime', label: '运行记录', mark: 'R' },
+          { id: 'services', label: '管理配置', mark: 'S' },
+        ]),
   ])
 
   const pageTitle = computed(
@@ -139,6 +145,7 @@ export function useWorkspaceData({
     resetCreateSession?.()
     resetExecutionSession?.()
     resetTaskSession?.()
+    resetEgoProfiles?.()
     createObjectOpen.value = false
     tasksLoaded.value = false
     tasksLoadError.value = ''
@@ -290,8 +297,9 @@ export function useWorkspaceData({
     if (target === 'management' && tab === 'apps') { openCreate({ preserveDraft: true }); return }
     if (target === 'management' && !isAdmin.value) {
       if (tab === 'runtime') { view.value = 'runtime'; return }
+      if (tab === 'services') { view.value = 'services'; return }
       view.value = 'overview'
-      showToast('error', '此区域仅管理员可用', '普通成员可使用工作台、Python 任务、影刀看板和运行记录')
+      showToast('error', '此区域仅管理员可用', '普通成员可使用工作台、Python 任务、影刀看板、运行记录和管理配置')
       return
     }
     if (target === 'management' && managementTabs.some((item) => item.id === tab)) managementTab.value = tab

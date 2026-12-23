@@ -9,6 +9,7 @@ import { useRunFeedback } from '../features/executions/useRunFeedback'
 import { createTasksState, useTasks } from '../features/tasks/useTasks'
 import { createMembersState, useMembers } from '../features/members/useMembers'
 import { createAppsState, useApps } from '../features/apps/useApps'
+import { createEgoProfilesState, useEgoProfiles } from '../features/settings/useEgoProfiles'
 import { createWorkspaceDataState, useWorkspaceData } from './useWorkspaceData'
 
 export function useWorkspace() {
@@ -17,6 +18,7 @@ export function useWorkspace() {
   const tasksState = createTasksState()
   const membersState = createMembersState()
   const appsState = createAppsState()
+  const egoProfilesState = createEgoProfilesState()
   const workspaceState = createWorkspaceDataState()
 
   const auth = useAuth({
@@ -117,6 +119,15 @@ export function useWorkspace() {
     handleSessionExpired: (...args) => workspace.handleSessionExpired(...args),
   })
 
+  const egoProfiles = useEgoProfiles({
+    egoProfiles: egoProfilesState.egoProfiles,
+    egoProfilesLoaded: egoProfilesState.egoProfilesLoaded,
+    egoProfilesLoading: egoProfilesState.egoProfilesLoading,
+    handleSessionExpired: (...args) => workspace.handleSessionExpired(...args),
+    me: authState.me,
+    showToast: (...args) => workspace.showToast(...args),
+  })
+
   const workspace = useWorkspaceData({
     activeExecutions: executions.activeExecutions,
     aiOpen: appsState.aiOpen,
@@ -154,6 +165,7 @@ export function useWorkspace() {
     resetCreateSession: (...args) => apps.resetCreateSession(...args),
     resetExecutionSession: (...args) => executions.resetExecutionSession(...args),
     resetTaskSession: (...args) => tasks.resetTaskSession(...args),
+    resetEgoProfiles: (...args) => egoProfiles.resetEgoProfiles(...args),
   })
 
   const runFeedback = useRunFeedback({
@@ -198,6 +210,8 @@ export function useWorkspace() {
     ...members,
     ...appsState,
     ...apps,
+    ...egoProfilesState,
+    ...egoProfiles,
     ...workspaceState,
     ...workspace,
   }

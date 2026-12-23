@@ -6,13 +6,14 @@ function emptyForm() {
   return { name: '', name_from_file: false, description: '', requirements_text: '', requirements_filename: '', script: null, project_entry: '', project_entries: [], project_loading: false,
     dependency_decisions: [], dependency_status: '',
     enabled: true,
-    ...emptyPlan(), target_host_id: '', owner_id: '' }
+    ...emptyPlan(), target_host_id: '', ego_profiles: [], owner_id: '' }
 }
 
 export function hasTaskDraft(form) {
   const defaults = emptyForm()
   // Ignore transient analysis state and panels the user only expanded.
   return Boolean(form.script || form.name.trim() || form.description.trim() || form.requirements_text.trim()
+    || form.ego_profiles?.length
     || ['target_host_id', 'owner_id', 'trigger_type', 'enabled']
       .some(key => form[key] !== defaults[key]))
 }
@@ -185,6 +186,7 @@ export function useApps({ aiOpen, aiSourceThread, aiTaskId, appForm, tasks, task
     form.append('trigger_type', plan.trigger_type)
     form.append('trigger_config', JSON.stringify(plan.trigger_config))
     if (appForm.target_host_id) form.append('target_host_id', appForm.target_host_id)
+    if (appForm.ego_profiles?.length) form.append('ego_profiles', JSON.stringify(appForm.ego_profiles))
     form.append('enabled', String(appForm.enabled))
     form.append(project ? 'project_archive' : 'script', appForm.script)
     if (project) form.append('project_entry', appForm.project_entry)
