@@ -13,6 +13,8 @@ export function egoPlatform(name) {
   const prefix = String(name || '').trim().split(/[_\-\s]/)[0].toUpperCase()
   if (prefix === 'JD') return { code: 'JD', kind: 'jd' }
   if (prefix === 'PDD') return { code: 'PDD', kind: 'pdd' }
+  if (prefix === 'WPH' || prefix === 'VIP') return { code: 'WPH', kind: 'wph' }
+  if (prefix === 'JST') return { code: 'JST', kind: 'jst' }
   if (prefix === 'TM' || prefix === 'TB') return { code: prefix, kind: 'tm' }
   if (prefix === 'DY') return { code: 'DY', kind: 'dy' }
   if (prefix === 'PUBLIC') return { code: 'PUB', kind: 'pub' }

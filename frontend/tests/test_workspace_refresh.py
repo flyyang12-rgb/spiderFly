@@ -104,7 +104,7 @@ def check(browser, url, password):
     in_runtime = True
     click('管理中心')
     tabs = page.get_by_role('navigation', name='管理中心功能')
-    expect(tabs.get_by_role('button')).to_have_text(['运行记录', '宿主机', '管理配置'])
+    expect(tabs.get_by_role('button')).to_have_text(['运行记录', '宿主机', 'Ego 账号', '管理配置'])
     expect(tabs.locator('[aria-current="page"]')).to_have_text('运行记录')
     expect(tabs.get_by_text('操作记录')).to_have_count(0)
     expect(page.get_by_role('navigation', name='运行中心功能')).to_have_count(0)

@@ -10,6 +10,7 @@ import LoginPage from './features/auth/LoginPage.vue'
 import TaskCenterPage from './features/taskCenter/TaskCenterPage.vue'
 import RunHistoryPage from './features/executions/RunHistoryPage.vue'
 import ServiceSettingsPage from './features/settings/ServiceSettingsPage.vue'
+import EgoProfilesPanel from './features/settings/EgoProfilesPanel.vue'
 import HostsPage from './features/hosts/HostsPage.vue'
 import LocalAutomationsPage from './features/localAutomations/LocalAutomationsPage.vue'
 import TaskEditor from './features/tasks/TaskEditor.vue'
@@ -73,6 +74,7 @@ const navIcons = {
   overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   tasks: 'M8 5h13 M8 12h13 M8 19h13 M3 5h.01 M3 12h.01 M3 19h.01',
   runtime: 'M9 5l10 7-10 7z M4 5v14',
+  'ego-profiles': 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 20a8 8 0 0 1 16 0',
   services: 'M4 7h16 M4 17h16 M8 4v6 M16 14v6',
   management: 'M4 7h16 M4 17h16 M8 4v6 M16 14v6',
 }
@@ -229,7 +231,13 @@ function closeAccountMenu(event) {
 
         <RunHistoryPage v-else-if="view === 'runtime' || (view === 'management' && managementTab === 'runtime' && isAdmin)" />
 
-        <ServiceSettingsPage v-else-if="(view === 'management' && managementTab === 'services' && isAdmin) || (view === 'services' && !isAdmin)" :key="me.id" @session-expired="handleSessionExpired" />
+        <EgoProfilesPanel
+          v-else-if="(view === 'management' && managementTab === 'ego-profiles' && isAdmin) || (view === 'ego-profiles' && !isAdmin)"
+          :key="me.id"
+          :toolbar-target="isAdmin ? '#center-tools' : '#workspace-tools'"
+        />
+
+        <ServiceSettingsPage v-else-if="view === 'management' && managementTab === 'services' && isAdmin" :key="me.id" @session-expired="handleSessionExpired" />
 
         <HostsPage v-else-if="view === 'management' && managementTab === 'hosts' && isAdmin" :open-run-id="remoteRunTarget" @run-opened="clearRemoteRunTarget" />
       </div>
@@ -282,11 +290,11 @@ function closeAccountMenu(event) {
 #workspace-tools:empty {display:none}
 #workspace-tools {display:flex;align-items:center;gap:10px}
 #workspace-tools .center-actions,.auto-toolbar .center-actions {padding:0}
-#workspace-tools .center-icon,.auto-toolbar .center-icon,.filter-tools .center-icon {
+#workspace-tools .center-icon,#center-tools .center-icon,.auto-toolbar .center-icon,.filter-tools .center-icon {
   display:grid; place-items:center; width:36px; height:36px; border-radius:8px; padding:0; flex:none;
   border:1px solid var(--border);background:white;color:var(--muted);cursor:pointer
 }
-#workspace-tools .center-icon:hover,.auto-toolbar .center-icon:hover {background:#eaf0eb}
+#workspace-tools .center-icon:hover,#center-tools .center-icon:hover,.auto-toolbar .center-icon:hover {background:#eaf0eb}
 @media(max-width:620px){
   .workspace .workspace-header:has(#workspace-tools:not(:empty)){display:grid;grid-template-columns:1fr auto auto;row-gap:12px}
   .workspace-header:has(#workspace-tools:not(:empty)) .header-actions {display:contents}

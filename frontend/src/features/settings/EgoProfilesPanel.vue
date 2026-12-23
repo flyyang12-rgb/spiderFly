@@ -8,6 +8,10 @@ import UiDialog from '../../components/UiDialog.vue'
 import EgoAvatar from '../../components/EgoAvatar.vue'
 import { egoPlatform } from './useEgoProfiles'
 
+defineProps({
+  toolbarTarget: { type: String, default: '#center-tools' },
+})
+
 const {
   egoProfiles,
   egoProfilesLoading,
@@ -24,6 +28,7 @@ const createTrigger = ref(null)
 const refreshing = ref(false)
 const savingCreate = ref(false)
 const platformFilter = ref('all')
+const query = ref('')
 const copiedKey = ref('')
 let copiedTimer
 
@@ -34,24 +39,38 @@ const savingEdit = ref(false)
 const deleting = ref(null)
 const deletingBusy = ref(false)
 
-const platformTabs = computed(() => {
-  const codes = []
-  const seen = new Set()
+const PLATFORM_ORDER = ['JD', 'PDD', 'WPH', 'JST', 'TM', 'TB', 'DY', 'PUB', 'EGO']
+
+const platformOptions = computed(() => {
+  const counts = new Map()
   for (const item of egoProfiles.value) {
     const code = egoPlatform(item.name).code
-    if (seen.has(code)) continue
-    seen.add(code)
-    codes.push(code)
+    counts.set(code, (counts.get(code) || 0) + 1)
   }
-  return codes.length > 1 ? ['all', ...codes] : []
+  const codes = [...counts.keys()].sort((a, b) => {
+    const ai = PLATFORM_ORDER.indexOf(a)
+    const bi = PLATFORM_ORDER.indexOf(b)
+    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi) || a.localeCompare(b)
+  })
+  return [
+    { value: 'all', label: '全部', count: egoProfiles.value.length },
+    ...codes.map(code => ({ value: code, label: code, count: counts.get(code) })),
+  ]
 })
 
 const visibleProfiles = computed(() => {
-  if (platformFilter.value === 'all' || !platformTabs.value.includes(platformFilter.value)) {
-    return egoProfiles.value
-  }
-  return egoProfiles.value.filter(item => egoPlatform(item.name).code === platformFilter.value)
+  const validCodes = new Set(platformOptions.value.map(o => o.value))
+  const activePlatform = validCodes.has(platformFilter.value) ? platformFilter.value : 'all'
+  const needle = query.value.trim().toLowerCase()
+  return egoProfiles.value.filter(item => {
+    if (activePlatform !== 'all' && egoPlatform(item.name).code !== activePlatform) return false
+    if (!needle) return true
+    return [item.name, item.shop_name, item.username]
+      .some(field => String(field || '').toLowerCase().includes(needle))
+  })
 })
+
+const isFiltered = computed(() => platformFilter.value !== 'all' || Boolean(query.value.trim()))
 
 function resetCreateForm() {
   Object.assign(createForm, { name: '', shop_name: '', username: '', password: '' })
@@ -163,25 +182,12 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="panel table-panel ego-profiles-panel" aria-label="Ego 账号">
-    <header class="panel-heading">
-      <div class="ego-title">
-        <h2>Ego 账号</h2>
-        <span class="count-pill">{{ egoProfiles.length }}</span>
-      </div>
-      <div class="ego-heading-actions">
-        <div v-if="platformTabs.length" class="platform-filter" role="group" aria-label="按平台筛选">
-          <button
-            v-for="code in platformTabs"
-            :key="code"
-            type="button"
-            :class="{ active: platformFilter === code }"
-            @click="platformFilter = code"
-          >{{ code === 'all' ? '全部' : code }}</button>
-        </div>
+  <section class="view-stack ego-profiles-page" aria-label="Ego 账号">
+    <Teleport :to="toolbarTarget">
+      <div class="center-actions">
         <button
           type="button"
-          class="refresh-icon"
+          class="center-icon"
           aria-label="刷新 Ego 账号列表"
           title="刷新"
           :disabled="offline || refreshing || egoProfilesLoading"
@@ -202,101 +208,143 @@ onMounted(() => {
           <WorkspaceIcon v-if="!showCreate" name="add" />{{ showCreate ? '收起新增' : '新增账号' }}
         </button>
       </div>
-    </header>
+    </Teleport>
 
-    <form
-      v-show="showCreate"
-      id="ego-create-form"
-      class="ego-create-form"
-      aria-label="新增 Ego 账号"
-      @submit.prevent="submitCreate"
-      @keydown.esc="!savingCreate && hideCreate()"
-    >
-      <label class="field">
-        <span>Ego 名称</span>
-        <input v-model="createForm.name" type="text" maxlength="80" autocomplete="off" placeholder="例如：JD_自营" required />
-      </label>
-      <label class="field">
-        <span>店铺全称</span>
-        <input v-model="createForm.shop_name" type="text" maxlength="120" autocomplete="off" placeholder="选填" />
-      </label>
-      <label class="field">
-        <span>登录账号</span>
-        <input v-model="createForm.username" type="text" maxlength="120" autocomplete="off" placeholder="选填" />
-      </label>
-      <label class="field">
-        <span>登录密码</span>
-        <input v-model="createForm.password" type="text" maxlength="200" autocomplete="off" placeholder="选填，扫码店可留空" />
-      </label>
-      <div class="ego-create-actions">
-        <button class="button ghost compact" type="button" :disabled="savingCreate" @click="hideCreate">取消</button>
-        <button class="button primary compact" type="submit" :disabled="offline || savingCreate">{{ savingCreate ? '正在保存…' : '保存' }}</button>
+    <div class="ego-toolbar">
+      <div v-if="platformOptions.length > 2" class="ego-filter-tabs" role="group" aria-label="按平台筛选">
+        <button
+          v-for="option in platformOptions"
+          :key="option.value"
+          type="button"
+          :aria-pressed="platformFilter === option.value"
+          @click="platformFilter = option.value"
+        >
+          {{ option.label }} <span>{{ option.count }}</span>
+        </button>
       </div>
-    </form>
-
-    <div v-if="visibleProfiles.length" class="ego-list">
-      <article v-for="item in visibleProfiles" :key="item.id" class="ego-row">
-        <EgoAvatar :name="item.name" :size="38" />
-        <div class="ego-identity">
-          <strong>{{ item.name }}</strong>
-          <small v-if="item.shop_name" :title="item.shop_name">{{ item.shop_name }}</small>
-        </div>
-
-        <div class="ego-creds">
-          <div class="cred-col">
-            <span class="cred-label">账号</span>
-            <button
-              v-if="item.username"
-              type="button"
-              class="cred-value"
-              :class="{ copied: copiedKey === `u:${item.id}` }"
-              :title="'点击复制账号：' + item.username"
-              @click="copyField(`u:${item.id}`, item.username)"
-            >
-              <span class="cred-text">{{ copiedKey === `u:${item.id}` ? '已复制' : item.username }}</span>
-              <svg v-if="copiedKey === `u:${item.id}`" class="cred-icon ok" viewBox="0 0 16 16" aria-hidden="true">
-                <path d="m3.5 8.5 3 3 6-6.5" />
-              </svg>
-              <svg v-else class="cred-icon" viewBox="0 0 16 16" aria-hidden="true">
-                <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5" />
-                <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" />
-              </svg>
-            </button>
-            <span v-else class="cred-empty">-</span>
-          </div>
-
-          <div class="cred-col">
-            <span class="cred-label">密码</span>
-            <button
-              v-if="item.password"
-              type="button"
-              class="cred-value"
-              :class="{ copied: copiedKey === `p:${item.id}` }"
-              title="点击复制密码"
-              @click="copyField(`p:${item.id}`, item.password)"
-            >
-              <span class="cred-text">{{ copiedKey === `p:${item.id}` ? '已复制' : item.password }}</span>
-              <svg v-if="copiedKey === `p:${item.id}`" class="cred-icon ok" viewBox="0 0 16 16" aria-hidden="true">
-                <path d="m3.5 8.5 3 3 6-6.5" />
-              </svg>
-              <svg v-else class="cred-icon" viewBox="0 0 16 16" aria-hidden="true">
-                <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5" />
-                <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" />
-              </svg>
-            </button>
-            <span v-else class="cred-empty">-</span>
-          </div>
-        </div>
-
-        <div class="ego-row-actions">
-          <button type="button" class="row-btn" :disabled="offline" @click="openEdit(item)">编辑</button>
-          <button type="button" class="row-btn danger" :disabled="offline" @click="deleting = { ...item }">删除</button>
-        </div>
-      </article>
+      <label class="ego-search">
+        <WorkspaceIcon name="search" />
+        <input
+          v-model="query"
+          type="search"
+          aria-label="搜索 Ego 名称、店铺或账号"
+          placeholder="搜索 Ego 名称、店铺或账号"
+        />
+      </label>
     </div>
-    <div v-else class="empty-state compact-empty">
-      <strong>{{ egoProfilesLoading ? '正在载入…' : '暂无 Ego 账号' }}</strong>
-    </div>
+
+    <section v-show="showCreate" class="panel ego-create-panel">
+      <form
+        id="ego-create-form"
+        class="ego-create-form"
+        aria-label="新增 Ego 账号"
+        @submit.prevent="submitCreate"
+        @keydown.esc="!savingCreate && hideCreate()"
+      >
+        <label class="field">
+          <span>Ego 名称</span>
+          <input v-model="createForm.name" type="text" maxlength="80" autocomplete="off" placeholder="例如：JD_自营" required />
+        </label>
+        <label class="field">
+          <span>店铺全称</span>
+          <input v-model="createForm.shop_name" type="text" maxlength="120" autocomplete="off" placeholder="选填" />
+        </label>
+        <label class="field">
+          <span>登录账号</span>
+          <input v-model="createForm.username" type="text" maxlength="120" autocomplete="off" placeholder="选填" />
+        </label>
+        <label class="field">
+          <span>登录密码</span>
+          <input v-model="createForm.password" type="text" maxlength="200" autocomplete="off" placeholder="选填，扫码店可留空" />
+        </label>
+        <div class="ego-create-actions">
+          <button class="button ghost compact" type="button" :disabled="savingCreate" @click="hideCreate">取消</button>
+          <button class="button primary compact" type="submit" :disabled="offline || savingCreate">{{ savingCreate ? '正在保存…' : '保存' }}</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel ego-table-panel">
+      <table v-if="visibleProfiles.length" class="ego-table" aria-label="Ego 账号列表">
+        <thead>
+          <tr class="ego-grid ego-head">
+            <th scope="col">Ego 账号</th>
+            <th scope="col">登录账号</th>
+            <th scope="col">登录密码</th>
+            <th scope="col">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in visibleProfiles" :key="item.id" class="ego-grid ego-row">
+            <td class="ego-name-cell">
+              <EgoAvatar :name="item.name" :size="34" />
+              <div class="ego-identity">
+                <strong>{{ item.name }}</strong>
+                <small v-if="item.shop_name" :title="item.shop_name">{{ item.shop_name }}</small>
+              </div>
+            </td>
+
+            <td class="ego-cred-cell" data-label="账号">
+              <button
+                v-if="item.username"
+                type="button"
+                class="cred-value"
+                :class="{ copied: copiedKey === `u:${item.id}` }"
+                :title="'点击复制账号：' + item.username"
+                @click="copyField(`u:${item.id}`, item.username)"
+              >
+                <span class="cred-text">{{ copiedKey === `u:${item.id}` ? '已复制' : item.username }}</span>
+                <svg v-if="copiedKey === `u:${item.id}`" class="cred-icon ok" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="m3.5 8.5 3 3 6-6.5" />
+                </svg>
+                <svg v-else class="cred-icon" viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5" />
+                  <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" />
+                </svg>
+              </button>
+              <span v-else class="cred-empty">-</span>
+            </td>
+
+            <td class="ego-cred-cell" data-label="密码">
+              <button
+                v-if="item.password"
+                type="button"
+                class="cred-value"
+                :class="{ copied: copiedKey === `p:${item.id}` }"
+                title="点击复制密码"
+                @click="copyField(`p:${item.id}`, item.password)"
+              >
+                <span class="cred-text">{{ copiedKey === `p:${item.id}` ? '已复制' : item.password }}</span>
+                <svg v-if="copiedKey === `p:${item.id}`" class="cred-icon ok" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="m3.5 8.5 3 3 6-6.5" />
+                </svg>
+                <svg v-else class="cred-icon" viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5" />
+                  <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" />
+                </svg>
+              </button>
+              <span v-else class="cred-empty">-</span>
+            </td>
+
+            <td class="ego-actions-cell">
+              <button type="button" class="row-btn" :disabled="offline" @click="openEdit(item)">编辑</button>
+              <button type="button" class="row-btn danger" :disabled="offline" @click="deleting = { ...item }">删除</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div v-else class="empty-state compact-empty">
+        <strong>{{ egoProfilesLoading ? '正在载入…' : isFiltered ? '没有匹配的 Ego 账号' : '暂无 Ego 账号' }}</strong>
+      </div>
+
+      <footer v-if="visibleProfiles.length" class="ego-footer">
+        <span role="status">
+          {{ isFiltered ? `匹配 ${visibleProfiles.length} / ${egoProfiles.length} 个账号` : `共 ${egoProfiles.length} 个账号` }}
+        </span>
+        <span class="ego-footer-hint">点击账号或密码即可复制</span>
+      </footer>
+    </section>
 
     <UiDialog v-if="editing" class="ego-modal" title="编辑 Ego 账号" :close-disabled="savingEdit" @close="editing = null">
       <form id="ego-edit-form" class="field-grid" @submit.prevent="submitEdit">
@@ -341,85 +389,212 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.ego-profiles-panel > .panel-heading { min-height: 60px; padding: 14px 22px; gap: 10px; }
-.ego-title, .ego-heading-actions { display: flex; align-items: center; gap: 8px; }
-.ego-title h2 { font-size: 16px; font-weight: 600; color: #183326; margin: 0; }
-.count-pill {
-  display: inline-flex; align-items: center; justify-content: center;
-  min-width: 22px; height: 22px; padding: 0 7px; border-radius: 999px;
-  background: #eff4f1; color: #4d6658; font-size: 12px; font-weight: 500;
+.ego-profiles-page {
+  gap: 14px;
+}
+
+.ego-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.ego-filter-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #edf2ee;
+  border: 1px solid #dfe8e2;
+}
+
+.ego-filter-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ego-filter-tabs button span {
+  font-size: 12px;
+  color: #778b7f;
   font-variant-numeric: tabular-nums;
 }
-.platform-filter {
-  display: inline-flex; align-items: center; padding: 2px; border-radius: 8px;
-  background: #f1f5f2; border: 1px solid #e1e9e4;
-}
-.platform-filter button {
-  border: 0; background: transparent; padding: 4px 10px; border-radius: 6px;
-  font-size: 12.5px; color: var(--muted); cursor: pointer;
-}
-.platform-filter button.active {
-  background: var(--surface); color: #183326; font-weight: 600;
+
+.ego-filter-tabs button[aria-pressed='true'] {
+  background: var(--surface);
+  color: #183326;
+  font-weight: 600;
   box-shadow: 0 1px 2px rgba(17, 46, 30, 0.08);
 }
-.refresh-icon {
-  display: grid; place-items: center; width: 36px; height: 36px;
-  border: 1px solid var(--border); border-radius: 8px;
-  background: var(--surface); color: var(--muted); cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-.refresh-icon:hover:not(:disabled) { background: #f2f6f3; color: var(--ink); border-color: #c8d5cc; }
-.refresh-icon:disabled { opacity: 0.45; cursor: not-allowed; }
-.refresh-icon :deep(svg) { width: 16px; height: 16px; }
 
-.ego-create-form {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px;
-  padding: 18px 22px; border-bottom: 1px solid var(--border-soft); background: #f6faf7;
-}
-.ego-create-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
-
-.ego-list { padding: 8px 12px 12px; display: grid; gap: 2px; }
-.ego-row {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto;
-  align-items: center; gap: 10px 14px; min-height: 68px; padding: 11px 12px;
-  border-radius: 12px; transition: background-color 140ms ease;
-}
-.ego-row:hover { background: #f5faf7; }
-.ego-row + .ego-row { position: relative; }
-.ego-row + .ego-row::before {
-  content: ''; position: absolute; left: 12px; right: 12px; top: -1px;
-  height: 1px; background: var(--border-soft); pointer-events: none;
-}
-.ego-row:hover::before, .ego-row:hover + .ego-row::before { opacity: 0; }
-
-.ego-identity { display: grid; min-width: 0; gap: 2px; }
-.ego-identity strong {
-  color: #1c2d23; font-size: 14.5px; font-weight: 600;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.ego-identity small {
-  color: var(--muted); font-size: 12.5px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+.ego-filter-tabs button[aria-pressed='true'] span {
+  color: var(--brand-strong);
 }
 
-.ego-creds {
-  display: grid;
-  grid-template-columns: 210px 176px;
+.ego-search {
+  display: inline-flex;
   align-items: center;
-  gap: 16px;
-  margin-right: 12px;
-}
-.cred-col {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.cred-label {
+  gap: 7px;
+  width: min(280px, 100%);
+  height: 36px;
+  padding: 0 11px;
+  margin-left: auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
   color: var(--muted);
-  font-size: 12px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.ego-search:focus-within {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(12, 127, 66, 0.1);
+}
+
+.ego-search :deep(svg) {
+  width: 15px;
+  height: 15px;
   flex: none;
 }
+
+.ego-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.ego-create-panel {
+  border-radius: 14px;
+  border: 1px solid #d9e6dd;
+  overflow: hidden;
+}
+
+.ego-create-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+  padding: 18px 22px;
+  background: #f6faf7;
+}
+
+.ego-create-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.ego-table-panel {
+  --ego-gutter: 22px;
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.ego-table,
+.ego-table thead,
+.ego-table tbody {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border-spacing: 0;
+}
+
+.ego-table :is(th, td) {
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+}
+
+.ego-grid {
+  display: grid;
+  align-items: center;
+  padding: 0 var(--ego-gutter);
+  gap: 16px;
+  grid-template-columns: minmax(220px, 1.55fr) minmax(170px, 1fr) minmax(150px, 0.9fr) 112px;
+}
+
+.ego-head {
+  min-height: 44px;
+  background: #f0f4f1;
+  color: var(--muted);
+  font-size: var(--workspace-caption, 12.5px);
+  font-weight: 500;
+}
+
+.ego-head th:last-child {
+  text-align: right;
+}
+
+.ego-row {
+  min-height: 60px;
+  padding-block: 10px;
+  border-top: 1px solid var(--border-soft);
+  transition: background-color 140ms ease;
+}
+
+.ego-row:hover {
+  background: #f9fbf9;
+}
+
+.ego-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ego-identity {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.ego-identity strong {
+  color: #1c2d23;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ego-identity small {
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ego-cred-cell {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
 .cred-value {
   display: inline-flex;
   align-items: center;
@@ -427,8 +602,8 @@ onMounted(() => {
   min-width: 0;
   max-width: 100%;
   height: 28px;
-  padding: 0 7px;
-  margin-left: -4px;
+  padding: 0 8px;
+  margin-left: -8px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -438,12 +613,14 @@ onMounted(() => {
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
 }
+
 .cred-value:hover,
 .cred-value:focus-visible {
   background: #e7f3eb;
   color: var(--brand-strong);
   outline: none;
 }
+
 .cred-value.copied {
   background: var(--brand-soft);
   color: var(--brand-strong);
@@ -451,11 +628,13 @@ onMounted(() => {
   font-size: 12.5px;
   font-weight: 500;
 }
+
 .cred-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .cred-icon {
   width: 13px;
   height: 13px;
@@ -468,43 +647,86 @@ onMounted(() => {
   opacity: 0;
   transition: opacity 140ms ease;
 }
+
 .ego-row:hover .cred-icon { opacity: 0.45; }
 .cred-value:hover .cred-icon,
 .cred-value:focus-visible .cred-icon,
 .cred-icon.ok { opacity: 1; }
+
 .cred-empty {
   color: var(--muted);
   font-size: 13px;
-  padding-left: 3px;
 }
 
-.ego-row-actions { display: flex; align-items: center; gap: 4px; }
+.ego-actions-cell {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
 .row-btn {
-  min-width: 48px; height: 30px; padding: 0 10px; border-radius: 7px;
-  border: 1px solid transparent; background: transparent;
-  color: #3c5346; font-size: 13px; font-weight: 500; cursor: pointer;
+  min-width: 46px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #3c5346;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
+
 .row-btn:hover:not(:disabled) { background: #eaf2ed; color: #12472a; }
 .row-btn.danger { color: var(--muted); font-weight: 400; }
 .row-btn.danger:hover:not(:disabled) { background: var(--coral-soft); color: #bd3b2a; border-color: #f3cbc2; }
 .row-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
+.ego-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px var(--ego-gutter);
+  border-top: 1px solid var(--border-soft);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ego-footer-hint {
+  color: #87998f;
+  font-size: 12px;
+}
+
 .ego-modal :deep(.ui-dialog) { width: min(520px, 100%); }
 .delete-copy { margin: 0; color: var(--ink); font-size: 14px; line-height: 1.6; }
 
-@media (max-width: 1020px) {
-  .ego-row { grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 12px; }
-  .ego-creds { grid-column: 2 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-right: 0; }
-  .ego-row-actions { grid-row: 1; grid-column: 3; }
+@media (max-width: 820px) {
+  .ego-table-panel { --ego-gutter: 16px; }
+  .ego-table thead { display: none; }
+  .ego-grid {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 12px;
+  }
+  .ego-row:first-child { border-top: 0; }
+  .ego-name-cell { grid-column: 1; }
+  .ego-actions-cell { grid-column: 2; grid-row: 1; }
+  .ego-cred-cell { grid-column: 1 / -1; gap: 8px; padding-left: 46px; }
+  .ego-cred-cell::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 12px;
+    flex: none;
+  }
+  .cred-value { margin-left: 0; }
 }
+
 @media (max-width: 600px) {
-  .ego-creds { grid-template-columns: 1fr; gap: 4px; }
-}
-@media (max-width: 480px) {
-  .ego-profiles-panel > .panel-heading { padding: 12px 16px; flex-wrap: wrap; }
+  .ego-search { width: 100%; margin-left: 0; }
   .ego-create-form { grid-template-columns: 1fr; padding: 16px; }
-  .ego-list { padding: 6px 8px 10px; }
-  .ego-row { padding: 10px 8px; }
+  .ego-footer-hint { display: none; }
 }
 </style>

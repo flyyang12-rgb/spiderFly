@@ -8,6 +8,7 @@ export const adminNavItems = [{ id: 'management', label: '管理中心', mark: '
 export const managementTabs = [
   { id: 'runtime', label: '运行记录' },
   { id: 'hosts', label: '宿主机' },
+  { id: 'ego-profiles', label: 'Ego 账号' },
   { id: 'services', label: '管理配置' },
 ]
 

@@ -3,7 +3,6 @@ import { ref, watch } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
 import AiSettings from '../../AiSettings.vue'
 import MembersPage from '../members/MembersPage.vue'
-import EgoProfilesPanel from './EgoProfilesPanel.vue'
 const emit = defineEmits(['session-expired'])
 const { isAdmin, isSuperAdmin, me } = useWorkspaceContext()
 const instanceGeneration = ref(0)
@@ -18,7 +17,6 @@ watch(me, (next, previous) => {
 <template>
   <section class="view-stack service-settings-page">
     <MembersPage v-if="isAdmin" />
-    <EgoProfilesPanel />
     <section v-if="isAdmin && !aiConfigOpen" class="panel ai-collapse-card" aria-label="AI 模型与密钥配置">
       <div class="ai-collapse-copy">
         <div class="ai-collapse-title">

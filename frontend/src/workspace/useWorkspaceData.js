@@ -90,7 +90,7 @@ export function useWorkspaceData({
       ? adminNavItems
       : [
           { id: 'runtime', label: '运行记录', mark: 'R' },
-          { id: 'services', label: '管理配置', mark: 'S' },
+          { id: 'ego-profiles', label: 'Ego 账号', mark: 'E' },
         ]),
   ])
 
@@ -293,13 +293,18 @@ export function useWorkspaceData({
       view.value = 'management'
       return
     }
+    if (target === 'ego-profiles' && isAdmin.value) {
+      managementTab.value = 'ego-profiles'
+      view.value = 'management'
+      return
+    }
     if (target === 'management' && ['ai', 'settings', 'users'].includes(tab)) tab = 'services'
     if (target === 'management' && tab === 'apps') { openCreate({ preserveDraft: true }); return }
     if (target === 'management' && !isAdmin.value) {
       if (tab === 'runtime') { view.value = 'runtime'; return }
-      if (tab === 'services') { view.value = 'services'; return }
+      if (tab === 'ego-profiles') { view.value = 'ego-profiles'; return }
       view.value = 'overview'
-      showToast('error', '此区域仅管理员可用', '普通成员可使用工作台、Python 任务、影刀看板、运行记录和管理配置')
+      showToast('error', '此区域仅管理员可用', '普通成员可使用工作台、Python 任务、影刀看板、运行记录和 Ego 账号')
       return
     }
     if (target === 'management' && managementTabs.some((item) => item.id === tab)) managementTab.value = tab

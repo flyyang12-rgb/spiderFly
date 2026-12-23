@@ -96,6 +96,32 @@ const kind = computed(() => egoPlatform(props.name).kind)
       <polygon points="18.6,28.8 21.4,28.8 20,31" fill="#232B33" />
     </svg>
 
+    <!-- WPH / VIP: Origami Bunny (Vipshop rose-violet palette) -->
+    <svg v-else-if="kind === 'wph'" viewBox="0 0 40 40" fill="none">
+      <circle cx="20" cy="20" r="20" fill="#F6E2F5" />
+      <polygon points="13,7 18,16 12,17" fill="#C93A92" />
+      <polygon points="27,7 22,16 28,17" fill="#A82778" />
+      <polygon points="14,9.5 16.8,15.2 13.5,15.8" fill="#F9B8E1" />
+      <polygon points="26,9.5 23.2,15.2 26.5,15.8" fill="#EE99CF" />
+      <polygon points="11,20 20,15 29,20 26,30 20,32 14,30" fill="#DF4FA8" />
+      <polygon points="20,15 29,20 26,30 20,32" fill="#C53B90" />
+      <polygon points="15,24 20,22 25,24 20,30" fill="#FFF5FC" />
+      <circle cx="15.8" cy="21.2" r="1.15" fill="#2A1C28" />
+      <circle cx="24.2" cy="21.2" r="1.15" fill="#2A1C28" />
+      <polygon points="18.9,24.4 21.1,24.4 20,25.9" fill="#8C1D64" />
+    </svg>
+
+    <!-- JST: Origami Whale (Jushuitan ocean-blue palette) -->
+    <svg v-else-if="kind === 'jst'" viewBox="0 0 40 40" fill="none">
+      <circle cx="20" cy="20" r="20" fill="#DCEFFD" />
+      <polygon points="28,22 34,15 33,21 35,24 28,25" fill="#1859B8" />
+      <polygon points="9,22 15,14 27,15 30,24 24,28 11,27" fill="#2876DE" />
+      <polygon points="15,14 27,15 30,24 20,22" fill="#1E62C4" />
+      <polygon points="9,22 19,23 24,28 11,27" fill="#F4F9FF" />
+      <polygon points="16,25 22,25 19,31" fill="#1859B8" />
+      <circle cx="13.8" cy="20.4" r="1.15" fill="#102542" />
+    </svg>
+
     <!-- Default / PUBLIC: Origami Panda (matches Ego avatar 33) -->
     <svg v-else viewBox="0 0 40 40" fill="none">
       <circle cx="20" cy="20" r="20" fill="#DFF2E7" />
