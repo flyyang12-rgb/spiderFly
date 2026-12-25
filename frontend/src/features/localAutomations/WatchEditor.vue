@@ -1,4 +1,6 @@
 <script setup>
+import { useWorkspaceContext } from '../../workspace/context'
+import { useLocalT3 } from '../../lib/localT3'
 import { useTableInput } from '../../lib/useTableInput'
 import { computed, ref, watch } from 'vue'
 import UiDialog from '../../components/UiDialog.vue'
@@ -9,6 +11,8 @@ import { request } from '../../lib/api'
 import { offline } from '../../lib/connection'
 import { base, post, splitTables, projectUrl, plainText } from './watches'
 
+const { showToast } = useWorkspaceContext()
+const { openProject } = useLocalT3(showToast)
 const props = defineProps({ watch: Object, connected: Boolean, existing: Array, paused: Boolean })
 const emit = defineEmits(['saved', 'close', 'settings', 'expired'])
 const w = props.watch
@@ -87,7 +91,7 @@ async function save() {
       <div class="heading spaced">
         <label for="watch-path"><WorkspaceIcon name="folder"/>项目目录</label>
         <div v-if="trialLink" class="path-links">
-          <a class="trial" :href="trialLink">
+          <a class="trial" :href="trialLink" @click="openProject($event, project)">
             试打开
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <path d="M6 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3M9 2h5v5m0-5L7 9"/>

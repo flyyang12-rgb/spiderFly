@@ -10,7 +10,7 @@ try {
     const path = 'D:/项目/订单 & 退款'
     const url = new URL(projectUrl(path))
     assert.equal(url.searchParams.get('path'), path)
-    for (const invalid of ['D:/', '../other', 'D:/work/../project', '//network/path', 'https://example.org', 'D:/x?prompt=abc'])
+    for (const invalid of ['D:/', '../other', 'D:/work/../project', '//network/path', 'https://example.org', 'D:/x?prompt=abc', 'D:/x\x7f', 'D:/x./y', 'D:/x '])
       assert.equal(projectUrl(invalid), '')
     assert.equal(url.searchParams.size, 1)
     assert.deepEqual(splitTables('订单，退款、订单'), ['订单','退款'])

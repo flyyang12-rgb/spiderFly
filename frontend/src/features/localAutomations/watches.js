@@ -7,9 +7,9 @@ export const post = (path, body = {}) => request(base + path, { method: 'POST', 
 export const states = { success: '成功', running: '运行中', failed: '失败', stopped: '已停止', pending: '等待中', unknown: '待确认' }
 export const splitTables = value => [...new Set(value.split(/[\n,，;；、]+/).map(x => x.trim()).filter(x => x && x !== '-'))]
 export function projectUrl(path) {
-  if (!path || !/^[a-zA-Z]:[\\/]/.test(path) || /[:*?"<>|\x00-\x1f]/.test(path.slice(2))) return ''
+  if (!path || !/^[a-zA-Z]:[\\/]/.test(path) || /[:*?"<>|\x00-\x1f\x7f]/.test(path.slice(2))) return ''
   const parts = path.slice(2).split(/[\\/]+/).filter(s => s && s !== '.')
-  if (!parts.length || parts.includes('..')) return ''
+  if (!parts.length || parts.some(part => /[. ]$/.test(part))) return ''
   return 'codex://new?path=' + encodeURIComponent(path)
 }
 export const runLogs = (id, job, page = 1, cursor = 0, options = {}) =>

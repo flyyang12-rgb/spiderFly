@@ -41,8 +41,24 @@ def check(browser, url, password):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.route('**/api/my-automations', lambda r: r.fulfill(json=dict(watches=watches, connected=True)))
-    page.route('**/api/local-t3/capabilities', lambda r: r.fulfill(json={'can_launch': True}))
+    available = False
+    page.route('**/api/local-t3/capabilities', lambda r: r.fulfill(json={'can_launch': available}))
     page.route('**/api/local-t3/open', lambda r: r.fulfill(json={'workspace_name': '公共'}))
+    page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async s => window.copied = s}})")
+    page.goto(url)
+    page.locator('.sidebar-nav button').filter(has_text='影刀看板').click()
+    page.locator('.auto-row .auto-title').first.click()
+    page.get_by_role('button', name='编辑关注').click()
+    trial = page.get_by_role('link', name='试打开')
+    assert trial.get_attribute('href').startswith('codex://new?path=')
+    # Observe the Vue handler, then suppress external protocol navigation in the test.
+    assert trial.evaluate("""a => {
+        let handled
+        a.addEventListener('click', e => { handled = e.defaultPrevented; e.preventDefault() }, {once:true})
+        a.click()
+        return handled === false
+    }""")
+    available = True
     page.goto(url)
     rows = page.locator('.auto-row')
     bar = page.locator('.auto-pagination')
@@ -64,6 +80,18 @@ def check(browser, url, password):
                 link.click()
             assert opened.value.post_data_json == {'project_path': watches[0]['project']}
             expect(page.locator('.toast')).to_contain_text('已在 T3 打开「公共」工作台')
+            draft = r'D:\Workspace\公共\Project_002_(微)不定时_市场部_企微收发缺补单'
+            rows.first.locator('.auto-title').click()
+            page.get_by_role('button', name='编辑关注').click()
+            page.locator('#watch-path').fill(draft)
+            trial = page.get_by_role('link', name='试打开')
+            assert trial.get_attribute('href').startswith('codex://new?path=')
+            with page.expect_request('**/api/local-t3/open') as opened:
+                trial.click()
+            assert opened.value.post_data_json == {'project_path': draft}
+            assert page.evaluate('window.copied') == draft
+            expect(page.locator('.toast').last).to_contain_text('已复制任务路径')
+            page.keyboard.press('Escape')
         page.evaluate('document.fonts.ready')
         for width, height in [(1704, 920), (1366, 768), (1280, 720), (1024, 768), (390, 844), (320, 700)]:
             page.set_viewport_size({'width': width, 'height': height})

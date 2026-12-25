@@ -1,4 +1,5 @@
 """No real T3 process or business data."""
+import json
 import os
 from pathlib import Path, PureWindowsPath
 import subprocess
@@ -50,11 +51,71 @@ class LocalT3(unittest.TestCase):
         self.run.assert_not_called()
 
     def test_validation(self):
-        for raw in ("relative", r"\\server\share", "D:/a/../b", "D:/a\nb", "D:/a&b", str(self.path / "missing")):
+        for raw in ("relative", r"\\server\share", "D:/a/../b", "D:/a\nb", "D:/a:b", "D:/a\x7f", "D:/a*/b",
+                    str(self.path) + ".", str(self.path) + " ", str(self.path / "missing")):
             self.assertEqual(self.client.post(BASE + "open", json={"project_path": raw}).status_code, 400)
         for fields in ({"extra": 1}, {"context_text": "a" * 12001}):
             self.assertEqual(self.client.post(BASE + "debug", json=self.debug | fields).status_code, 422)
         self.run.assert_not_called()
+
+    def test_desktop_wrapper(self):
+        cli = self.path / "t3.cmd"
+        exe = self.path / "T3 Code (Beta).exe"
+        entry = self.path / "bin.mjs"
+        exe.touch()
+        entry.touch()
+        cli.write_text(f'@echo off\n:run\n"{exe}" "{entry}" %*\n', encoding="utf-8")
+        args = ("app", str(self.path / "研发部 (一)&二"))
+        with patch.dict(os.environ, {"SSH_AUTH_SOCK": "test"}):
+            os.environ.pop("T3CODE_HOME", None)
+            t3._run(str(cli), *args)
+            call = self.run.call_args
+            self.assertEqual(call.args[0], [str(exe), str(entry), *args])
+            self.assertFalse(call.kwargs["shell"])
+            env = call.kwargs["env"]
+            self.assertFalse(any(k.startswith("SSH_") for k in env))
+            self.assertEqual(env["T3CODE_CLI_PATH"], str(cli))
+            self.assertEqual(env["T3CODE_HOME"], str(Path.home() / ".t3"))
+            self.assertEqual(env["ELECTRON_RUN_AS_NODE"], "1")
+            self.assertEqual(env["T3CODE_DESKTOP_CLI_LAUNCHER"], "1")
+            os.environ["T3CODE_HOME"] = str(self.path)
+            t3._run(str(cli), "thread", "--title", "排错(微)&邮")
+            self.assertEqual(self.run.call_args.kwargs["env"]["T3CODE_HOME"], str(self.path))
+
+    def test_packaged_entry(self):
+        archive = self.path / "server.asar"
+        header = json.dumps({"files": {"bin.mjs": {"size": 1, "offset": "0"}}}).encode()
+        archive.write_bytes(bytes(12) + len(header).to_bytes(4, "little") + header + b"x")
+        exe = self.path / "desktop.exe"
+        exe.touch()
+        entry = archive / "bin.mjs"
+        cli = self.path / "t3.cmd"
+        cli.write_text(f'"{exe}" "{entry}" %*', encoding="utf-8")
+        self.assertEqual(t3._desktop_command(cli), [str(exe), str(entry)])
+        archive.write_bytes(b"invalid")
+        self.assertIsNone(t3._desktop_command(cli))
+
+    @unittest.skipUnless(os.name == "nt", "Windows desktop")
+    def test_fallback_checks_only_arguments(self):
+        cli = self.path / "t3.cmd"
+        cli.write_text("@echo off\nunknown %*")
+        self.cli.return_value = str(cli)
+        for char in "&|<>^%!()":
+            with self.assertRaises(t3.HTTPException) as error:
+                t3._run(str(cli), "app", "root" + char)
+            self.assertEqual(error.exception.status_code, 400)
+            response = self.client.post(BASE + "debug", json=dict(self.debug, title="任务" + char))
+            self.assertEqual(response.status_code, 400)
+        self.run.assert_not_called()
+        project = self.path.parent / "Project_002_(微)不定时_市场部_企微收发缺补单"
+        project.mkdir()
+        self.assertEqual(t3.project_directory(str(project)), project)
+        response = self.client.post(BASE + "debug", json=dict(self.debug, project_path=str(project)))
+        self.assertEqual(response.status_code, 200)
+        thread, app = self.run.call_args_list
+        self.assertIn(str(project), thread.kwargs["input"])
+        self.assertNotIn(str(project), thread.args[0])
+        self.assertEqual(app.args[0], [str(cli), "app", str(project.parents[1])])
 
     @unittest.skipUnless(os.name == "nt", "Windows desktop")
     def test_launch(self):

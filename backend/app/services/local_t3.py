@@ -26,12 +26,44 @@ def resolve_workspace_root(project_path: Path) -> Path:
     return project_path
 
 
-# Windows may invoke cmd.exe for .cmd even with shell=False.
-_UNSAFE = re.compile(r'[\x00-\x1f\x7f"&|<>^%!()]')
+_INVALID_PATH = re.compile(r'[\x00-\x1f\x7f"<>|*?:]')
+_BATCH_META = re.compile(r'[&|<>^%!()"\x00-\x1f\x7f]')
+_DESKTOP_COMMAND = re.compile(r'^[ \t]*"([^"\r\n]+\.exe)"[ \t]+"([^"\r\n]+[\\/]bin\.mjs)"[ \t]+%\*[ \t]*$', re.I | re.M)
+
+
+def _entry_exists(entry: Path) -> bool:
+    if entry.is_file():
+        return True
+    # Electron exposes files inside server.asar as ordinary paths.
+    for archive in entry.parents:
+        if archive.suffix.lower() != ".asar" or not archive.is_file():
+            continue
+        with archive.open("rb") as stream:
+            # Chromium Pickle stores the JSON string length at byte 12.
+            size = int.from_bytes(stream.read(16)[12:16], "little")
+            if not 0 < size <= 16 * 1024 * 1024:
+                return False
+            node = json.loads(stream.read(size))
+        for name in entry.relative_to(archive).parts:
+            node = node["files"][name]
+        return "offset" in node and "size" in node
+    return False
+
+
+def _desktop_command(cli: Path) -> list[str] | None:
+    try:
+        match = _DESKTOP_COMMAND.search(cli.read_text(encoding="utf-8-sig"))
+        if match:
+            exe, entry = map(Path, match.groups())
+            if exe.is_absolute() and entry.is_absolute() and exe.is_file() and _entry_exists(entry):
+                return [str(exe), str(entry)]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
 
 
 def project_directory(raw: str) -> Path:
-    if not re.match(r"^[a-zA-Z]:[\\/]", raw) or _UNSAFE.search(raw) or re.search(r'[:*?]', raw[2:]):
+    if not re.match(r"^[a-zA-Z]:[\\/]", raw) or _INVALID_PATH.search(raw[2:]):
         raise HTTPException(400, "请填写安全的 Windows 本机项目绝对路径")
     path = Path(raw)
     if not path.is_absolute() or not path.name or any(p.endswith((" ", ".")) for p in path.parts[1:]):
@@ -42,12 +74,20 @@ def project_directory(raw: str) -> Path:
 
 
 def _run(cli: str, *args: str, prompt: str | None = None) -> subprocess.CompletedProcess:
-    env = os.environ.copy()
-    for key in ("SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"):
-        env.pop(key, None)
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("SSH_")}
+    command = [cli]
+    if Path(cli).suffix.lower() in {".cmd", ".bat"}:
+        desktop = _desktop_command(Path(cli))
+        if desktop:
+            command = desktop
+            env.update(ELECTRON_RUN_AS_NODE="1", T3CODE_DESKTOP_CLI_LAUNCHER="1", T3CODE_CLI_PATH=cli)
+            env.setdefault("T3CODE_HOME", str(Path.home() / ".t3"))
+        elif any(_BATCH_META.search(arg) for arg in args):
+            # Windows may invoke cmd.exe even with shell=False. stdin is never expanded.
+            raise HTTPException(400, "当前 T3 启动脚本不支持工作台路径或标题中的特殊字符")
     try:
         return subprocess.run(
-            [cli, *args], input=prompt, encoding="utf-8", errors="replace", capture_output=True,
+            [*command, *args], input=prompt, encoding="utf-8", errors="replace", capture_output=True,
             env=env, shell=False, timeout=30 if prompt is not None else 15,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -85,7 +125,7 @@ def launch(project_path: str, *, task_name: str | None = None, context_text: str
         _open(cli, root)
         return result
 
-    title = _UNSAFE.sub(" ", (title or "").strip() or f"排错：{task_name}")[:80].strip() or "排错"
+    title = re.sub(r'[\x00-\x1f\x7f"]', " ", (title or "").strip() or f"排错：{task_name}")[:80].strip() or "排错"
     prompt = (
         f"项目目录：{project}\n"
         "请先阅读上述项目目录下的 `AGENTS.md`，结合以下 SpiderFly 运行异常与日志定位原因并给出修复方案"

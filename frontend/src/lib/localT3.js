@@ -30,7 +30,7 @@ export function startT3Debug({ projectPath, taskName, contextText, title }) {
 
 export function useLocalT3(showToast) {
   getLocalT3Capabilities()
-  const ready = path => canLaunch.value && Boolean(projectUrl(path)) && !/[&^%!()\x7f]/.test(path)
+  const ready = path => canLaunch.value && Boolean(projectUrl(path))
   const debugLabel = busy => busy ? '正在发往 T3…' : '去 T3 排错'
 
   // Native modal dialogs sit above notices teleported to the document body.
