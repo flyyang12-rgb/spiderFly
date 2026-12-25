@@ -80,6 +80,7 @@ def check(browser, url, password):
                 link.click()
             assert opened.value.post_data_json == {'project_path': watches[0]['project']}
             expect(page.locator('.toast')).to_contain_text('已在 T3 打开「公共」工作台')
+            assert page.evaluate('window.copied') == watches[0]['project']
             draft = r'D:\Workspace\公共\Project_002_(微)不定时_市场部_企微收发缺补单'
             rows.first.locator('.auto-title').click()
             page.get_by_role('button', name='编辑关注').click()

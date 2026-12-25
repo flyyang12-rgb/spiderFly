@@ -5,6 +5,15 @@ import { fileURLToPath } from 'node:url'
 
 const server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'error', server: { middlewareMode: true, hmr: false } })
 try {
+  const { buildT3DebugPrompt } = await server.ssrLoadModule('/src/lib/localT3.js')
+  await test('排错指令保留目录、操作限制和超长日志末尾', () => {
+    const path = 'D:/Workspace/市场部/项目(一)'
+    const prompt = buildT3DebugPrompt(path, '异常原因' + '🔍'.repeat(12000) + '日志末尾')
+    assert.ok(prompt.startsWith('项目目录：' + path + '\n请先阅读'))
+    assert.match(prompt, /`AGENTS.md`.*未经我确认前不要擅自发版或重跑任务/)
+    assert.ok(prompt.includes('异常原因') && prompt.endsWith('日志末尾'))
+    assert.ok(prompt.length <= 12000 && !/[\uD800-\uDFFF]/u.test(prompt))
+  })
   const { splitTables, projectUrl, watchRow, watchRows, period, contextText, plainText, planLabel } = await server.ssrLoadModule('/src/features/localAutomations/watches.js')
   await test('project paths are encoded without injecting a prompt and table names deduplicate', () => {
     const path = 'D:/项目/订单 & 退款'

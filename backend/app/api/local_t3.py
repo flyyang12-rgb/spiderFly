@@ -15,12 +15,6 @@ class Project(BaseModel):
     project_path: str = Field(min_length=1, max_length=500)
 
 
-class Debug(Project):
-    task_name: str = Field(min_length=1, max_length=500)
-    context_text: str = Field(max_length=12000)
-    title: str | None = None
-
-
 def _local(request: Request):
     if not viewer(request)["can_open_local_apps"]:
         raise HTTPException(403, "仅支持在主控电脑上启动 T3")
@@ -39,8 +33,3 @@ _actions = [Depends(_check_origin), Depends(_local)]
 @router.post("/open", dependencies=_actions)
 def open_project(body: Project):
     return local_t3.launch(body.project_path)
-
-
-@router.post("/debug", dependencies=_actions)
-def debug(body: Debug):
-    return local_t3.launch(**body.model_dump())

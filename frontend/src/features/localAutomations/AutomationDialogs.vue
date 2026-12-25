@@ -73,16 +73,21 @@ async function openFailure(row, run = row.watch.latest) {
     if (disposed || day !== today.day || !rows.value.some(item => item.key === row.key)) return
     const text = contextText(row.watch, run, logs)
     const url = row.link.url
-    if (useT3 && originalKey !== selectedKey.value) return
+    if (useT3) {
+      const active = () => !disposed && originalKey === selectedKey.value && day === today.day
+      if (!active()) return
+      await debugProject(projectPath, text, {
+        active,
+        close: () => { selectedKey.value = '' },
+        manual: prompt => {
+          selectedKey.value = ''
+          fallback.value = { text: prompt }
+        },
+      })
+      return
+    }
     const copied = await copyText(text)
     if (disposed) return
-    if (useT3) {
-      if (originalKey !== selectedKey.value || day !== today.day) return
-      const sent = await debugProject({ projectPath, taskName: row.watch.name, contextText: text }, copied, () => {
-        if (selectedKey.value === originalKey) selectedKey.value = ''
-      })
-      if (sent || copied || disposed || selectedKey.value !== originalKey) return
-    }
     selectedKey.value = ''
     if (!copied) { fallback.value = { text, url, projectPath }; return }
     showToast('success', logs.length ? '已复制异常信息' : '已复制运行摘要，未取得详细日志')

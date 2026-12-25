@@ -40,7 +40,7 @@ def check(browser, url, password):
         page = context.new_page()
         errors = []
         page.on('pageerror', lambda e: errors.append(str(e)))
-        page.route('**/api/my-automations/*/jobs/*/logs*',lambda r:r.fulfill(json=dict(logs=[],more=False)))
+        page.route('**/api/my-automations/*/jobs/*/logs*',lambda r:r.fulfill(json=dict(logs=[dict(time=clock, level='error', text='模拟日志行')],more=False)))
         page.route('**/api/my-automations/personal-apps*',lambda r:r.fulfill(json=dict(watches=[])))
         calls = []
         def fake_t3(route):
@@ -48,10 +48,15 @@ def check(browser, url, password):
             if action == 'capabilities':
                 return route.fulfill(json={'can_launch': True, 'cli_available': True})
             calls.append((action, route.request.post_data_json))
-            if action == 'debug' and len(calls) == 2:
+            if len(calls) in (2, 5):
                 return route.fulfill(status=400, json={'detail': '模拟目录错误'})
             route.fulfill(json={'ok': True, 'workspace_name': '公共'})
         page.route('**/api/local-t3/**', fake_t3)
+        page.add_init_script('''Object.defineProperty(navigator, 'clipboard', {value: {writeText: async s => {
+          if (window.denyCopy) throw Error('denied')
+          window.copied = s
+        }}})
+        document.execCommand = () => false''')
         page.goto(url)
         def shot(name):
             page.screenshot(path=case/(name+'.png'),animations='disabled')
@@ -77,18 +82,37 @@ def check(browser, url, password):
         expect(page.locator('.automation-drawer .toast')).to_contain_text('已复制任务路径')
         debug = page.get_by_role('button', name='去 T3 排错', exact=True)
         debug.click()
-        expect(page.locator('.automation-drawer .toast')).to_contain_text('已复制异常信息')
+        expect(page.locator('.automation-drawer .toast')).to_contain_text('T3 打开失败（异常与排错指令已复制）：模拟目录错误')
+        prompt = page.evaluate('window.copied')
+        assert prompt.startswith('项目目录：' + project) and '`AGENTS.md`' in prompt
+        assert watch_fact in prompt and '模拟日志行' in prompt
+        page.evaluate('window.denyCopy = true')
+        debug.click()
+        expect(page.locator('.ui-dialog textarea')).to_have_value(prompt)
+        expect(page.locator('.toast').last).to_contain_text('已在 T3 打开「公共」工作台，请手动复制')
+        page.keyboard.press('Escape')
+        page.evaluate('window.denyCopy = false')
+        cloud.click()
         debug.click()
         expect(page.locator('.automation-drawer')).to_have_count(0)
+        success = '已在 T3 打开「公共」工作台，异常与排错指令已复制，直接 Ctrl+V 发送'
+        expect(page.locator('.toast').last).to_contain_text(success)
         local.click()
         expect(page.locator('.task-log .log-error')).to_contain_text(fact)
         bar(fact)
         shot('03-python')
+        page.evaluate('window.denyCopy = true')
+        debug.click()
+        expect(page.locator('.task-drawer .toast')).to_contain_text('未能自动复制，请手动复制')
+        manual = page.get_by_label('手动复制异常信息').input_value()
+        assert manual.startswith('项目目录：' + project) and '`AGENTS.md`' in manual
+        assert fact in manual and 'RuntimeError' in manual
+        page.evaluate('window.denyCopy = false')
         debug.click()
         expect(page.locator('.task-drawer')).to_have_count(0)
-        assert [action for action, _ in calls] == ['open', 'debug', 'debug', 'debug']
-        assert all(body['project_path'] == project for _, body in calls)
-        assert watch_fact in calls[2][1]['context_text'] and fact in calls[3][1]['context_text']
+        expect(page.locator('.toast').last).to_contain_text(success)
+        assert page.evaluate('window.copied') == manual
+        assert calls == [('open', {'project_path': project})] * 6
         local.click()
         bar(fact)
         with patch.object(failure_reason.ai_settings,'model_request',return_value={'choices':[
@@ -130,7 +154,7 @@ def check(browser, url, password):
         expect(page.get_by_role('button', name='复制并打开', exact=True)).to_be_visible()
         page.keyboard.press('Escape')
         expect(page.locator('.task-drawer')).to_have_count(0)
-        assert len(calls) == 4
+        assert len(calls) == 6
         assert not errors, errors
         context.close()
 

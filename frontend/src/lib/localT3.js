@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { request } from './api.js'
 import { copyText, projectUrl } from '../features/localAutomations/watches.js'
 
@@ -12,26 +12,24 @@ export function getLocalT3Capabilities() {
   }).catch(() => ({ can_launch: false }))
 }
 
-function post(action, body) {
-  return request('/local-t3/' + action, { method: 'POST', body: JSON.stringify(body) })
-}
-
 export function openProjectInT3(projectPath) {
-  return post('open', { project_path: projectPath })
+  return request('/local-t3/open', { method: 'POST', body: JSON.stringify({ project_path: projectPath }) })
 }
 
-export function startT3Debug({ projectPath, taskName, contextText, title }) {
-  const chars = Array.from(contextText)
-  // Keep the summary and the final log lines when an unusually long error fills the request.
-  const context = chars.length <= 12000 ? contextText :
-    chars.slice(0, 6000).join('') + '\n…\n' + chars.slice(-5997).join('')
-  return post('debug', { project_path: projectPath, task_name: taskName, context_text: context, title })
+export function buildT3DebugPrompt(projectPath, contextText) {
+  const prompt = '项目目录：' + projectPath + '\n' +
+    '请先阅读上述项目目录下的 `AGENTS.md`，结合以下 SpiderFly 运行异常与日志定位原因并给出修复方案' +
+    '（未经我确认前不要擅自发版或重跑任务）：\n\n' + contextText
+  if (prompt.length <= 12000) return prompt
+  // Keep the summary and final log lines without splitting surrogate pairs.
+  return prompt.slice(0, 6000).replace(/[\uD800-\uDBFF]$/, '') + '\n…\n' +
+    prompt.slice(-5997).replace(/^[\uDC00-\uDFFF]/, '')
 }
 
 export function useLocalT3(showToast) {
   getLocalT3Capabilities()
   const ready = path => canLaunch.value && Boolean(projectUrl(path))
-  const debugLabel = busy => busy ? '正在发往 T3…' : '去 T3 排错'
+  const debugLabel = busy => busy ? '正在打开 T3…' : '去 T3 排错'
 
   // Native modal dialogs sit above notices teleported to the document body.
   function notify(type, text) {
@@ -53,16 +51,32 @@ export function useLocalT3(showToast) {
     }
   }
 
-  async function debugProject(payload, copied, close) {
+  async function debugProject(projectPath, contextText, { active, close, manual }) {
+    const prompt = buildT3DebugPrompt(projectPath, contextText)
+    const copied = await copyText(prompt)
+    if (!active()) return
+    let result, error
     try {
-      const result = await startT3Debug(payload)
-      close()
-      showToast('success', '已在 T3「' + result.workspace_name + '」发起排错对话并拉起窗口')
-      return true
+      result = await openProjectInT3(projectPath)
     } catch (e) {
-      notify('error', 'T3 跳转失败' + (copied ? '（已复制异常信息）' : '（未能自动复制）') + '：' + e.message)
-      return false
+      error = e
     }
+    if (!active()) return
+    if (!copied) {
+      manual(prompt)
+      await nextTick()
+    }
+    if (error) {
+      notify('error', 'T3 打开失败' + (copied ? '（异常与排错指令已复制）' : '（未能自动复制，请手动复制）') + '：' + error.message)
+      return
+    }
+    const opened = '已在 T3 打开「' + result.workspace_name + '」工作台'
+    if (!copied) {
+      notify('error', opened + '，请手动复制异常与排错指令')
+      return
+    }
+    close()
+    showToast('success', opened + '，异常与排错指令已复制，直接 Ctrl+V 发送')
   }
   return { ready, openProject, debugProject, debugLabel }
 }

@@ -15,7 +15,7 @@ from app.api.local_t3 import router
 from app.services import local_t3 as t3
 
 BASE = "/api/local-t3/"
-OK = subprocess.CompletedProcess([], 0, '{"threadId":"abc-123"}', "")
+OK = subprocess.CompletedProcess([], 0, "", "")
 
 
 class LocalT3(unittest.TestCase):
@@ -30,7 +30,6 @@ class LocalT3(unittest.TestCase):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "Workspace/市场部/京东/Project_018"
         self.path.mkdir(parents=True)
         self.project = {"project_path": str(self.path)}
-        self.debug = dict(self.project, task_name="自动化", context_text="异常\n日志 & 详情")
 
     def test_workspace(self):
         root = PureWindowsPath("D:/workspace")
@@ -40,10 +39,9 @@ class LocalT3(unittest.TestCase):
         self.assertEqual(t3.resolve_workspace_root(root.parent / "app"), root.parent / "app")
 
     def test_access(self):
-        for action, body in [("open", self.project), ("debug", self.debug)]:
-            self.assertEqual(self.remote.post(BASE + action, json=body).status_code, 403)
-            for headers in ({"Via": "proxy"}, {"Origin": "https://example.org"}):
-                self.assertEqual(self.client.post(BASE + action, json=body, headers=headers).status_code, 403)
+        self.assertEqual(self.remote.post(BASE + "open", json=self.project).status_code, 403)
+        for headers in ({"Via": "proxy"}, {"Origin": "https://example.org"}):
+            self.assertEqual(self.client.post(BASE + "open", json=self.project, headers=headers).status_code, 403)
         self.assertFalse(self.remote.get(BASE + "capabilities").json()["can_launch"])
         self.assertEqual(self.client.get(BASE + "capabilities").json(), {"can_launch": True, "cli_available": True})
         self.cli.return_value = None
@@ -55,7 +53,7 @@ class LocalT3(unittest.TestCase):
                     str(self.path) + ".", str(self.path) + " ", str(self.path / "missing")):
             self.assertEqual(self.client.post(BASE + "open", json={"project_path": raw}).status_code, 400)
         for fields in ({"extra": 1}, {"context_text": "a" * 12001}):
-            self.assertEqual(self.client.post(BASE + "debug", json=self.debug | fields).status_code, 422)
+            self.assertEqual(self.client.post(BASE + "open", json=self.project | fields).status_code, 422)
         self.run.assert_not_called()
 
     def test_desktop_wrapper(self):
@@ -79,7 +77,7 @@ class LocalT3(unittest.TestCase):
             self.assertEqual(env["ELECTRON_RUN_AS_NODE"], "1")
             self.assertEqual(env["T3CODE_DESKTOP_CLI_LAUNCHER"], "1")
             os.environ["T3CODE_HOME"] = str(self.path)
-            t3._run(str(cli), "thread", "--title", "排错(微)&邮")
+            t3._run(str(cli), *args)
             self.assertEqual(self.run.call_args.kwargs["env"]["T3CODE_HOME"], str(self.path))
 
     def test_packaged_entry(self):
@@ -104,17 +102,13 @@ class LocalT3(unittest.TestCase):
             with self.assertRaises(t3.HTTPException) as error:
                 t3._run(str(cli), "app", "root" + char)
             self.assertEqual(error.exception.status_code, 400)
-            response = self.client.post(BASE + "debug", json=dict(self.debug, title="任务" + char))
-            self.assertEqual(response.status_code, 400)
         self.run.assert_not_called()
         project = self.path.parent / "Project_002_(微)不定时_市场部_企微收发缺补单"
         project.mkdir()
         self.assertEqual(t3.project_directory(str(project)), project)
-        response = self.client.post(BASE + "debug", json=dict(self.debug, project_path=str(project)))
+        response = self.client.post(BASE + "open", json={"project_path": str(project)})
         self.assertEqual(response.status_code, 200)
-        thread, app = self.run.call_args_list
-        self.assertIn(str(project), thread.kwargs["input"])
-        self.assertNotIn(str(project), thread.args[0])
+        app, = self.run.call_args_list
         self.assertEqual(app.args[0], [str(cli), "app", str(project.parents[1])])
 
     @unittest.skipUnless(os.name == "nt", "Windows desktop")
@@ -123,32 +117,26 @@ class LocalT3(unittest.TestCase):
         with patch.dict(os.environ, keys):
             response = self.client.post(BASE + "open", json=self.project)
             self.assertEqual(response.json(), {"ok": True, "workspace_name": "市场部", "project_name": "Project_018"})
-            response = self.client.post(BASE + "debug", json=self.debug)
-            self.assertEqual(response.json()["thread_id"], "abc-123")
             self.assertTrue(keys.keys() <= os.environ.keys())
         root = str(self.path.parents[1])
         app = ["t3.cmd", "app", root]
-        self.assertEqual([c.args[0] for c in self.run.call_args_list], [
-            app, ["t3.cmd", "thread", "start", "--json", "--title", "排错：自动化", root, "-"], app])
-        for call in self.run.call_args_list:
-            self.assertFalse(keys.keys() & call.kwargs["env"].keys())
-            self.assertFalse(call.kwargs["shell"])
-        self.assertIn(self.debug["context_text"], self.run.call_args_list[1].kwargs["input"])
+        call, = self.run.call_args_list
+        self.assertEqual(call.args[0], app)
+        self.assertFalse(keys.keys() & call.kwargs["env"].keys())
+        self.assertFalse(call.kwargs["shell"])
+        self.assertNotIn("input", call.kwargs)
 
-    @unittest.skipUnless(os.name == "nt", "Windows desktop")
-    def test_retry(self):
-        self.run.side_effect = [subprocess.CompletedProcess([], 1, "", "Project not found"), OK,
-                                subprocess.CompletedProcess([], 0, "abc-123\nok", ""), OK]
-        result = self.client.post(BASE + "debug", json=dict(self.debug, title="长" * 90)).json()
-        self.assertEqual(result["thread_id"], "abc-123")
-        self.assertEqual(len(result["title"]), 80)
-        self.assertEqual([c.args[0][1] for c in self.run.call_args_list], ["thread", "app", "thread", "app"])
+    def test_debug_removed(self):
+        from app.main import app
+
+        self.assertEqual(TestClient(app).post(BASE + "debug", json=self.project).status_code, 404)
+        self.run.assert_not_called()
 
     @unittest.skipUnless(os.name == "nt", "Windows desktop")
     def test_no_blind_retry(self):
         self.run.side_effect = [subprocess.TimeoutExpired("cmd", 30), subprocess.CompletedProcess([], 1, "", "private")]
         for expected in (504, 502):
-            response = self.client.post(BASE + "debug", json=self.debug)
+            response = self.client.post(BASE + "open", json=self.project)
             self.assertEqual(response.status_code, expected)
             self.assertNotIn("private", response.text)
         self.assertEqual(self.run.call_count, 2)

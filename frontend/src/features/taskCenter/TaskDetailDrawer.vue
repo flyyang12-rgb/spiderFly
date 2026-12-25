@@ -156,14 +156,18 @@ async function copyFailure({ openProject = false } = {}) {
       snapshot.summary && '异常：' + snapshot.summary,
       result.excerpt && '日志：\n' + result.excerpt.slice(-3500),
     ].filter(Boolean).join('\n'))
-    const copied = await copyText(text)
-    if (signal.aborted || unmounted || closing.value || me.value?.id !== owner) return
+    const active = () => !signal.aborted && !unmounted && !closing.value && me.value?.id === owner
     if (snapshot.projectPath) {
-      manualCopy.value = copied ? '' : text
-      await debugProject({ projectPath: snapshot.projectPath, taskName: snapshot.taskName, contextText: text },
-        copied, () => { if (!unmounted && !closing.value) emit('close') })
+      manualCopy.value = ''
+      await debugProject(snapshot.projectPath, text, {
+        active,
+        close: () => emit('close'),
+        manual: prompt => { manualCopy.value = prompt },
+      })
       return
     }
+    const copied = await copyText(text)
+    if (!active()) return
     if (!copied) {
       showToast('error', '复制失败，请手动复制')
       return

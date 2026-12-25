@@ -1,10 +1,11 @@
 """SpiderFly 应用、接口与页面入口组装。"""
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.convertors import PathConvertor, register_url_convertor
 
 from . import ai_agent, maintenance, task_versions
 from .api import auth, users, audit, apps, overview, settings, tasks, executions, hosts, schedules, local_automations
@@ -44,10 +45,14 @@ if FRONTEND_DIST.exists():
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
 
-    @app.get("/{path:path}", include_in_schema=False)
+    # Exclude API paths from the GET fallback so missing POST endpoints return 404, not 405.
+    class FrontendPath(PathConvertor):
+        regex = "(?!api/).*"
+
+    register_url_convertor("frontend_path", FrontendPath())
+
+    @app.get("/{path:frontend_path}", include_in_schema=False)
     def frontend(path: str) -> FileResponse:
-        if path.startswith("api/"):
-            raise HTTPException(status_code=404, detail="接口不存在")
         requested = (FRONTEND_DIST / path).resolve()
         if requested.is_file() and FRONTEND_DIST.resolve() in requested.parents:
             return FileResponse(requested, headers={"Cache-Control": "no-store"} if requested.suffix == ".html" else None)
