@@ -27,6 +27,9 @@ def check(browser, url, password):
             VALUES (?,'test','报表测试','','[]',?)""",(owner,now)).lastrowid
         conn.execute("""INSERT INTO automation_jobs VALUES (?,'test',?,?,?,'failed',?,'QA')""",
                      (watch,clock,clock,clock,'【】任务失败，在【主流程】中第11行：出错：'+watch_fact))
+        project = r"D:\Workspace\公共\Project_001"
+        conn.execute("UPDATE tasks SET description=? WHERE id=?", ("项目目录　"+project, task))
+        conn.execute("UPDATE automation_watches SET project=? WHERE id=?", (project, watch))
         assert not conn.execute("SELECT 1 FROM failure_reasons").fetchone()
     with patch.object(failure_reason.ai_settings,'settings',return_value={'key_configured': True}):
         failure_reason.refresh_settings()
@@ -39,6 +42,16 @@ def check(browser, url, password):
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.route('**/api/my-automations/*/jobs/*/logs*',lambda r:r.fulfill(json=dict(logs=[],more=False)))
         page.route('**/api/my-automations/personal-apps*',lambda r:r.fulfill(json=dict(watches=[])))
+        calls = []
+        def fake_t3(route):
+            action = route.request.url.rsplit('/', 1)[-1]
+            if action == 'capabilities':
+                return route.fulfill(json={'can_launch': True, 'cli_available': True})
+            calls.append((action, route.request.post_data_json))
+            if action == 'debug' and len(calls) == 2:
+                return route.fulfill(status=400, json={'detail': '模拟目录错误'})
+            route.fulfill(json={'ok': True, 'workspace_name': '公共'})
+        page.route('**/api/local-t3/**', fake_t3)
         page.goto(url)
         def shot(name):
             page.screenshot(path=case/(name+'.png'),animations='disabled')
@@ -47,7 +60,7 @@ def check(browser, url, password):
             expect(line).to_have_text(text,timeout=25000)
             expect(line).to_have_attribute('title', text)
             expect(line).to_be_in_viewport()
-            expect(line).to_have_css('white-space','nowrap')
+            expect(line).to_have_css('overflow-wrap','anywhere')
             expect(page.locator('.reason-pending')).to_have_count(0)
         cloud = page.locator('.entry').filter(has_text='报表测试')
         local = page.locator('.entry').filter(has_text='日期测试')
@@ -58,12 +71,26 @@ def check(browser, url, password):
         cloud.click()
         bar(watch_fact)
         shot('02-cloud-no-key')
-        page.keyboard.press('Escape')
+        link = page.locator('.automation-drawer .meta-project-link')
+        assert link.get_attribute('href').startswith('codex://new?path=')
+        link.click()
+        expect(page.locator('.automation-drawer .toast')).to_contain_text('已复制任务路径')
+        debug = page.get_by_role('button', name='去 T3 排错', exact=True)
+        debug.click()
+        expect(page.locator('.automation-drawer .toast')).to_contain_text('已复制异常信息')
+        debug.click()
         expect(page.locator('.automation-drawer')).to_have_count(0)
         local.click()
         expect(page.locator('.task-log .log-error')).to_contain_text(fact)
         bar(fact)
         shot('03-python')
+        debug.click()
+        expect(page.locator('.task-drawer')).to_have_count(0)
+        assert [action for action, _ in calls] == ['open', 'debug', 'debug', 'debug']
+        assert all(body['project_path'] == project for _, body in calls)
+        assert watch_fact in calls[2][1]['context_text'] and fact in calls[3][1]['context_text']
+        local.click()
+        bar(fact)
         with patch.object(failure_reason.ai_settings,'model_request',return_value={'choices':[
             {'finish_reason':'stop','message':{'content':'{"reason":"页面卡顿或弹窗遮挡"}'}}]}) as model:
             assert failure_reason.process_next()
@@ -96,6 +123,14 @@ def check(browser, url, password):
         expect(page.locator('.reason-pending')).to_have_text('正在补充原因…')
         expect(page.locator('.failure-reason')).to_have_count(0)
         shot('07-empty-pending')
+        page.keyboard.press('Escape')
+        page.route('**/api/local-t3/capabilities', lambda r: r.fulfill(json={'can_launch': False}))
+        page.reload()
+        local.click()
+        expect(page.get_by_role('button', name='复制并打开', exact=True)).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(page.locator('.task-drawer')).to_have_count(0)
+        assert len(calls) == 4
         assert not errors, errors
         context.close()
 

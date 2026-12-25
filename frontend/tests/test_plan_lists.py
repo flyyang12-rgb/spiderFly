@@ -33,6 +33,7 @@ def check(browser, url, password):
                for i in range(1, 22)]
     for watch, state in zip(watches, ('success', 'failed')):
         watch.update(latest=dict(job_uuid=state, started=now, state=state), failures=int(state == 'failed'))
+    watches[0]['project'] = r'D:\Workspace\公共\Project_001'
     context = browser.new_context()
     assert context.request.post(url+'/api/auth/login', data={'username': 'trend-qa', 'password': password}).ok
     page = context.new_page()
@@ -40,6 +41,8 @@ def check(browser, url, password):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.route('**/api/my-automations', lambda r: r.fulfill(json=dict(watches=watches, connected=True)))
+    page.route('**/api/local-t3/capabilities', lambda r: r.fulfill(json={'can_launch': True}))
+    page.route('**/api/local-t3/open', lambda r: r.fulfill(json={'workspace_name': '公共'}))
     page.goto(url)
     rows = page.locator('.auto-row')
     bar = page.locator('.auto-pagination')
@@ -54,6 +57,13 @@ def check(browser, url, password):
         expect(rows.first.locator('.auto-title')).to_have_css('cursor', 'pointer')
         expect(rows.first.locator('.run-badge')).to_have_text('成功')
         expect(rows.first.locator('.run-badge')).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+        if label == '影刀看板':
+            link = rows.first.get_by_role('link', name='打开项目')
+            assert link.get_attribute('href').startswith('codex://new?path=')
+            with page.expect_request('**/api/local-t3/open') as opened:
+                link.click()
+            assert opened.value.post_data_json == {'project_path': watches[0]['project']}
+            expect(page.locator('.toast')).to_contain_text('已在 T3 打开「公共」工作台')
         page.evaluate('document.fonts.ready')
         for width, height in [(1704, 920), (1366, 768), (1280, 720), (1024, 768), (390, 844), (320, 700)]:
             page.set_viewport_size({'width': width, 'height': height})
@@ -130,18 +140,17 @@ def check(browser, url, password):
         rows.first.get_by_role('button', name='更多', exact=True).click()
     expanded = page.locator('.plan-expanded')
     expect(expanded).to_contain_text('下次执行')
-    expect(expanded.locator('.next-run')).to_have_text('明天')
-    expanded.locator('.next-run').click()
-    expect(expanded.locator('.next-run')).to_contain_text('07:01')
-    expanded.locator('.next-run').click()
+    date_format = '%m-%d' if tomorrow.year == datetime.now(tomorrow.tzinfo).year else '%Y-%m-%d'
+    expect(expanded.locator('.next-run')).to_have_text(tomorrow.strftime(date_format) + ' 07:01')
+    expect(expanded.locator('.next-run')).to_have_attribute('title', tomorrow.strftime('%Y/%m/%d') + ' 07:01:00')
     assert all(label not in expanded.inner_text() for label in ('删除', '打开项目', '创建人', '执行程序'))
     expect(expanded.get_by_role('switch')).to_have_count(1)
-    expect(rows.first.locator('.auto-title')).not_to_contain_text('每日_')
+    expect(rows.first.locator('.auto-title')).to_have_text('每日_市场部_示例商品评价采集入库_01')
     assert '每日_' in rows.first.locator('.auto-title').get_attribute('title')
     transfer = expanded.get_by_role('button', name='转交负责人，当前为QA', exact=True)
     expect(transfer).to_have_text('QA')
     assert '转交' not in expanded.inner_text() and expanded.inner_text().count('QA') == 1
-    expect(expanded.locator('.plan-state + .next-fact + .owner-fact')).to_have_count(1)
+    expect(expanded.locator('.plan-state + .ego-fact + .next-fact + .owner-fact')).to_have_count(1)
     menu = expanded.get_by_role('dialog', name='转交')
     confirm = menu.get_by_role('button', name='确认转交')
     transfer.click()
@@ -169,13 +178,12 @@ def check(browser, url, password):
             const state = el.querySelector('.plan-state').getBoundingClientRect()
             const next = el.querySelector('.next-fact').getBoundingClientRect()
             const owner = el.querySelector('.owner-fact').getBoundingClientRect()
-            return state.right < next.left && (innerWidth <= 390
-                ? owner.top > next.bottom && owner.left === state.left
-                : owner.left > next.right && owner.left - next.right < 60)
+            const ego = el.querySelector('.ego-fact').getBoundingClientRect()
+            return innerWidth <= 390
+                ? ego.top > state.bottom && next.top > ego.bottom && owner.top > next.bottom && owner.left === state.left
+                : state.right < ego.left && ego.right < next.left && owner.left > next.right && owner.left - next.right < 60
         }""")
-        expanded.locator('.next-run').click()
         assert expanded.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
-        expanded.locator('.next-run').click()
         transfer.scroll_into_view_if_needed()
         original = expanded.evaluate(positions)
         transfer.click()
@@ -265,8 +273,8 @@ def check(browser, url, password):
     search.fill('代建检查')
     expect(rows).to_have_count(1)
     rows.first.get_by_text('更多', exact=True).click()
-    expect(expanded.locator('.next-fact')).to_have_count(0)
-    expect(expanded.locator('.plan-state + .owner-fact .owner-name')).to_have_text('测试成员')
+    expect(expanded.locator('.next-fact .next-run')).to_have_text('-')
+    expect(expanded.locator('.next-fact + .owner-fact .owner-name')).to_have_text('测试成员')
     rows.first.get_by_text('编辑', exact=True).click()
     editor.get_by_text('删除任务', exact=True).click()
     def is_delete(response):

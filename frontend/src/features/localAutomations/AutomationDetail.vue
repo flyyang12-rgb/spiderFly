@@ -1,4 +1,5 @@
 <script setup>
+import { useLocalT3 } from '../../lib/localT3'
 import { ref, nextTick, onMounted, computed, onBeforeUnmount, watch } from 'vue'
 import { useToday } from '../../workspace/useToday'
 import { useWorkspaceContext } from '../../workspace/context'
@@ -56,6 +57,9 @@ const latestMachine = computed(() => {
 })
 const today = useToday()
 const { showToast } = useWorkspaceContext()
+const { ready, openProject, debugLabel } = useLocalT3(showToast)
+const failureLabel = computed(() => ready(watchItem.value?.project) ? debugLabel(props.copying) :
+  props.row.link.url ? '复制并打开' : '复制异常')
 const resolveKey = computed(() => resolutionKey(props.row.today?.issueSource, props.row.today?.issueRunKey))
 const resolving = computed(() => Boolean(resolveKey.value && today.resolvingKey === resolveKey.value))
 const canOffer = computed(() => watchItem.value && props.row.today.issue && props.row.today.issueRunKey && today.canLocalRerun)
@@ -289,7 +293,7 @@ onBeforeUnmount(() => {
         <dd v-else class="meta-empty">-</dd>
         <dt>项目目录</dt>
         <dd v-if="projectName && row.link.url" class="project-name">
-          <a class="meta-project-link" :href="row.link.url" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer" :title="'打开项目 · ' + watchItem.project">
+          <a class="meta-project-link" :href="row.link.url" @click="openProject($event, row.watch?.project)" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer" :title="'打开项目 · ' + watchItem.project">
             <WorkspaceIcon name="folder" /><span>{{ projectName }}</span>
           </a>
         </dd>
@@ -359,7 +363,7 @@ onBeforeUnmount(() => {
               <div v-else class="log-muted">{{ checking ? '正在读取…' : '暂无详细日志' }}</div>
             </div>
             <button v-if="logMore" class="plain" :disabled="checking" @click="readLogs(run,true)">{{ personal ? '更多日志' : '更早日志' }}</button>
-            <button v-if="run.state==='failed' && run.job_uuid !== watchItem.latest?.job_uuid" class="plain" :disabled="copying" @click="emit('open', row, run)">{{ row.link.url ? '复制并打开' : '复制异常' }}</button>
+            <button v-if="run.state==='failed' && run.job_uuid !== watchItem.latest?.job_uuid" class="plain" :disabled="copying" @click="emit('open', row, run)">{{ failureLabel }}</button>
           </div>
         </article>
         <button v-if="more" class="plain" :disabled="busy" @click="history()">更早记录</button>
@@ -382,13 +386,13 @@ onBeforeUnmount(() => {
     <footer v-else :class="{'issue-actions':canOffer}">
       <button v-if="watchItem && !personal" class="button danger unfollow" @click="removing=true">取消关注</button>
       <button v-if="watchItem && row.today.issue" class="button copy footer-icon-btn" :class="canOffer ? 'secondary' : 'primary'" :disabled="copying" @click="emit('open',row)">
-        <WorkspaceIcon v-if="row.link.url" name="folder" />{{ row.link.url ? '复制并打开' : '复制异常' }}
+        <WorkspaceIcon v-if="row.link.url" name="folder" />{{ failureLabel }}
       </button>
       <button v-if="row.today.issue && row.today.issueRunKey" class="button secondary" :disabled="offline || resolving || !!today.rerunningKey" @click="markResolved">{{ resolving ? '处理中…' : '标记已处理' }}</button>
       <button v-if="canOffer" ref="rerunButton" class="button primary"
         :disabled="offline || resolving || !!today.rerunningKey"
         @click="confirmAction('start')">重新运行</button>
-      <a v-if="row.link.url && !(watchItem && row.today.issue)" class="button primary footer-icon-btn" :href="row.link.url" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
+      <a v-if="row.link.url && !(watchItem && row.today.issue)" class="button primary footer-icon-btn" :href="row.link.url" @click="openProject($event, row.watch?.project)" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
         <WorkspaceIcon name="folder" />打开项目
       </a>
     </footer>

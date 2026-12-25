@@ -1,4 +1,5 @@
 <script setup>
+import { useLocalT3 } from '../../lib/localT3'
 import { computed, ref, watch } from 'vue'
 import { offline } from '../../lib/connection.js'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
@@ -11,8 +12,10 @@ import PlanTable from '../../components/PlanTable.vue'
 import PlanTableNames from '../../components/PlanTableNames.vue'
 import { entryTime } from '../../lib/today'
 import { timeText } from './watches'
+import { useWorkspaceContext } from '../../workspace/context'
 import './automations.css'
 
+const { openProject } = useLocalT3(useWorkspaceContext().showToast)
 const data = useAutomationRows()
 const { rows, today, cloud } = data
 const { watches, connected, personalDesktop, personalError, readingDesktop, error: watchError, loaded, load,
@@ -109,7 +112,7 @@ function showCreated() {
               <button v-if="row.watch && row.today.issue" type="button" class="row-action accent" @click="dialogs.open(row.key, row.today.job || '')">
                 查看日志
               </button>
-              <a v-else-if="row.link.url" class="row-action" :href="row.link.url" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
+              <a v-else-if="row.link.url" class="row-action" :href="row.link.url" @click="openProject($event, row.watch?.project)" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
                 <WorkspaceIcon name="folder" />打开项目
               </a>
               <button v-else-if="row.watch" type="button" class="row-action accent bind-project" aria-haspopup="dialog" @click="dialogs.edit(row.watch)">

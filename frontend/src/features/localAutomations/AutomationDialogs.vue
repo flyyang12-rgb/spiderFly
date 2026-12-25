@@ -1,4 +1,5 @@
 <script setup>
+import { useLocalT3 } from '../../lib/localT3'
 import { computed, defineAsyncComponent, onUnmounted, ref, watch } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
 import UiDialog from '../../components/UiDialog.vue'
@@ -11,6 +12,7 @@ const props = defineProps({ sources: { type: Object, required: true } })
 const emit = defineEmits(['created'])
 const { rows, today, cloud } = props.sources
 const { handleSessionExpired, showToast } = useWorkspaceContext()
+const { ready, debugProject, openProject } = useLocalT3(showToast)
 const { watches, connected, load, setupMode, configuring, setupDownloaded } = cloud
 const selectedKey = ref(''), editing = ref(null), modal = ref(''), copying = ref(false), fallback = ref(null)
 let disposed = false
@@ -58,6 +60,9 @@ async function remove(w) {
 async function openFailure(row, run = row.watch.latest) {
   if (copying.value) return
   const day = today.day
+  const projectPath = row.watch.project
+  const useT3 = ready(projectPath)
+  const originalKey = selectedKey.value
   copying.value = true
   let logs = []
   try {
@@ -68,10 +73,18 @@ async function openFailure(row, run = row.watch.latest) {
     if (disposed || day !== today.day || !rows.value.some(item => item.key === row.key)) return
     const text = contextText(row.watch, run, logs)
     const url = row.link.url
+    if (useT3 && originalKey !== selectedKey.value) return
     const copied = await copyText(text)
     if (disposed) return
+    if (useT3) {
+      if (originalKey !== selectedKey.value || day !== today.day) return
+      const sent = await debugProject({ projectPath, taskName: row.watch.name, contextText: text }, copied, () => {
+        if (selectedKey.value === originalKey) selectedKey.value = ''
+      })
+      if (sent || copied || disposed || selectedKey.value !== originalKey) return
+    }
     selectedKey.value = ''
-    if (!copied) { fallback.value = { text, url }; return }
+    if (!copied) { fallback.value = { text, url, projectPath }; return }
     showToast('success', logs.length ? '已复制异常信息' : '已复制运行摘要，未取得详细日志')
     if (url) window.location.href = url
   } finally { copying.value = false }
@@ -92,7 +105,7 @@ defineExpose({ open, edit, settings: () => { modal.value = 'settings' }, copying
     <UiDialog v-if="fallback" title="复制异常信息" @close="fallback=null">
       <label class="field">浏览器未允许自动复制，请手动复制<textarea :value="fallback.text" readonly rows="8" @focus="$event.target.select()"></textarea></label>
       <template #footer><button class="button secondary" @click="fallback=null">关闭</button>
-        <a v-if="fallback.url" class="button primary" :href="fallback.url">打开项目</a></template>
+        <a v-if="fallback.url" class="button primary" :href="fallback.url" @click="openProject($event, fallback.projectPath)">打开项目</a></template>
     </UiDialog>
   </Teleport>
 </template>

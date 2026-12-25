@@ -1,4 +1,5 @@
 <script setup>
+import { useLocalT3 } from '../../lib/localT3'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { request } from '../../lib/api'
 import { lastUpdate, offline } from '../../lib/connection'
@@ -21,6 +22,8 @@ import { taskDetailFields } from './taskDescription'
 const props = defineProps({ initialRun:Object, task: { type: Object, required: true }, nextRun: { type: String, required: true } })
 const emit = defineEmits(['close', 'view-run'])
 const { handleSessionExpired, isAdmin, me, openEdit, taskIsActive, envStatusLabel, rebuildTaskEnvironment, runTask, showToast } = useWorkspaceContext()
+const { ready, openProject: openT3, debugLabel, debugProject } = useLocalT3(showToast)
+const manualCopy = ref('')
 const dialog = ref(null)
 const closing = ref(false)
 const activity = ref(null)
@@ -136,6 +139,7 @@ async function copyFailure({ openProject = false } = {}) {
     time: current.value?.time || '',
     label: current.value?.label || '失败',
     summary: plainText(reason.value),
+    projectPath: openProject && ready(description.value.project) ? description.value.project : '',
     url: openProject ? projectLink.value : '',
   }
   copyController?.abort()
@@ -154,6 +158,12 @@ async function copyFailure({ openProject = false } = {}) {
     ].filter(Boolean).join('\n'))
     const copied = await copyText(text)
     if (signal.aborted || unmounted || closing.value || me.value?.id !== owner) return
+    if (snapshot.projectPath) {
+      manualCopy.value = copied ? '' : text
+      await debugProject({ projectPath: snapshot.projectPath, taskName: snapshot.taskName, contextText: text },
+        copied, () => { if (!unmounted && !closing.value) emit('close') })
+      return
+    }
     if (!copied) {
       showToast('error', '复制失败，请手动复制')
       return
@@ -305,7 +315,7 @@ onBeforeUnmount(() => {
             <dd v-else class="meta-empty">-</dd>
             <dt>项目目录</dt>
             <dd v-if="folder && projectLink">
-              <a class="meta-project-link" :href="projectLink" :title="'打开项目 · ' + description.project">
+              <a class="meta-project-link" :href="projectLink" @click="openT3($event, description.project)" :title="'打开项目 · ' + description.project">
                 <WorkspaceIcon name="folder" /><span>{{ folder }}</span>
               </a>
             </dd>
@@ -348,16 +358,17 @@ onBeforeUnmount(() => {
           </section>
         </template>
       </div>
+      <textarea v-if="manualCopy" :value="manualCopy" aria-label="手动复制异常信息" readonly @focus="$event.target.select()"></textarea>
       <footer>
         <button v-if="current.issue && projectLink" type="button" class="button secondary footer-project" :disabled="copying"
           @click="copyFailure({ openProject: true })">
-          <WorkspaceIcon name="folder" />{{ copying ? '准备中…' : '复制并打开' }}
+          <WorkspaceIcon name="folder" />{{ ready(description.project) ? debugLabel(copying) : copying ? '准备中…' : '复制并打开' }}
         </button>
         <button v-else-if="current.issue" type="button" class="button secondary footer-project" :disabled="copying"
           @click="copyFailure()">
           {{ copiedBadge ? '已复制异常' : copying ? '复制中…' : '复制异常' }}
         </button>
-        <a v-else-if="projectLink" class="button secondary footer-project" :href="projectLink" :title="description.project">
+        <a v-else-if="projectLink" class="button secondary footer-project" :href="projectLink" @click="openT3($event, description.project)" :title="description.project">
           <WorkspaceIcon name="folder" />打开项目
         </a>
         <button v-if="current.issue && current.issueRunKey" class="button secondary" :disabled="offline || resolving" @click="markResolved">{{ resolving ? '处理中…' : '标记已处理' }}</button>

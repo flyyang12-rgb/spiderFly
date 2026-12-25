@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import ai_agent, maintenance, task_versions
 from .api import auth, users, audit, apps, overview, settings, tasks, executions, hosts, schedules, local_automations
-from .api import project_versions, my_automations, yingdao_desktop, issue_resolutions, issue_recoveries, ego_profiles
+from .api import project_versions, my_automations, yingdao_desktop, issue_resolutions, issue_recoveries, ego_profiles, local_t3
 from .services import runtime
 
 
@@ -33,7 +33,7 @@ for router in (
     settings.router, auth.router, users.router, audit.router, apps.router, yingdao_desktop.router,
     overview.router, tasks.router, executions.router, hosts.router, schedules.router,
     local_automations.router, my_automations.router, issue_resolutions.router, issue_recoveries.router,
-    ego_profiles.router,
+    ego_profiles.router, local_t3.router,
 ):
     app.include_router(router)
 

@@ -5,7 +5,7 @@ const { toast, dismissToast, openToastAction } = useWorkspaceContext()
 </script>
 
 <template>
-  <Teleport to="body">
+  <Teleport :to="toast.target?.isConnected ? toast.target : 'body'">
     <div class="toast" :class="toast.type" role="status">
       <span class="toast-icon" aria-hidden="true">{{ toast.type === 'success' ? '✓' : toast.type === 'error' ? '!' : 'i' }}</span>
       <span

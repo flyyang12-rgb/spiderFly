@@ -105,7 +105,7 @@ export function useWorkspaceData({
   }
 
   function showToast(type, title, message = '', options = {}) {
-    const notice = { type, title, message, sticky: Boolean(options.sticky),
+    const notice = { type, title, message, target: options.target || null, sticky: Boolean(options.sticky),
       actionLabel: options.actionLabel || '', action: options.action || null,
       onDismiss: options.onDismiss || null }
     if (toast.visible && toast.sticky) {
@@ -127,7 +127,7 @@ export function useWorkspaceData({
     toast.onDismiss = null
     onDismiss?.()
     if (toastQueue.length) displayToast(toastQueue.shift())
-    else Object.assign(toast, { visible: false, action: null, onDismiss: null, remaining: 0 })
+    else Object.assign(toast, { visible: false, target: null, action: null, onDismiss: null, remaining: 0 })
   }
 
   function openToastAction() {
@@ -141,7 +141,7 @@ export function useWorkspaceData({
     lastUpdate.value = null
     window.clearTimeout(toastTimer)
     toastQueue.length = 0
-    Object.assign(toast, { visible: false, action: null, onDismiss: null, remaining: 0 })
+    Object.assign(toast, { visible: false, target: null, action: null, onDismiss: null, remaining: 0 })
     resetCreateSession?.()
     resetExecutionSession?.()
     resetTaskSession?.()
