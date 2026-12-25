@@ -5,7 +5,7 @@ import { useWorkspaceContext } from '../../workspace/context'
 import UiDialog from '../../components/UiDialog.vue'
 import WatchEditor from './WatchEditor.vue'
 import AutomationSettings from './AutomationSettings.vue'
-import { contextText, dailyLogPage, runLogs, post, copyText } from './watches'
+import { contextText, isLogError, dailyLogPage, runLogs, post, copyText } from './watches'
 
 const AutomationDetail = defineAsyncComponent(() => import('./AutomationDetail.vue'))
 const props = defineProps({ sources: { type: Object, required: true } })
@@ -57,19 +57,21 @@ async function remove(w) {
     else showToast('error', e.message)
   }
 }
-async function openFailure(row, run = row.watch.latest) {
+async function openFailure(row, run = row.watch.latest, loadedLogs = null) {
   if (copying.value) return
   const day = today.day
   const projectPath = row.watch.project
   const useT3 = ready(projectPath)
   const originalKey = selectedKey.value
   copying.value = true
-  let logs = []
+  let logs = loadedLogs?.some(isLogError) ? loadedLogs : []
   try {
-    try {
-      const result = await runLogs(row.watch.id, run.job_uuid)
-      logs = dailyLogPage(result, row.watch.origin === 'personal', day).logs
-    } catch (e) { if (e.status === 401) { handleSessionExpired(); return } }
+    if (!logs.length) {
+      try {
+        const result = await runLogs(row.watch.id, run.job_uuid)
+        logs = dailyLogPage(result, row.watch.origin === 'personal', day).logs
+      } catch (e) { if (e.status === 401) { handleSessionExpired(); return } }
+    }
     if (disposed || day !== today.day || !rows.value.some(item => item.key === row.key)) return
     const text = contextText(row.watch, run, logs)
     const url = row.link.url

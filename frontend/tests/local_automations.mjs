@@ -50,6 +50,15 @@ try {
     assert.equal(row.failures, 2)
     assert.match(contextText({ name:'测试', app_uuid:'uuid', tables:[] }, {job_uuid:'run'},[{text:'异常原因'}]), /异常原因/)
   })
+  await test('red lines in a successful run describe a log error without claiming failure', () => {
+    const watch = { name:'报表', tables:[] }
+    const logs = [{ level:'错误', text:'下载超时' }, { level:'info', text:'结束' }]
+    const text = contextText(watch, { state:'success' }, logs)
+    assert.match(text, /^请结合项目 AGENTS.md 和源码，排查这次影刀运行日志中的错误原因。/)
+    assert.match(text, /错误 下载超时/)
+    assert.doesNotMatch(text, /结束/)
+    assert.match(contextText(watch, { state:'failed' }, logs), /排查这次影刀运行失败的原因。/)
+  })
   await test('display names and error summaries omit technical identifiers', () => {
     const id = 'e5069754-7413-4323-a589-9901d0101161'
     assert.equal(plainText('请求失败 (UUID: ' + id + ')'), '请求失败')

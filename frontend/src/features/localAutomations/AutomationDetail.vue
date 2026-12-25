@@ -8,7 +8,7 @@ import { resolutionKey, recoveryActive, failureText } from '../../lib/today'
 import { tableLabel, compactTime } from '../../lib/format'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection'
-import { base, runLogs, runDay, dailyLogPage, states, plainText, planLabel } from './watches'
+import { base, runLogs, runDay, dailyLogPage, isLogError, states, plainText, planLabel } from './watches'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import IssueResolutionBanner from '../../components/IssueResolutionBanner.vue'
 import HarnessIcon from './HarnessIcon.vue'
@@ -39,9 +39,6 @@ function formatLogClock(value) {
     return compactTime(text, { showToday: false })
   }
   return clock ? clock[1] : text
-}
-function isLogError(line) {
-  return /error|fatal|失败|异常|错误/i.test((line?.level || '') + ' ' + (line?.text || ''))
 }
 const watchItem = computed(() => props.row.watch)
 const projectName = computed(() => {
@@ -158,6 +155,9 @@ async function markResolved() {
 const logCursor = ref(0)
 const runs = ref([]), nextPage = ref(1), more = ref(false), busy = ref(false), failure = ref('')
 const current = ref(null), logs = ref([]), logPage = ref(1), logError = ref(''), logMore = ref(false)
+const hasErrorLogs = computed(() => logs.value.some(isLogError))
+const activeRun = computed(() => runs.value.find(r => r.job_uuid === current.value) || null)
+const showFailure = computed(() => watchItem.value && (props.row.today.issue || (hasErrorLogs.value && activeRun.value)))
 let sequence = 0
 let historySeq = 0
 let historyController = null
@@ -363,7 +363,9 @@ onBeforeUnmount(() => {
               <div v-else class="log-muted">{{ checking ? '正在读取…' : '暂无详细日志' }}</div>
             </div>
             <button v-if="logMore" class="plain" :disabled="checking" @click="readLogs(run,true)">{{ personal ? '更多日志' : '更早日志' }}</button>
-            <button v-if="run.state==='failed' && run.job_uuid !== watchItem.latest?.job_uuid" class="plain" :disabled="copying" @click="emit('open', row, run)">{{ failureLabel }}</button>
+            <button v-if="(run.state === 'failed' && run.job_uuid !== watchItem.latest?.job_uuid) ||
+              (hasErrorLogs && !(row.today.issue && run.job_uuid === watchItem.latest?.job_uuid))"
+              class="plain" :disabled="copying" @click="emit('open', row, run, logs)">{{ failureLabel }}</button>
           </div>
         </article>
         <button v-if="more" class="plain" :disabled="busy" @click="history()">更早记录</button>
@@ -385,14 +387,14 @@ onBeforeUnmount(() => {
     </footer>
     <footer v-else :class="{'issue-actions':canOffer}">
       <button v-if="watchItem && !personal" class="button danger unfollow" @click="removing=true">取消关注</button>
-      <button v-if="watchItem && row.today.issue" class="button copy footer-icon-btn" :class="canOffer ? 'secondary' : 'primary'" :disabled="copying" @click="emit('open',row)">
+      <button v-if="showFailure" class="button copy footer-icon-btn" :class="canOffer ? 'secondary' : 'primary'" :disabled="copying" @click="row.today.issue ? emit('open', row) : emit('open', row, activeRun, logs)">
         <WorkspaceIcon v-if="row.link.url" name="folder" />{{ failureLabel }}
       </button>
       <button v-if="row.today.issue && row.today.issueRunKey" class="button secondary" :disabled="offline || resolving || !!today.rerunningKey" @click="markResolved">{{ resolving ? '处理中…' : '标记已处理' }}</button>
       <button v-if="canOffer" ref="rerunButton" class="button primary"
         :disabled="offline || resolving || !!today.rerunningKey"
         @click="confirmAction('start')">重新运行</button>
-      <a v-if="row.link.url && !(watchItem && row.today.issue)" class="button primary footer-icon-btn" :href="row.link.url" @click="openProject($event, row.watch?.project)" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
+      <a v-if="row.link.url && !showFailure" class="button primary footer-icon-btn" :href="row.link.url" @click="openProject($event, row.watch?.project)" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
         <WorkspaceIcon name="folder" />打开项目
       </a>
     </footer>

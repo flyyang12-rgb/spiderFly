@@ -130,10 +130,17 @@ export function watchRow(w, connected) {
     periods: w.plans.length ? [...new Set(w.plans.map(p => p.frequency))] : w.plan_error ? [] : ['不定时'] }
 }
 
+export function isLogError(line) {
+  return /error|fatal|失败|异常|错误/i.test((line?.level || '') + ' ' + (line?.text || ''))
+}
+
 export function contextText(w, run, logs) {
-  const lines = logs.filter(l => /error|fatal|失败|异常|错误/i.test(l.level + ' ' + l.text))
+  const lines = logs.filter(isLogError)
   const excerpt = (lines.length ? lines : logs).slice(-6).map(l => [l.time, l.level, l.text].filter(Boolean).join(' ')).join('\n')
-  return plainText(['请结合项目 AGENTS.md 和源码，排查这次影刀运行失败的原因。', '应用：' + w.name, '来源：' + triggerLabel(w),
+  const intro = run?.state !== 'failed' && lines.length
+    ? '请结合项目 AGENTS.md 和源码，排查这次影刀运行日志中的错误原因。'
+    : '请结合项目 AGENTS.md 和源码，排查这次影刀运行失败的原因。'
+  return plainText([intro, '应用：' + w.name, '来源：' + triggerLabel(w),
     '开始时间：' + timeText(run.started, true), run.machine && '执行机器：' + run.machine,
     w.tables.length && '关联数据表：' + w.tables.join('、'), run.reason && '异常备注：' + run.reason,
     excerpt ? '日志摘录：\n' + excerpt.slice(0, 4000) : ''].filter(Boolean).join('\n'))

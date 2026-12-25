@@ -148,13 +148,49 @@ def check(browser, url, password):
         expect(page.locator('.failure-reason')).to_have_count(0)
         shot('07-empty-pending')
         page.keyboard.press('Escape')
+        page.unroute('**/api/issue-recoveries?*')
+        database.execute("UPDATE automation_jobs SET state='success', reason='' WHERE watch_id=?", (watch,))
+        requests = []
+        def paged_logs(route):
+            requests.append(route.request.url)
+            early = 'page=2' in route.request.url
+            line = dict(time=clock, level='错误' if early else '信息',
+                        text='等待触发文件下载超时' if early else '正常结束')
+            route.fulfill(json=dict(logs=[line], more=not early))
+        page.route('**/api/my-automations/*/jobs/*/logs*', paged_logs)
+        page.reload()
+        page.get_by_role('button',name='最近完成',exact=True).click()
+        cloud.click()
+        drawer = page.locator('.automation-drawer')
+        footer = drawer.locator('footer')
+        expect(drawer.locator('.log-line')).to_contain_text('正常结束')
+        expect(footer.get_by_text('打开项目')).to_be_visible()
+        expect(debug).to_have_count(0)
+        drawer.get_by_text('更早日志', exact=True).click()
+        expect(drawer.locator('.log-line.is-error')).to_contain_text('等待触发文件下载超时')
+        expect(drawer.locator('.log').get_by_text('去 T3 排错')).to_be_visible()
+        expect(footer.get_by_text('打开项目')).to_have_count(0)
+        expect(link).to_be_visible()
+        footer.get_by_text('去 T3 排错').click()
+        expect(drawer).to_have_count(0)
+        assert len(requests) == 2 and calls == [('open', {'project_path': project})] * 7
+        prompt = page.evaluate('window.copied')
+        assert prompt.startswith('项目目录：' + project) and '`AGENTS.md`' in prompt
+        assert '排查这次影刀运行日志中的错误原因' in prompt
+        assert '等待触发文件下载超时' in prompt and '正常结束' not in prompt
+        cloud.click()
+        drawer.get_by_text('更早日志', exact=True).click()
+        drawer.locator('.log').get_by_text('去 T3 排错').click()
+        expect(drawer).to_have_count(0)
+        assert len(requests) == 4 and page.evaluate('window.copied') == prompt
+        assert calls[-1] == ('open', {'project_path': project})
         page.route('**/api/local-t3/capabilities', lambda r: r.fulfill(json={'can_launch': False}))
         page.reload()
         local.click()
         expect(page.get_by_role('button', name='复制并打开', exact=True)).to_be_visible()
         page.keyboard.press('Escape')
         expect(page.locator('.task-drawer')).to_have_count(0)
-        assert len(calls) == 6
+        assert len(calls) == 8
         assert not errors, errors
         context.close()
 
@@ -178,7 +214,7 @@ if __name__ == '__main__':
                 browser = pw.chromium.launch(channel='msedge',headless=True)
                 check(browser, f'http://127.0.0.1:{sock.getsockname()[1]}', password)
                 browser.close()
-            print('PASS seven failure states')
+            print('PASS failure states and successful run with paged errors')
         finally:
             server.should_exit = True
             thread.join(10)
