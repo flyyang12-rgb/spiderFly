@@ -13,16 +13,16 @@ from test_runtime import app, case, database, seed
 from app.services import failure_reason
 
 
-def check_prompt(text, project, task_pattern, analysis=None):
+def check_prompt(text, project, analysis=None):
     lines = text.splitlines()
-    assert lines[0] == '按项目 AGENTS.md 排查并修复异常；验证通过前不发业务通知，通过后发布并补发通知。'
+    assert lines[0] == '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。'
     assert text.count('AGENTS.md') == 1
-    assert lines[1] == '项目目录：' + project
-    assert re.fullmatch(task_pattern, lines[2]), lines[2]
+    assert lines[1] == '目录：' + project
+    assert '任务：' not in text
     if analysis:
-        assert lines[3:] == ['初步分析：' + analysis], lines[3:]
+        assert lines[2:] == ['异常：' + analysis], lines[2:]
     else:
-        assert lines[3] == '日志：' and len(lines) > 4
+        assert lines[2] == '日志：' and len(lines) > 3
 
 
 def check(browser, url, password):
@@ -40,7 +40,6 @@ def check(browser, url, password):
             VALUES (?,'test','报表测试','','[]',?)""",(owner,now)).lastrowid
         conn.execute("""INSERT INTO automation_jobs VALUES (?,'test',?,?,?,'failed',?,'QA')""",
                      (watch,clock,clock,clock,'【】任务失败，在【主流程】中第11行：出错：'+watch_fact))
-        cloud_task = r'任务：报表测试（云触发器，\d{4}-\d\d-\d\d \d\d:\d\d，QA）'
         project = r"D:\Workspace\公共\Project_001"
         conn.execute("UPDATE tasks SET description=? WHERE id=?", ("项目目录　"+project, task))
         conn.execute("UPDATE automation_watches SET project=? WHERE id=?", (project, watch))
@@ -96,25 +95,26 @@ def check(browser, url, password):
         link = page.locator('.automation-drawer .meta-project-link')
         assert link.get_attribute('href').startswith('codex://new?path=')
         link.click()
-        expect(page.locator('.automation-drawer .toast')).to_contain_text('已复制任务路径')
+        success = '已切「公共」，请 Ctrl+V'
+        expect(page.locator('.automation-drawer .toast strong')).to_have_text(success)
+        assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + project
         debug = page.get_by_role('button', name='去 T3 排错', exact=True)
         before = len(reads)
         debug.click()
-        expect(page.locator('.automation-drawer .toast')).to_contain_text('T3 打开失败（异常与排错指令已复制）：模拟目录错误')
+        expect(page.locator('.automation-drawer .toast')).to_contain_text('T3 打开失败（指令已复制）：模拟目录错误')
         prompt = page.evaluate('window.copied')
-        check_prompt(prompt, project, cloud_task, watch_fact)
+        check_prompt(prompt, project, watch_fact)
         assert len(reads) == before
         page.evaluate('window.denyCopy = true')
         debug.click()
         expect(page.locator('.ui-dialog textarea')).to_have_value(prompt)
-        expect(page.locator('.toast').last).to_contain_text('已在 T3 打开「公共」工作台，请手动复制')
+        expect(page.locator('.toast').last).to_contain_text('已切「公共」，请手动复制')
         page.keyboard.press('Escape')
         page.evaluate('window.denyCopy = false')
         cloud.click()
         debug.click()
         expect(page.locator('.automation-drawer')).to_have_count(0)
-        success = '已在 T3 打开「公共」工作台，异常与排错指令已复制，直接 Ctrl+V 发送'
-        expect(page.locator('.toast').last).to_contain_text(success)
+        expect(page.locator('.toast strong').last).to_have_text(success)
         local.click()
         expect(page.locator('.task-log .log-error')).to_contain_text(fact)
         bar(fact)
@@ -122,18 +122,26 @@ def check(browser, url, password):
         before = len(reads)
         page.evaluate('window.denyCopy = true')
         debug.click()
-        expect(page.locator('.task-drawer .toast')).to_contain_text('未能自动复制，请手动复制')
+        expect(page.locator('.task-drawer .toast')).to_contain_text('T3 打开失败（请手动复制）：模拟目录错误')
         manual = page.get_by_label('手动复制异常信息').input_value()
-        check_prompt(manual, project, r'任务：日期测试（\d{4}-\d\d-\d\d \d\d:\d\d，主控部署机，失败）', fact)
+        check_prompt(manual, project, fact)
         assert len(reads) == before
         page.evaluate('window.denyCopy = false')
         debug.click()
         expect(page.locator('.task-drawer')).to_have_count(0)
-        expect(page.locator('.toast').last).to_contain_text(success)
+        expect(page.locator('.toast strong').last).to_have_text(success)
         assert page.evaluate('window.copied') == manual
         assert calls == [('open', {'project_path': project})] * 6
         local.click()
         bar(fact)
+        python_link = page.locator('.task-drawer .meta-project-link')
+        page.evaluate('window.denyCopy = true')
+        python_link.click()
+        expect(page.locator('.task-drawer .toast strong')).to_have_text('已切「公共」，路径复制失败')
+        page.evaluate('window.denyCopy = false')
+        python_link.click()
+        expect(page.locator('.task-drawer .toast strong')).to_have_text(success)
+        assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + project
         with patch.object(failure_reason.ai_settings,'model_request',return_value={'choices':[
             {'finish_reason':'stop','message':{'content':'{"reason":"页面卡顿或弹窗遮挡"}'}}]}) as model:
             assert failure_reason.process_next()
@@ -172,7 +180,7 @@ def check(browser, url, password):
         expect(page.locator('.task-drawer')).to_have_count(0)
         assert len(reads) == before + 1
         prompt = page.evaluate('window.copied')
-        check_prompt(prompt, project, r'任务：日期测试（.*，主控部署机，失败）')
+        check_prompt(prompt, project)
         assert 'Python 退出码 1' in prompt
         page.unroute('**/api/issue-recoveries?*')
         database.execute("UPDATE automation_jobs SET state='success', reason='' WHERE watch_id=?", (watch,))
@@ -199,9 +207,9 @@ def check(browser, url, password):
         expect(link).to_be_visible()
         footer.get_by_text('去 T3 排错').click()
         expect(drawer).to_have_count(0)
-        assert len(requests) == 2 and calls == [('open', {'project_path': project})] * 8
+        assert len(requests) == 2 and calls == [('open', {'project_path': project})] * 10
         prompt = page.evaluate('window.copied')
-        check_prompt(prompt, project, cloud_task)
+        check_prompt(prompt, project)
         assert '\n异常：' not in prompt
         assert '等待触发文件下载超时' in prompt and '正常结束' not in prompt
         cloud.click()
@@ -216,7 +224,7 @@ def check(browser, url, password):
         expect(page.get_by_role('button', name='复制并打开', exact=True)).to_be_visible()
         page.keyboard.press('Escape')
         expect(page.locator('.task-drawer')).to_have_count(0)
-        assert len(calls) == 9
+        assert len(calls) == 11
         assert not errors, errors
         context.close()
 

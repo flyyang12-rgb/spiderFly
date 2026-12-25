@@ -105,7 +105,7 @@ export function useWorkspaceData({
   }
 
   function showToast(type, title, message = '', options = {}) {
-    const notice = { type, title, message, target: options.target || null, sticky: Boolean(options.sticky),
+    const notice = { type, title, message, target: options.target || null, singleLine: Boolean(options.singleLine), sticky: Boolean(options.sticky),
       actionLabel: options.actionLabel || '', action: options.action || null,
       onDismiss: options.onDismiss || null }
     if (toast.visible && toast.sticky) {

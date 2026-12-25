@@ -1,7 +1,7 @@
 import { nextTick, ref } from 'vue'
 import { unknownFailure } from './today.js'
 import { request } from './api.js'
-import { copyText, plainText, projectUrl, timeText } from '../features/localAutomations/watches.js'
+import { copyText, plainText, projectUrl } from '../features/localAutomations/watches.js'
 
 let capabilities
 const canLaunch = ref(false)
@@ -22,24 +22,22 @@ export function hasValidAnalysis(value) {
   return Boolean(summary && summary !== unknownFailure)
 }
 
-function formatDebugDetails({ name, source, time, machine, status, tables = [], analysis, reason, excerpt }) {
-  const date = timeText(time, true)
-  const tableNames = tables.map(plainText).filter(Boolean).join('、')
-  const meta = [source, date !== '—' && date, machine, status, tableNames && '数据表：' + tableNames]
-    .map(plainText).filter(Boolean).join('，')
-  const summary = plainText(analysis || reason).replace(/[\r\n]+/g, ' ')
+export function buildT3OpenPrompt(projectPath) {
+  return '先读 AGENTS.md\n目录：' + projectPath
+}
+
+function formatDebugDetails({ analysis, reason, excerpt }) {
+  const summary = plainText(analysis ?? reason).replace(/[\r\n]+/g, ' ')
+  if (hasValidAnalysis(summary)) return '异常：' + summary
   const log = plainText(excerpt)
-  return [
-    '任务：' + plainText(name) + (meta ? '（' + meta + '）' : ''),
-    hasValidAnalysis(summary) || !log ? '初步分析：' + (summary || unknownFailure) : '日志：\n' + log,
-  ].filter(Boolean).join('\n')
+  return log ? '日志：\n' + log : '异常：' + unknownFailure
 }
 
 export function buildT3DebugPrompt(projectPath, details) {
   const prompt = [
-    '按项目 AGENTS.md 排查并修复异常；验证通过前不发业务通知，通过后发布并补发通知。',
-    '项目目录：' + projectPath,
-    typeof details === 'string' ? details : formatDebugDetails(details),
+    '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。',
+    '目录：' + projectPath,
+    formatDebugDetails(typeof details === 'string' ? { analysis: details } : details),
   ].join('\n')
   if (prompt.length <= 12000) return prompt
   // Keep the summary and final log lines without splitting surrogate pairs.
@@ -53,21 +51,22 @@ export function useLocalT3(showToast) {
   const debugLabel = busy => busy ? '正在打开 T3…' : '去 T3 排错'
 
   // Native modal dialogs sit above notices teleported to the document body.
-  function notify(type, text) {
-    showToast(type, text, '', { target: document.querySelector('dialog[open]') })
+  function notify(type, text, target = document.querySelector('dialog[open]')) {
+    showToast(type, text, '', { target, singleLine: true })
   }
+
+  const switched = (result, action) => '已切「' + result.workspace_name + '」，' + action
 
   async function openProject(event, path) {
     if (!ready(path) || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
     event.preventDefault()
     const fallback = event.currentTarget.href
-    const copied = copyText(path)
+    const copied = copyText(buildT3OpenPrompt(path))
     try {
       const result = await openProjectInT3(path)
-      notify('success', '已在 T3 打开「' + result.workspace_name + '」工作台' +
-        (await copied ? '（已复制任务路径）' : '（浏览器未允许复制路径）'))
+      notify('success', switched(result, await copied ? '请 Ctrl+V' : '路径复制失败'))
     } catch (e) {
-      notify('error', 'T3 跳转失败，尝试原项目链接：' + e.message)
+      notify('error', 'T3 打开失败：' + e.message)
       window.location.href = fallback
     }
   }
@@ -88,16 +87,15 @@ export function useLocalT3(showToast) {
       await nextTick()
     }
     if (error) {
-      notify('error', 'T3 打开失败' + (copied ? '（异常与排错指令已复制）' : '（未能自动复制，请手动复制）') + '：' + error.message)
+      notify('error', 'T3 打开失败' + (copied ? '（指令已复制）' : '（请手动复制）') + '：' + error.message)
       return
     }
-    const opened = '已在 T3 打开「' + result.workspace_name + '」工作台'
     if (!copied) {
-      notify('error', opened + '，请手动复制异常与排错指令')
+      notify('error', switched(result, '请手动复制'))
       return
     }
     close()
-    showToast('success', opened + '，异常与排错指令已复制，直接 Ctrl+V 发送')
+    notify('success', switched(result, '请 Ctrl+V'), null)
   }
   return { ready, openProject, debugProject, debugLabel }
 }

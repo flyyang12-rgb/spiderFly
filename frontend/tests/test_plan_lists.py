@@ -79,8 +79,8 @@ def check(browser, url, password):
             with page.expect_request('**/api/local-t3/open') as opened:
                 link.click()
             assert opened.value.post_data_json == {'project_path': watches[0]['project']}
-            expect(page.locator('.toast')).to_contain_text('已在 T3 打开「公共」工作台')
-            assert page.evaluate('window.copied') == watches[0]['project']
+            expect(page.locator('.toast strong')).to_have_text('已切「公共」，请 Ctrl+V')
+            assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + watches[0]['project']
             draft = r'D:\Workspace\公共\Project_002_(微)不定时_市场部_企微收发缺补单'
             rows.first.locator('.auto-title').click()
             page.get_by_role('button', name='编辑关注').click()
@@ -90,8 +90,9 @@ def check(browser, url, password):
             with page.expect_request('**/api/local-t3/open') as opened:
                 trial.click()
             assert opened.value.post_data_json == {'project_path': draft}
-            assert page.evaluate('window.copied') == draft
-            expect(page.locator('.toast').last).to_contain_text('已复制任务路径')
+            assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + draft
+            expect(page.locator('.toast strong').last).to_have_text('已切「公共」，请 Ctrl+V')
+            expect(page.locator('.toast strong').last).to_have_css('white-space', 'nowrap')
             page.keyboard.press('Escape')
         page.evaluate('document.fonts.ready')
         for width, height in [(1704, 920), (1366, 768), (1280, 720), (1024, 768), (390, 844), (320, 700)]:

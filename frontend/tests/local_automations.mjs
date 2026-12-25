@@ -5,17 +5,20 @@ import { fileURLToPath } from 'node:url'
 
 const server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'error', server: { middlewareMode: true, hmr: false } })
 try {
-  const { buildT3DebugPrompt } = await server.ssrLoadModule('/src/lib/localT3.js')
-  const instruction = '按项目 AGENTS.md 排查并修复异常；验证通过前不发业务通知，通过后发布并补发通知。'
-  await test('排错指令优先复制四行初步分析，仅缺少分析时使用日志', () => {
+  const { buildT3DebugPrompt, buildT3OpenPrompt } = await server.ssrLoadModule('/src/lib/localT3.js')
+  const instruction = '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。'
+  await test('打开项目只复制两行', () => {
+    assert.equal(buildT3OpenPrompt('D:/demo'), '先读 AGENTS.md\n目录：D:/demo')
+  })
+  await test('排错指令优先复制三行初步分析，仅缺少分析时使用日志', () => {
     const details = { name: '下载', source: '云触发器', time: '2026-12-25T05:17:00Z', machine: 'QA',
       tables: ['Nas', '单据'], analysis: '等待超时', reason: '旧原因', excerpt: '记录 错误: 等待\n超时' }
-    const header = instruction + '\n项目目录：D:/demo\n任务：下载'
+    const header = instruction + '\n目录：D:/demo'
     assert.equal(buildT3DebugPrompt('D:/demo', details),
-      header + '（云触发器，2026-12-25 13:17，QA，数据表：Nas、单据）\n初步分析：等待超时')
-    assert.equal(buildT3DebugPrompt('D:/demo', { name: '下载', source: ' ', tables: [''] }), header + '\n初步分析：原因待确认，请查看日志')
+      header + '\n异常：等待超时')
+    assert.equal(buildT3DebugPrompt('D:/demo', { name: '下载', source: ' ', tables: [''] }), header + '\n异常：原因待确认，请查看日志')
     assert.equal(buildT3DebugPrompt('D:/demo', { name: '下载', status: '失败', reason: '等待超时', excerpt: '等待' }),
-      header + '（失败）\n初步分析：等待超时')
+      header + '\n异常：等待超时')
     for (const analysis of ['', '原因待确认，请查看日志']) {
       assert.equal(buildT3DebugPrompt('D:/demo', { name: '下载', analysis, excerpt: details.excerpt }),
         header + '\n日志：\n' + details.excerpt)
@@ -35,7 +38,7 @@ try {
   await test('排错指令保留目录、代理对和超长日志末尾', () => {
     const path = 'D:/Workspace/市场部/项目(一)'
     const prompt = buildT3DebugPrompt(path, '异常原因' + '🔍'.repeat(12000) + '日志末尾')
-    assert.ok(prompt.startsWith(instruction + '\n项目目录：' + path + '\n'))
+    assert.ok(prompt.startsWith(instruction + '\n目录：' + path + '\n'))
     assert.ok(prompt.includes('异常原因') && prompt.endsWith('日志末尾'))
     assert.ok(prompt.length <= 12000 && !/[\uD800-\uDFFF]/u.test(prompt))
   })
