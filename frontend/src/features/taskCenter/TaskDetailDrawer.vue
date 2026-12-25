@@ -1,5 +1,5 @@
 <script setup>
-import { useLocalT3 } from '../../lib/localT3'
+import { hasValidAnalysis, useLocalT3 } from '../../lib/localT3'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { request } from '../../lib/api'
 import { lastUpdate, offline } from '../../lib/connection'
@@ -147,14 +147,16 @@ async function copyFailure({ openProject = false } = {}) {
   const { signal } = activeController
   copying.value = true
   try {
-    const result = await readFailureExcerpt(snapshot.run, snapshot.canViewRun, signal)
+    const result = snapshot.projectPath && hasValidAnalysis(snapshot.summary)
+      ? { ok: true, excerpt: '' }
+      : await readFailureExcerpt(snapshot.run, snapshot.canViewRun, signal)
     if (!result.ok || signal.aborted || unmounted || closing.value || me.value?.id !== owner) return
     const active = () => !signal.aborted && !unmounted && !closing.value && me.value?.id === owner
     if (snapshot.projectPath) {
       manualCopy.value = ''
       await debugProject(snapshot.projectPath, {
         name: snapshot.taskName, time: snapshot.time, machine: snapshot.hostName, status: snapshot.label,
-        tables: snapshot.tables, reason: snapshot.summary, excerpt: result.excerpt,
+        tables: snapshot.tables, analysis: snapshot.summary, excerpt: result.excerpt,
       }, {
         active,
         close: () => emit('close'),

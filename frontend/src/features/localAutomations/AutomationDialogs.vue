@@ -1,5 +1,5 @@
 <script setup>
-import { useLocalT3 } from '../../lib/localT3'
+import { hasValidAnalysis, useLocalT3 } from '../../lib/localT3'
 import { computed, defineAsyncComponent, onUnmounted, ref, watch } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
 import UiDialog from '../../components/UiDialog.vue'
@@ -64,12 +64,15 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null) {
   const useT3 = ready(projectPath)
   const originalKey = selectedKey.value
   copying.value = true
-  let logs = loadedLogs?.some(isLogError) ? loadedLogs : []
+  const hint = row.today?.hint
+  let logs = loadedLogs && (useT3 || loadedLogs.some(isLogError)) ? loadedLogs : []
+  let details = useT3 && watchDebugDetails(row.watch, run, logs, hint)
   try {
-    if (!logs.length) {
+    if (!logs.length && !hasValidAnalysis(details?.analysis)) {
       try {
         const result = await runLogs(row.watch.id, run.job_uuid)
         logs = dailyLogPage(result, row.watch.origin === 'personal', day).logs
+        if (useT3) details = watchDebugDetails(row.watch, run, logs, hint)
       } catch (e) { if (e.status === 401) { handleSessionExpired(); return } }
     }
     if (disposed || day !== today.day || !rows.value.some(item => item.key === row.key)) return
@@ -77,7 +80,7 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null) {
     if (useT3) {
       const active = () => !disposed && originalKey === selectedKey.value && day === today.day
       if (!active()) return
-      await debugProject(projectPath, watchDebugDetails(row.watch, run, logs), {
+      await debugProject(projectPath, details, {
         active,
         close: () => { selectedKey.value = '' },
         manual: prompt => {

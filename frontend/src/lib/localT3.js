@@ -1,4 +1,5 @@
 import { nextTick, ref } from 'vue'
+import { unknownFailure } from './today.js'
 import { request } from './api.js'
 import { copyText, plainText, projectUrl, timeText } from '../features/localAutomations/watches.js'
 
@@ -16,18 +17,21 @@ export function openProjectInT3(projectPath) {
   return request('/local-t3/open', { method: 'POST', body: JSON.stringify({ project_path: projectPath }) })
 }
 
-function formatDebugDetails({ name, source, time, machine, status, tables = [], reason, excerpt }) {
+export function hasValidAnalysis(value) {
+  const summary = plainText(value)
+  return Boolean(summary && summary !== unknownFailure)
+}
+
+function formatDebugDetails({ name, source, time, machine, status, tables = [], analysis, reason, excerpt }) {
   const date = timeText(time, true)
   const tableNames = tables.map(plainText).filter(Boolean).join('、')
   const meta = [source, date !== '—' && date, machine, status, tableNames && '数据表：' + tableNames]
     .map(plainText).filter(Boolean).join('，')
-  const summary = plainText(reason)
+  const summary = plainText(analysis || reason).replace(/[\r\n]+/g, ' ')
   const log = plainText(excerpt)
-  const normalize = text => text.replace(/\s+/g, '').replace(/：/g, ':')
   return [
     '任务：' + plainText(name) + (meta ? '（' + meta + '）' : ''),
-    summary && !normalize(log).includes(normalize(summary)) && '异常：' + summary,
-    log && '日志：\n' + log,
+    hasValidAnalysis(summary) || !log ? '初步分析：' + (summary || unknownFailure) : '日志：\n' + log,
   ].filter(Boolean).join('\n')
 }
 

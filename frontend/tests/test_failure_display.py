@@ -13,13 +13,16 @@ from test_runtime import app, case, database, seed
 from app.services import failure_reason
 
 
-def check_prompt(text, project, task_pattern):
+def check_prompt(text, project, task_pattern, analysis=None):
     lines = text.splitlines()
     assert lines[0] == '按项目 AGENTS.md 排查并修复异常；验证通过前不发业务通知，通过后发布并补发通知。'
     assert text.count('AGENTS.md') == 1
     assert lines[1] == '项目目录：' + project
     assert re.fullmatch(task_pattern, lines[2]), lines[2]
-    assert lines[4 if lines[3].startswith('异常：') else 3] == '日志：'
+    if analysis:
+        assert lines[3:] == ['初步分析：' + analysis], lines[3:]
+    else:
+        assert lines[3] == '日志：' and len(lines) > 4
 
 
 def check(browser, url, password):
@@ -50,6 +53,9 @@ def check(browser, url, password):
         assert context.request.post(url+'/api/auth/login',data={'username':'trend-qa','password':password}).ok
         page = context.new_page()
         errors = []
+        reads = []
+        page.on('request', lambda req: reads.append(req.url) if re.search(
+            r'/api/(?:my-automations/[^/]+/jobs/[^/]+/logs|executions/\d+)(?:\?|$)', req.url) else None)
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.route('**/api/my-automations/*/jobs/*/logs*',lambda r:r.fulfill(json=dict(logs=[dict(time=clock, level='error', text='模拟日志行')],more=False)))
         page.route('**/api/my-automations/personal-apps*',lambda r:r.fulfill(json=dict(watches=[])))
@@ -92,11 +98,12 @@ def check(browser, url, password):
         link.click()
         expect(page.locator('.automation-drawer .toast')).to_contain_text('已复制任务路径')
         debug = page.get_by_role('button', name='去 T3 排错', exact=True)
+        before = len(reads)
         debug.click()
         expect(page.locator('.automation-drawer .toast')).to_contain_text('T3 打开失败（异常与排错指令已复制）：模拟目录错误')
         prompt = page.evaluate('window.copied')
-        check_prompt(prompt, project, cloud_task)
-        assert '\n异常：' in prompt and watch_fact in prompt and '模拟日志行' in prompt
+        check_prompt(prompt, project, cloud_task, watch_fact)
+        assert len(reads) == before
         page.evaluate('window.denyCopy = true')
         debug.click()
         expect(page.locator('.ui-dialog textarea')).to_have_value(prompt)
@@ -112,12 +119,13 @@ def check(browser, url, password):
         expect(page.locator('.task-log .log-error')).to_contain_text(fact)
         bar(fact)
         shot('03-python')
+        before = len(reads)
         page.evaluate('window.denyCopy = true')
         debug.click()
         expect(page.locator('.task-drawer .toast')).to_contain_text('未能自动复制，请手动复制')
         manual = page.get_by_label('手动复制异常信息').input_value()
-        check_prompt(manual, project, r'任务：日期测试（\d{4}-\d\d-\d\d \d\d:\d\d，主控部署机，失败）')
-        assert '\n异常：' not in manual and fact in manual and 'RuntimeError' in manual
+        check_prompt(manual, project, r'任务：日期测试（\d{4}-\d\d-\d\d \d\d:\d\d，主控部署机，失败）', fact)
+        assert len(reads) == before
         page.evaluate('window.denyCopy = false')
         debug.click()
         expect(page.locator('.task-drawer')).to_have_count(0)
@@ -158,7 +166,14 @@ def check(browser, url, password):
         expect(page.locator('.reason-pending')).to_have_text('正在补充原因…')
         expect(page.locator('.failure-reason')).to_have_count(0)
         shot('07-empty-pending')
-        page.keyboard.press('Escape')
+        expect(page.locator('.task-log')).to_contain_text('Python 退出码 1')
+        before = len(reads)
+        debug.click()
+        expect(page.locator('.task-drawer')).to_have_count(0)
+        assert len(reads) == before + 1
+        prompt = page.evaluate('window.copied')
+        check_prompt(prompt, project, r'任务：日期测试（.*，主控部署机，失败）')
+        assert 'Python 退出码 1' in prompt
         page.unroute('**/api/issue-recoveries?*')
         database.execute("UPDATE automation_jobs SET state='success', reason='' WHERE watch_id=?", (watch,))
         requests = []
@@ -184,7 +199,7 @@ def check(browser, url, password):
         expect(link).to_be_visible()
         footer.get_by_text('去 T3 排错').click()
         expect(drawer).to_have_count(0)
-        assert len(requests) == 2 and calls == [('open', {'project_path': project})] * 7
+        assert len(requests) == 2 and calls == [('open', {'project_path': project})] * 8
         prompt = page.evaluate('window.copied')
         check_prompt(prompt, project, cloud_task)
         assert '\n异常：' not in prompt
@@ -201,7 +216,7 @@ def check(browser, url, password):
         expect(page.get_by_role('button', name='复制并打开', exact=True)).to_be_visible()
         page.keyboard.press('Escape')
         expect(page.locator('.task-drawer')).to_have_count(0)
-        assert len(calls) == 8
+        assert len(calls) == 9
         assert not errors, errors
         context.close()
 

@@ -7,15 +7,30 @@ const server = await createServer({ root: fileURLToPath(new URL('../', import.me
 try {
   const { buildT3DebugPrompt } = await server.ssrLoadModule('/src/lib/localT3.js')
   const instruction = '按项目 AGENTS.md 排查并修复异常；验证通过前不发业务通知，通过后发布并补发通知。'
-  await test('排错指令合并元信息，忽略空白及冒号宽度去重，保留原日志', () => {
+  await test('排错指令优先复制四行初步分析，仅缺少分析时使用日志', () => {
     const details = { name: '下载', source: '云触发器', time: '2026-12-25T05:17:00Z', machine: 'QA',
-      tables: ['Nas', '单据'], reason: '错误：等待 超时', excerpt: '记录 错误: 等待\n超时' }
+      tables: ['Nas', '单据'], analysis: '等待超时', reason: '旧原因', excerpt: '记录 错误: 等待\n超时' }
     const header = instruction + '\n项目目录：D:/demo\n任务：下载'
     assert.equal(buildT3DebugPrompt('D:/demo', details),
-      header + '（云触发器，2026-12-25 13:17，QA，数据表：Nas、单据）\n日志：\n' + details.excerpt)
-    assert.equal(buildT3DebugPrompt('D:/demo', { name: '下载', source: ' ', tables: [''] }), header)
+      header + '（云触发器，2026-12-25 13:17，QA，数据表：Nas、单据）\n初步分析：等待超时')
+    assert.equal(buildT3DebugPrompt('D:/demo', { name: '下载', source: ' ', tables: [''] }), header + '\n初步分析：原因待确认，请查看日志')
     assert.equal(buildT3DebugPrompt('D:/demo', { name: '下载', status: '失败', reason: '等待超时', excerpt: '等待' }),
-      header + '（失败）\n异常：等待超时\n日志：\n等待')
+      header + '（失败）\n初步分析：等待超时')
+    for (const analysis of ['', '原因待确认，请查看日志']) {
+      assert.equal(buildT3DebugPrompt('D:/demo', { name: '下载', analysis, excerpt: details.excerpt }),
+        header + '\n日志：\n' + details.excerpt)
+    }
+  })
+  const { watchDebugDetails } = await server.ssrLoadModule('/src/features/localAutomations/watches.js')
+  await test('影刀只对最新失败使用抽屉提示，成功记录保留日志', () => {
+    const latest = { state: 'failed', reason: '原始原因' }
+    const watch = { latest }
+    const analysis = run => watchDebugDetails(watch, run, [], '抽屉提示').analysis
+    assert.equal(analysis(latest), '抽屉提示')
+    assert.equal(analysis({ ...latest }), '原始原因')
+    latest.failure_reason = '已分析'
+    assert.equal(analysis(latest), '已分析')
+    assert.equal(analysis({ ...latest, state: 'success' }), '')
   })
   await test('排错指令保留目录、代理对和超长日志末尾', () => {
     const path = 'D:/Workspace/市场部/项目(一)'

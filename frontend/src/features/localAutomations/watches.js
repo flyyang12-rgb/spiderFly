@@ -134,11 +134,14 @@ export function isLogError(line) {
   return /error|fatal|失败|异常|错误/i.test((line?.level || '') + ' ' + (line?.text || ''))
 }
 
-export function watchDebugDetails(w, run, logs) {
+export function watchDebugDetails(w, run, logs, hint = '') {
+  const analysis = run?.state === 'failed'
+    ? run.failure_reason || (run === w?.latest ? hint : '') || run.reason
+    : ''
   const lines = logs.filter(isLogError)
   const excerpt = (lines.length ? lines : logs).slice(-6).map(l => [l.time, l.level, l.text].filter(Boolean).join(' ')).join('\n')
   return { name: w.name, source: triggerLabel(w), time: run.started || run.triggered,
-    machine: run.machine, tables: w.tables, reason: run.reason, excerpt, hasErrors: Boolean(lines.length) }
+    machine: run.machine, tables: w.tables, analysis, excerpt, hasErrors: Boolean(lines.length) }
 }
 
 export function contextText(w, run, logs) {
