@@ -5,7 +5,7 @@ import { useWorkspaceContext } from '../../workspace/context'
 import UiDialog from '../../components/UiDialog.vue'
 import WatchEditor from './WatchEditor.vue'
 import AutomationSettings from './AutomationSettings.vue'
-import { contextText, isLogError, dailyLogPage, runLogs, post, copyText } from './watches'
+import { contextText, watchDebugDetails, isLogError, dailyLogPage, runLogs, post, copyText } from './watches'
 
 const AutomationDetail = defineAsyncComponent(() => import('./AutomationDetail.vue'))
 const props = defineProps({ sources: { type: Object, required: true } })
@@ -73,12 +73,11 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null) {
       } catch (e) { if (e.status === 401) { handleSessionExpired(); return } }
     }
     if (disposed || day !== today.day || !rows.value.some(item => item.key === row.key)) return
-    const text = contextText(row.watch, run, logs)
     const url = row.link.url
     if (useT3) {
       const active = () => !disposed && originalKey === selectedKey.value && day === today.day
       if (!active()) return
-      await debugProject(projectPath, text, {
+      await debugProject(projectPath, watchDebugDetails(row.watch, run, logs), {
         active,
         close: () => { selectedKey.value = '' },
         manual: prompt => {
@@ -88,6 +87,7 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null) {
       })
       return
     }
+    const text = contextText(row.watch, run, logs)
     const copied = await copyText(text)
     if (disposed) return
     selectedKey.value = ''

@@ -1,6 +1,6 @@
 import { nextTick, ref } from 'vue'
 import { request } from './api.js'
-import { copyText, projectUrl } from '../features/localAutomations/watches.js'
+import { copyText, plainText, projectUrl, timeText } from '../features/localAutomations/watches.js'
 
 let capabilities
 const canLaunch = ref(false)
@@ -16,10 +16,27 @@ export function openProjectInT3(projectPath) {
   return request('/local-t3/open', { method: 'POST', body: JSON.stringify({ project_path: projectPath }) })
 }
 
-export function buildT3DebugPrompt(projectPath, contextText) {
-  const prompt = '项目目录：' + projectPath + '\n' +
-    '请先阅读上述项目目录下的 `AGENTS.md`，结合以下 SpiderFly 运行异常与日志定位原因并给出修复方案' +
-    '（未经我确认前不要擅自发版或重跑任务）：\n\n' + contextText
+function formatDebugDetails({ name, source, time, machine, status, tables = [], reason, excerpt }) {
+  const date = timeText(time, true)
+  const tableNames = tables.map(plainText).filter(Boolean).join('、')
+  const meta = [source, date !== '—' && date, machine, status, tableNames && '数据表：' + tableNames]
+    .map(plainText).filter(Boolean).join('，')
+  const summary = plainText(reason)
+  const log = plainText(excerpt)
+  const normalize = text => text.replace(/\s+/g, '').replace(/：/g, ':')
+  return [
+    '任务：' + plainText(name) + (meta ? '（' + meta + '）' : ''),
+    summary && !normalize(log).includes(normalize(summary)) && '异常：' + summary,
+    log && '日志：\n' + log,
+  ].filter(Boolean).join('\n')
+}
+
+export function buildT3DebugPrompt(projectPath, details) {
+  const prompt = [
+    '按项目 AGENTS.md 排查并修复异常；验证通过前不发业务通知，通过后发布并补发通知。',
+    '项目目录：' + projectPath,
+    typeof details === 'string' ? details : formatDebugDetails(details),
+  ].join('\n')
   if (prompt.length <= 12000) return prompt
   // Keep the summary and final log lines without splitting surrogate pairs.
   return prompt.slice(0, 6000).replace(/[\uD800-\uDBFF]$/, '') + '\n…\n' +
@@ -51,8 +68,8 @@ export function useLocalT3(showToast) {
     }
   }
 
-  async function debugProject(projectPath, contextText, { active, close, manual }) {
-    const prompt = buildT3DebugPrompt(projectPath, contextText)
+  async function debugProject(projectPath, details, { active, close, manual }) {
+    const prompt = buildT3DebugPrompt(projectPath, details)
     const copied = await copyText(prompt)
     if (!active()) return
     let result, error

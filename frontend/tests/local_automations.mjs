@@ -6,11 +6,21 @@ import { fileURLToPath } from 'node:url'
 const server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'error', server: { middlewareMode: true, hmr: false } })
 try {
   const { buildT3DebugPrompt } = await server.ssrLoadModule('/src/lib/localT3.js')
-  await test('排错指令保留目录、操作限制和超长日志末尾', () => {
+  const instruction = '按项目 AGENTS.md 排查并修复异常；验证通过前不发业务通知，通过后发布并补发通知。'
+  await test('排错指令合并元信息，忽略空白及冒号宽度去重，保留原日志', () => {
+    const details = { name: '下载', source: '云触发器', time: '2026-12-25T05:17:00Z', machine: 'QA',
+      tables: ['Nas', '单据'], reason: '错误：等待 超时', excerpt: '记录 错误: 等待\n超时' }
+    const header = instruction + '\n项目目录：D:/demo\n任务：下载'
+    assert.equal(buildT3DebugPrompt('D:/demo', details),
+      header + '（云触发器，2026-12-25 13:17，QA，数据表：Nas、单据）\n日志：\n' + details.excerpt)
+    assert.equal(buildT3DebugPrompt('D:/demo', { name: '下载', source: ' ', tables: [''] }), header)
+    assert.equal(buildT3DebugPrompt('D:/demo', { name: '下载', status: '失败', reason: '等待超时', excerpt: '等待' }),
+      header + '（失败）\n异常：等待超时\n日志：\n等待')
+  })
+  await test('排错指令保留目录、代理对和超长日志末尾', () => {
     const path = 'D:/Workspace/市场部/项目(一)'
     const prompt = buildT3DebugPrompt(path, '异常原因' + '🔍'.repeat(12000) + '日志末尾')
-    assert.ok(prompt.startsWith('项目目录：' + path + '\n请先阅读'))
-    assert.match(prompt, /`AGENTS.md`.*未经我确认前不要擅自发版或重跑任务/)
+    assert.ok(prompt.startsWith(instruction + '\n项目目录：' + path + '\n'))
     assert.ok(prompt.includes('异常原因') && prompt.endsWith('日志末尾'))
     assert.ok(prompt.length <= 12000 && !/[\uD800-\uDFFF]/u.test(prompt))
   })

@@ -149,6 +149,19 @@ async function copyFailure({ openProject = false } = {}) {
   try {
     const result = await readFailureExcerpt(snapshot.run, snapshot.canViewRun, signal)
     if (!result.ok || signal.aborted || unmounted || closing.value || me.value?.id !== owner) return
+    const active = () => !signal.aborted && !unmounted && !closing.value && me.value?.id === owner
+    if (snapshot.projectPath) {
+      manualCopy.value = ''
+      await debugProject(snapshot.projectPath, {
+        name: snapshot.taskName, time: snapshot.time, machine: snapshot.hostName, status: snapshot.label,
+        tables: snapshot.tables, reason: snapshot.summary, excerpt: result.excerpt,
+      }, {
+        active,
+        close: () => emit('close'),
+        manual: prompt => { manualCopy.value = prompt },
+      })
+      return
+    }
     const text = plainText([
       '任务：' + snapshot.taskName,
       [snapshot.time && formatTime(snapshot.time), snapshot.hostName, snapshot.label].filter(Boolean).join(' · '),
@@ -156,16 +169,6 @@ async function copyFailure({ openProject = false } = {}) {
       snapshot.summary && '异常：' + snapshot.summary,
       result.excerpt && '日志：\n' + result.excerpt.slice(-3500),
     ].filter(Boolean).join('\n'))
-    const active = () => !signal.aborted && !unmounted && !closing.value && me.value?.id === owner
-    if (snapshot.projectPath) {
-      manualCopy.value = ''
-      await debugProject(snapshot.projectPath, text, {
-        active,
-        close: () => emit('close'),
-        manual: prompt => { manualCopy.value = prompt },
-      })
-      return
-    }
     const copied = await copyText(text)
     if (!active()) return
     if (!copied) {

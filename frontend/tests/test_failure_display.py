@@ -1,4 +1,5 @@
 """Headless Edge, isolated controller, no scheduler, external services or real credentials."""
+import re
 import secrets
 import socket
 import threading
@@ -10,6 +11,15 @@ import uvicorn
 from playwright.sync_api import expect, sync_playwright
 from test_runtime import app, case, database, seed
 from app.services import failure_reason
+
+
+def check_prompt(text, project, task_pattern):
+    lines = text.splitlines()
+    assert lines[0] == '按项目 AGENTS.md 排查并修复异常；验证通过前不发业务通知，通过后发布并补发通知。'
+    assert text.count('AGENTS.md') == 1
+    assert lines[1] == '项目目录：' + project
+    assert re.fullmatch(task_pattern, lines[2]), lines[2]
+    assert lines[4 if lines[3].startswith('异常：') else 3] == '日志：'
 
 
 def check(browser, url, password):
@@ -27,6 +37,7 @@ def check(browser, url, password):
             VALUES (?,'test','报表测试','','[]',?)""",(owner,now)).lastrowid
         conn.execute("""INSERT INTO automation_jobs VALUES (?,'test',?,?,?,'failed',?,'QA')""",
                      (watch,clock,clock,clock,'【】任务失败，在【主流程】中第11行：出错：'+watch_fact))
+        cloud_task = r'任务：报表测试（云触发器，\d{4}-\d\d-\d\d \d\d:\d\d，QA）'
         project = r"D:\Workspace\公共\Project_001"
         conn.execute("UPDATE tasks SET description=? WHERE id=?", ("项目目录　"+project, task))
         conn.execute("UPDATE automation_watches SET project=? WHERE id=?", (project, watch))
@@ -84,8 +95,8 @@ def check(browser, url, password):
         debug.click()
         expect(page.locator('.automation-drawer .toast')).to_contain_text('T3 打开失败（异常与排错指令已复制）：模拟目录错误')
         prompt = page.evaluate('window.copied')
-        assert prompt.startswith('项目目录：' + project) and '`AGENTS.md`' in prompt
-        assert watch_fact in prompt and '模拟日志行' in prompt
+        check_prompt(prompt, project, cloud_task)
+        assert '\n异常：' in prompt and watch_fact in prompt and '模拟日志行' in prompt
         page.evaluate('window.denyCopy = true')
         debug.click()
         expect(page.locator('.ui-dialog textarea')).to_have_value(prompt)
@@ -105,8 +116,8 @@ def check(browser, url, password):
         debug.click()
         expect(page.locator('.task-drawer .toast')).to_contain_text('未能自动复制，请手动复制')
         manual = page.get_by_label('手动复制异常信息').input_value()
-        assert manual.startswith('项目目录：' + project) and '`AGENTS.md`' in manual
-        assert fact in manual and 'RuntimeError' in manual
+        check_prompt(manual, project, r'任务：日期测试（\d{4}-\d\d-\d\d \d\d:\d\d，主控部署机，失败）')
+        assert '\n异常：' not in manual and fact in manual and 'RuntimeError' in manual
         page.evaluate('window.denyCopy = false')
         debug.click()
         expect(page.locator('.task-drawer')).to_have_count(0)
@@ -175,8 +186,8 @@ def check(browser, url, password):
         expect(drawer).to_have_count(0)
         assert len(requests) == 2 and calls == [('open', {'project_path': project})] * 7
         prompt = page.evaluate('window.copied')
-        assert prompt.startswith('项目目录：' + project) and '`AGENTS.md`' in prompt
-        assert '排查这次影刀运行日志中的错误原因' in prompt
+        check_prompt(prompt, project, cloud_task)
+        assert '\n异常：' not in prompt
         assert '等待触发文件下载超时' in prompt and '正常结束' not in prompt
         cloud.click()
         drawer.get_by_text('更早日志', exact=True).click()

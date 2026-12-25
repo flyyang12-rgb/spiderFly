@@ -134,10 +134,16 @@ export function isLogError(line) {
   return /error|fatal|失败|异常|错误/i.test((line?.level || '') + ' ' + (line?.text || ''))
 }
 
-export function contextText(w, run, logs) {
+export function watchDebugDetails(w, run, logs) {
   const lines = logs.filter(isLogError)
   const excerpt = (lines.length ? lines : logs).slice(-6).map(l => [l.time, l.level, l.text].filter(Boolean).join(' ')).join('\n')
-  const intro = run?.state !== 'failed' && lines.length
+  return { name: w.name, source: triggerLabel(w), time: run.started || run.triggered,
+    machine: run.machine, tables: w.tables, reason: run.reason, excerpt, hasErrors: Boolean(lines.length) }
+}
+
+export function contextText(w, run, logs) {
+  const { excerpt, hasErrors } = watchDebugDetails(w, run, logs)
+  const intro = run?.state !== 'failed' && hasErrors
     ? '请结合项目 AGENTS.md 和源码，排查这次影刀运行日志中的错误原因。'
     : '请结合项目 AGENTS.md 和源码，排查这次影刀运行失败的原因。'
   return plainText([intro, '应用：' + w.name, '来源：' + triggerLabel(w),
