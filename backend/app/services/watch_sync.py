@@ -2,15 +2,17 @@
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import re
 import threading
 import time
 from uuid import uuid4
 
 from .. import ai_settings, database as db
 from . import failure_reason
-from .yingdao_read import Client, CN, Unavailable, scheduled_plans
+from .yingdao_read import Client, CN, Unavailable, safe, scheduled_plans, timestamp
 
 _clients = {}
+_log_scan_cache = {}
 _lock = threading.RLock()
 _stop = threading.Event()
 _wake = threading.Event()
@@ -26,6 +28,7 @@ def connect(owner, key, secret):
     with _lock, db.transaction() as conn:
         conn.execute('INSERT OR REPLACE INTO personal_yingdao VALUES(?,?,?)', (owner, encrypted, revision))
         _clear_jobs(conn, owner)
+        _log_scan_cache.clear()
         _clients[owner] = (revision, client)
     _wake.set()
     _plans_wake.set()
@@ -42,6 +45,7 @@ def disconnect(owner):
     with _lock, db.transaction() as conn:
         conn.execute('DELETE FROM personal_yingdao WHERE owner=?', (owner,))
         _clear_jobs(conn, owner)
+        _log_scan_cache.clear()
         _clients.pop(owner, None)
 
 
@@ -85,12 +89,87 @@ def _store(conn, row, jobs):
     )""", (row['id'], row['id']))
 
 
+# 仅匹配整句无害提示，避免掩盖同一行后面的真实故障。
+_IGNORABLE_ERROR_PATTERNS = (
+    re.compile(r'(?:未发现异常|无异常|0\s*个异常)[。！!]?'),
+)
+
+
+def _log_time(value, target_day):
+    value = str(value or '').strip()
+    if re.fullmatch(r'\d{2}:\d{2}:\d{2}(?:\.\d+)?', value):
+        value = f'{target_day}T{value}'
+    elif '/' in value:
+        for fmt in ('%Y/%m/%d', '%m/%d/%Y'):
+            try:
+                date, _, clock = value.partition(' ')
+                value = datetime.strptime(date, fmt).date().isoformat() + ('T' + clock if clock else '')
+                break
+            except ValueError:
+                continue
+    if value.isdecimal():
+        value = timestamp(value)
+    try:
+        stamp = datetime.fromisoformat(value or '')
+        return stamp.astimezone(CN) if stamp.tzinfo else stamp.replace(tzinfo=CN)
+    except (ValueError, OverflowError):
+        return None
+
+
+def detect_log_error(logs, target_day):
+    best = None
+    reason = ''
+    for line in logs:
+        if str(line.get('level')).strip().lower() not in {'error', 'fatal', '错误', '严重错误'}:
+            continue
+        text = str(line.get('text') or '').strip()
+        if not text or any(pattern.fullmatch(text) for pattern in _IGNORABLE_ERROR_PATTERNS):
+            continue
+        when = _log_time(line.get('time'), target_day)
+        if not when or when.date().isoformat() != target_day:
+            continue
+        # 同秒的记录保持接口返回的倒序。
+        rank = (bool(re.search(r'中第【\d+】条指令出错', text)), when)
+        if best is None or rank > best:
+            best, reason = rank, text
+    return safe(reason, 600)
+
+
+def _scan_successes(client, watch_id, jobs):
+    today = datetime.now(CN).date().isoformat()
+    for job in jobs:
+        if job['state'] != 'success' or (job.get('started') or job.get('triggered') or '')[:10] != today:
+            continue
+        key = (watch_id, job['job_uuid'], job.get('started') or '', job.get('ended') or '')
+        with _lock:
+            reason = _log_scan_cache.get(key)
+        if reason is None:
+            if _stop.is_set():
+                return
+            try:
+                reason = detect_log_error(client.logs(job['job_uuid'], 1), today)
+            except Exception:
+                # 日志接口独立重试，不影响运行列表同步。
+                continue
+            with _lock:
+                _log_scan_cache[key] = reason
+                if len(_log_scan_cache) > 500:
+                    _log_scan_cache.pop(next(iter(_log_scan_cache)))
+        if reason:
+            original = (job.get('reason') or '').strip()
+            job['state'] = 'failed'
+            job['reason'] = reason
+            if original and original not in reason:
+                job['reason'] = original if reason in original else f'{reason}\n影刀备注：{original}'
+
+
 def sync_one(row):
     try:
         revision, client = connection(row['owner'])
         if revision != row['key_revision']:
             return
         jobs = client.jobs(row['app_uuid'])
+        _scan_successes(client, row['id'], jobs)
         with db.transaction() as conn:
             if not _current(conn, row):
                 return
@@ -223,3 +302,4 @@ def stop():
     _workers.clear()
     with _lock:
         _clients.clear()
+        _log_scan_cache.clear()

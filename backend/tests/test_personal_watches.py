@@ -23,6 +23,7 @@ class Watches(unittest.TestCase):
         stack.enter_context(patch.object(db, 'DATA_DIR', self.root))
         stack.enter_context(patch.object(db, 'DB_PATH', self.root / 'example.db'))
         stack.enter_context(patch.object(sync, '_clients', {}))
+        stack.enter_context(patch.object(sync, '_log_scan_cache', {}))
         stack.enter_context(patch.object(sync, '_wake'))
         stack.enter_context(patch.object(sync, '_stop', Event()))
         stack.enter_context(patch.object(sync.ai_settings, '_crypt', side_effect=lambda value, decrypt: value))
@@ -68,6 +69,7 @@ class Watches(unittest.TestCase):
         old = dict(new, jobUuid=self.job, status='error', startTime=new['startTime'].replace('13:', '08:'), remark='token=never-echo')
         self.api.side_effect = [{'data':{'dataList':[new], 'hasData':True, 'nextId':35}},
                                 {'data':{'dataList':[old, new], 'hasData':False}},
+                                {'data':{'logs':[]}},
                                 {'data':[dict(scheduleUuid='a', robotList=[{'robotUuid':self.app}], cronInterface={'type':'week'}),
                                           dict(scheduleUuid='b', robotList=[{'robotUuid':self.app}],
                                                cronInterface={'type':'day', 'hour':8, 'minute':35})]},
@@ -91,6 +93,67 @@ class Watches(unittest.TestCase):
         self.assertTrue(sync.watch_rows(1)[0]['sync_error'])
         self.assertEqual(self.post('/disconnect',{}).status_code,200)
         self.assertIsNone(sync.watch_rows(1)[0]['latest'])
+
+    def test_log_date_level_and_priority(self):
+        day = '2026-12-25'
+        detect = lambda *lines: sync.detect_log_error(lines, day)
+        line = lambda text, time='09:00:00', level='错误': dict(time=time, level=level, text=text)
+        self.assertEqual(detect(line('错误', level='信息'), line('异常', level='INFO'),
+                                line('历史', '2026-12-24'), line('次日', '2026-12-25T16:00:00Z'),
+                                line('未发现异常'), line('无异常。'), line('0 个异常'), line(' ')), '')
+        self.assertEqual(detect(line('当天', '2026-12-24T16:00:00Z', 'FATAL')), '当天')
+        self.assertEqual(detect(line('早'), line('晚', '12/25/2026 11:00:00', '严重错误')), '晚')
+        fault = '【主流程】中第【38】条指令出错: 等待触发文件下载超时'
+        self.assertEqual(detect(line('退出', '12:00:00'), line(fault, '2026/12/25 09:24:48', 'Error'),
+                                line('中第【1】条指令出错')), fault)
+        self.assertEqual(detect(line('无异常，但下载失败 token=secret')), '无异常，但下载失败 [已隐藏]')
+        self.assertEqual(len(detect(line('错' * 700))), 600)
+
+    def test_log_failure_retry_cache_and_resolution(self):
+        self.post('/watches', self.form)
+        sync.connect(1, 'test', 'test')
+        row = db.fetch_one('SELECT w.*, a.revision AS key_revision FROM automation_watches w JOIN personal_yingdao a USING(owner)')
+        with db.transaction() as conn:
+            sync.failure_reason.init_tables(conn)
+            conn.execute('UPDATE failure_settings SET enabled=1')
+        day = datetime.now(yd.CN).date().isoformat()
+        job = dict(job_uuid=self.job, started=None, triggered=day+'T08:00:00', ended=day+'T10:00:00',
+                   state='success', reason='原备注', machine='')
+        fault = '【主流程】中第【38】条指令出错: 等待触发文件下载超时'
+        client = sync.connection(1)[1]
+        with patch.object(client, 'jobs', side_effect=lambda _: [
+                dict(job), dict(job, job_uuid='old', started='2001-01-01'),
+                dict(job, job_uuid='busy', state='running', started=day+'T07:00:00')]), \
+             patch.object(client, 'logs', side_effect=[yd.Unavailable(), RuntimeError(),
+                         [dict(time='09:24:48', level='错误', text=fault)], [], []]) as logs:
+            for _ in range(2):
+                sync.sync_one(row)
+                watch = sync.watch_rows(1)[0]
+                self.assertFalse(watch['sync_error'])
+                self.assertEqual(watch['latest']['state'], 'success')
+                self.assertFalse(sync._log_scan_cache)
+            for _ in range(2):
+                sync.sync_one(row)
+                watch = sync.watch_rows(1)[0]
+                self.assertEqual(watch['failures'], 1)
+                self.assertEqual(watch['latest']['state'], 'failed')
+                self.assertEqual(watch['latest']['reason'], fault+'\n影刀备注：原备注')
+            self.assertEqual(logs.call_count, 3)
+            key = f"{row['id']}:{self.job}"
+            self.assertTrue(db.fetch_one("SELECT 1 FROM failure_reasons WHERE source='cloud' AND run_id=?", (key,)))
+            result = self.client.post('/api/issue-resolutions', json=dict(source='yingdao_cloud', run_key=key))
+            self.assertEqual(result.status_code, 200, result.text)
+            job['started'] = day+'T08:01:00'
+            sync.sync_one(row)
+            sync.sync_one(row)
+            self.assertEqual(logs.call_count, 4)
+            self.assertEqual(sync.watch_rows(1)[0]['failures'], 0)
+            job['ended'] = day+'T10:01:00'
+            sync.sync_one(row)
+            self.assertEqual(logs.call_count, 5)
+            self.assertTrue(all(call.args == (self.job, 1) for call in logs.call_args_list))
+            sync.disconnect(1)
+            self.assertFalse(sync._log_scan_cache)
 
     def test_only_codex_and_legacy_client(self):
         self.assertEqual([item['id'] for item in sources.source_catalog()], ['codex'])
