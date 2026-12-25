@@ -55,7 +55,7 @@ export function useLocalT3(showToast) {
     showToast(type, text, '', { target, singleLine: true })
   }
 
-  const switched = (result, action) => '已切「' + result.workspace_name + '」，' + action
+  const switched = (result, action) => '已切「' + result.workspace_name + '」频道，' + action
 
   async function openProject(event, path) {
     if (!ready(path) || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return

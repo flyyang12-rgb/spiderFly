@@ -95,7 +95,7 @@ def check(browser, url, password):
         link = page.locator('.automation-drawer .meta-project-link')
         assert link.get_attribute('href').startswith('codex://new?path=')
         link.click()
-        success = '已切「公共」，请 Ctrl+V'
+        success = '已切「公共」频道，请 Ctrl+V'
         expect(page.locator('.automation-drawer .toast strong')).to_have_text(success)
         assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + project
         debug = page.get_by_role('button', name='去 T3 排错', exact=True)
@@ -108,7 +108,7 @@ def check(browser, url, password):
         page.evaluate('window.denyCopy = true')
         debug.click()
         expect(page.locator('.ui-dialog textarea')).to_have_value(prompt)
-        expect(page.locator('.toast').last).to_contain_text('已切「公共」，请手动复制')
+        expect(page.locator('.toast').last).to_contain_text('已切「公共」频道，请手动复制')
         page.keyboard.press('Escape')
         page.evaluate('window.denyCopy = false')
         cloud.click()
@@ -137,7 +137,7 @@ def check(browser, url, password):
         python_link = page.locator('.task-drawer .meta-project-link')
         page.evaluate('window.denyCopy = true')
         python_link.click()
-        expect(page.locator('.task-drawer .toast strong')).to_have_text('已切「公共」，路径复制失败')
+        expect(page.locator('.task-drawer .toast strong')).to_have_text('已切「公共」频道，路径复制失败')
         page.evaluate('window.denyCopy = false')
         python_link.click()
         expect(page.locator('.task-drawer .toast strong')).to_have_text(success)

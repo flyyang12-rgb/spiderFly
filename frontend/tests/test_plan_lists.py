@@ -79,7 +79,7 @@ def check(browser, url, password):
             with page.expect_request('**/api/local-t3/open') as opened:
                 link.click()
             assert opened.value.post_data_json == {'project_path': watches[0]['project']}
-            expect(page.locator('.toast strong')).to_have_text('已切「公共」，请 Ctrl+V')
+            expect(page.locator('.toast strong')).to_have_text('已切「公共」频道，请 Ctrl+V')
             assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + watches[0]['project']
             draft = r'D:\Workspace\公共\Project_002_(微)不定时_市场部_企微收发缺补单'
             rows.first.locator('.auto-title').click()
@@ -91,7 +91,7 @@ def check(browser, url, password):
                 trial.click()
             assert opened.value.post_data_json == {'project_path': draft}
             assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + draft
-            expect(page.locator('.toast strong').last).to_have_text('已切「公共」，请 Ctrl+V')
+            expect(page.locator('.toast strong').last).to_have_text('已切「公共」频道，请 Ctrl+V')
             expect(page.locator('.toast strong').last).to_have_css('white-space', 'nowrap')
             page.keyboard.press('Escape')
         page.evaluate('document.fonts.ready')
