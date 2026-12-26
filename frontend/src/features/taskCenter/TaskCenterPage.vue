@@ -11,6 +11,7 @@ import TaskResponsibility from './TaskResponsibility.vue'
 import HarnessIcon from '../localAutomations/HarnessIcon.vue'
 import PlanToolbar from '../../components/PlanToolbar.vue'
 import PlanTable from '../../components/PlanTable.vue'
+import PlanRunBadge from '../../components/PlanRunBadge.vue'
 import PlanTableNames from '../../components/PlanTableNames.vue'
 import CreationDialog from './CreationDialog.vue'
 import TaskHostStatus from './TaskHostStatus.vue'
@@ -141,14 +142,14 @@ watch(me, (user, previous) => {
     <PlanToolbar v-model:tab="filters.enabled" v-model:query="filters.name" :tabs="tabs" tab-label="启用状态"
       :periods="periods" :period="filters.trigger_type" :errors-only="errorsOnly"
       :issue-count="today.ready ? issueCount : undefined"
-      placeholder="搜索任务名称、表名或 Ego" :refreshing="refreshBusy"
+      placeholder="搜任务名、表名或 Ego" :refreshing="refreshBusy"
       @period="setPeriod" @issues="errorsOnly ? setPeriod('all') : showIssues()" @refresh="refreshAll">
       <template #before-search>
         <label class="mine-filter"><input v-model="mine" type="checkbox">只看我的</label>
       </template>
       <button class="center-icon" type="button" title="更多筛选" aria-label="更多筛选" :aria-expanded="filtersExpanded"
         :class="{ selected: advancedFiltersActive || filtersExpanded }" @click="filtersExpanded=!filtersExpanded">
-        <WorkspaceIcon name="settings"/>
+        <WorkspaceIcon name="settings"/>筛选
       </button>
       <button v-if="isAdmin" class="button primary compact" type="button" :disabled="offline" @click="openCreate()">
         <WorkspaceIcon name="add" />新建任务
@@ -181,7 +182,7 @@ watch(me, (user, previous) => {
             </th>
             <td class="plan-time">
               <button class="auto-status" @click="openDetail(row,true)" :title="info(row).resolved ? ('已标记已处理' + (info(row).resolved.note ? '：' + info(row).resolved.note : '')) : (info(row).hint || (entryTime(info(row)) + ' 查看今日运行记录').trim())">
-                <span class="run-badge" :class="info(row).resolved ? 'resolved' : info(row).issue ? 'failed' : (info(row).run?.status || 'neutral')">{{ today.ready ? info(row).label : '—' }}</span>
+                <PlanRunBadge :entry="info(row)" :disabled="!row.enabled" :ready="today.ready" />
                 <time v-if="taskListTime(row, info(row))" class="status-time">{{ entryTime(info(row)) }}</time>
               </button>
             </td>
@@ -220,8 +221,20 @@ watch(me, (user, previous) => {
 </template>
 
 <style scoped>
-.task-center-page { min-width:0; grid-template-columns:minmax(0,1fr); gap:0 }
-.center-icon.selected {color:var(--brand);background:var(--brand-soft)}
+.task-center-page { min-width:0; grid-template-columns:minmax(0,1fr); gap:0; font-family:var(--list-text-font) }
+.center-objects :deep(.auto-labels), .task-detail-link span { font-weight:500 }
+.auto-row .trigger-cell, .auto-status .status-time, .center-objects :deep(.auto-tables), .center-objects :deep(.auto-pagination) {
+  font-family:var(--list-data-font); font-variant-numeric:tabular-nums;
+}
+.auto-status .status-time { font-size:14px; font-weight:600; color:var(--ink) }
+.center-objects :deep(.auto-tables) { font-size:14px }
+@container (min-width:1101px) {
+  .auto-row .trigger-cell, .auto-status .status-time { font-size:15px }
+}
+@container (max-width:740px) {
+  .task-detail-link span { font-weight:600 }
+}
+.task-center-page .center-icon.selected {color:var(--brand);background:var(--brand-soft)}
 .center-filter-bar {display:flex;flex-wrap:wrap;align-items:end;gap:12px;padding:14px;background:white;border-radius:10px;margin-bottom:16px}
 .center-filter-bar .filter-field {min-width:160px}
 .center-objects .center-feedback { margin: 12px 18px; }
@@ -232,16 +245,20 @@ watch(me, (user, previous) => {
 .center-object-actions .row-action {border:0;background:none;color:var(--brand-strong);min-width:0;padding-inline:4px}
 .center-object-actions .row-action[aria-expanded] {color:var(--muted)}
 .center-object-actions { display:flex; align-items:center; justify-content:flex-end; gap:4px; white-space:nowrap }
+.center-object-actions .row-action.accent { width:76px; background:white; border:1px solid #cfe3d5 }
+.abnormal .row-action.accent:enabled { color:#b63029; border-color:#efc8c4 }
+.auto-row:has(.run-badge.running) .row-action.accent:enabled { color:#165db7; border-color:#c5d9ed }
+.center-object-actions .row-action.accent:hover:enabled { background:color-mix(in srgb,currentColor 7%,white) }
+.center-object-actions .row-action:disabled { color:var(--faint) }
+.center-object-actions .row-action.accent:disabled { background:var(--surface-subtle); border-color:var(--border) }
 
 .center-object-actions .quiet { border-color: transparent; background: transparent; color: var(--ink); }
 .center-object-actions [aria-expanded]::after {
-  content: ''; width: 6px; height: 6px; margin: -3px 2px 0 1px; transform: rotate(45deg);
+  content: ''; flex:none; width: 6px; height: 6px; margin: -3px 2px 0 1px; transform: rotate(45deg);
   border: solid currentColor; border-width: 0 1.5px 1.5px 0;
 }
 .center-object-actions [aria-expanded="true"] { background: var(--brand-soft); color: var(--brand-strong); }
 .center-object-actions [aria-expanded="true"]::after { margin-top: 3px; transform: rotate(225deg); }
-.center-object-actions button:disabled { color: var(--faint); cursor: not-allowed; }
-.center-object-actions .accent:disabled { background: var(--surface-subtle); border-color: var(--border); }
 .mine-filter { display:inline-flex; gap:6px; align-items:center; white-space:nowrap; color:var(--muted); margin-left:auto; cursor:pointer; font-size:14px }
 .mine-filter input { width:15px; height:15px; margin:0; accent-color:var(--brand); cursor:pointer }
 .mine-filter:has(:checked) { color:var(--brand-strong) }

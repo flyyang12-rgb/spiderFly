@@ -25,6 +25,8 @@
   font-synthesis: none;
   font-size: 15px;
   line-height: 1.6;
+  --list-text-font: "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --list-data-font: "SpiderFly Interface", var(--list-text-font);
   --workspace-caption: 13px;
   --workspace-body: 15px;
   --workspace-item-title: 18px;
@@ -686,9 +688,15 @@ label.center-query input[type=search] { width: 0; height: 100%; min-width: 0; fl
 .workspace-body { width: min(var(--content-width), 100%); min-width: 0; margin: 0 auto; }
 
 /* Keep all ten history rows and navigation visible on shorter desktop screens. */
-@media (min-width: 721px) and (max-height: 820px) {
+@media (min-width: 721px) and (max-height: 890px) {
   .workspace:has(.history-view) { padding-block: 16px; }
-  .workspace:has(.history-view) .workspace-header { margin-bottom: 14px; }
+  .workspace:has(.history-view) :is(.workspace-header,.center-header) { margin-bottom: 10px; }
+}
+@media (max-width: 600px) {
+  .workspace:has(.history-view) .center-header { flex-flow: row nowrap; align-items: center; gap: 4px; }
+  .workspace:has(.history-view) .center-tabs { gap: clamp(8px, 4vw, 18px); }
+  .workspace:has(.history-view) .center-tabs button { font-size: 13px; }
+  .workspace:has(.history-view) .center-actions { padding-bottom: 5px; }
 }
 @media (min-width: 901px) and (max-height: 760px) {
   .workspace:has(.auto-toolbar) { padding-block: 16px; }

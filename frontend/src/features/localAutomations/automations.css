@@ -3,10 +3,10 @@
 .setup-panel + .auto-table { margin-top:14px }
 .auto-machine { display:block; color:var(--muted); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .auto-operation { display:flex; justify-content:flex-end }
-.auto-operation .row-action { padding-inline:8px; border:0; color:var(--brand-strong) }
-.auto-operation button.row-action { background:transparent }
-.auto-operation a.row-action { color:var(--muted) }
-.auto-operation .row-action:is(:hover,:focus-visible) { color:var(--brand-strong); background:var(--brand-soft) }
+.auto-operation .row-action { width:100px; padding-inline:8px; border:1px solid #cfe3d5; color:var(--brand-strong); background:white }
+.auto-operation .bind-project { color:var(--muted); border-color:var(--border) }
+.abnormal .auto-operation .row-action { color:#b63029; border-color:#efc8c4 }
+.auto-operation .row-action:is(:hover,:focus-visible) { background:color-mix(in srgb,currentColor 7%,white); border-color:currentColor }
 .auto-title .harness-icon.yingdao { color:#c57d69 }
 .trigger-tag { display:inline-flex; flex-shrink:0; white-space:nowrap; align-items:center; width:max-content; color:#42648a; background:#edf3fa; padding:2px 8px; font-size:12px; font-weight:400; line-height:18px; border-radius:5px }
 .auto-trigger .trigger-tag { justify-content:center; min-width:78px }

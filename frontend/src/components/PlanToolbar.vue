@@ -42,12 +42,14 @@ defineEmits(['period', 'issues', 'refresh'])
 
 <style scoped>
 .center-actions { min-width:0 }
+.center-actions :deep(.center-icon) { background:white; border:1px solid var(--border); width:36px }
+.center-actions :slotted(.center-icon) { display:flex; justify-content:center; gap:6px; width:74px; font-size:14px }
 .auto-toolbar,.auto-periods { display:flex; align-items:center; flex-wrap:wrap; min-width:0 }
 .auto-toolbar { justify-content:space-between; gap:12px; margin-bottom:20px }
-.auto-periods { gap:4px; font-size:14px }
+.auto-periods { gap:2px; font-size:14px; background:#edf1ee; padding:2px 3px; border-radius:10px }
 .auto-periods button { border:0; background:none; cursor:pointer; color:var(--muted); padding:6px 14px; border-radius:8px; white-space:nowrap }
 .auto-periods button:hover { color:var(--ink); background:#edf0ed }
-.auto-periods button[aria-pressed=true] { background:#e3f3e8; color:var(--brand-strong); font-weight:600 }
+.auto-periods button[aria-pressed=true] { background:white; color:var(--brand-strong); font-weight:600; box-shadow:0 1px 4px #173a241c }
 .auto-periods .auto-fail { display:flex; align-items:center; gap:6px; margin-left:16px; position:relative }
 .auto-fail:before { content:''; position:absolute; left:-10px; height:15px; width:1px; background:var(--border) }
 .auto-fail b { padding:0 6px; font-size:12px; border-radius:6px; background:#edf0ed; font-weight:500 }
@@ -55,7 +57,7 @@ defineEmits(['period', 'issues', 'refresh'])
 .auto-fail.has-issues b { background:var(--state-failed); color:white }
 .auto-periods .auto-fail:hover,.auto-periods .auto-fail[aria-pressed=true] { color:#ae3321; background:var(--coral-soft); box-shadow:inset 0 0 0 1px #e8aca4 }
 .auto-periods .auto-fail[aria-pressed=true] { box-shadow:inset 0 0 0 1px var(--state-failed) }
-@media (min-width: 901px) and (max-height: 760px) {
+@media (min-width: 901px) and (max-height: 800px) {
   .center-header, .auto-toolbar { margin-bottom:10px }
 }
 @media(max-width:1240px){

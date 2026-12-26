@@ -1,7 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { formatHistoryDuration } from '../src/lib/format.js'
 import { emptyHistoryFilters, historyDates } from '../src/features/executions/historyFilters.js'
 import { localErrorLog, missingReason, remoteLogBlocks } from '../src/features/executions/runLog.js'
+
+test('运行记录区分未知和零耗时，短耗时保留毫秒，较长耗时自动进位', () => {
+  for (const [ms, text] of [
+    [null, '—'], [0, '0 秒'], [125, '0.125 秒'], [59999, '59.999 秒'],
+    [60000, '1 分钟'], [74000, '1分14秒'], [119990, '2 分钟'],
+    [600000, '10 分钟'], [3599999, '1 小时'], [3660000, '1时1分'],
+  ]) assert.equal(formatHistoryDuration(ms), text)
+})
 
 test('按北京时间计算今天、昨天和近七天，跨月跨年自动更新', () => {
   const midnight = Date.parse('2027-01-01T00:00:00+08:00')

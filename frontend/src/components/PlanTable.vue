@@ -67,21 +67,19 @@ function turnPage(target) {
   display:grid; align-items:center; padding:0 var(--board-gutter); gap:14px;
   grid-template-columns:12% minmax(0,1.65fr) minmax(132px,13%) minmax(0,1fr) minmax(104px,11%) 162px;
 }
-.auto-labels { font-size:var(--workspace-caption); min-height:46px; color:var(--muted); background:#f0f4f1 }
+.auto-labels { font-size:var(--workspace-caption); font-weight:600; min-height:46px; color:#485c51; background:#f0f4f1 }
 .auto-labels th:last-child { text-align:right }
-.auto-row { min-height:56px; border-top:1px solid var(--border-soft); font-size:14px; transition:background .15s }
+.auto-row { min-height:60px; border-top:1px solid var(--border-soft); font-size:14px; transition:background .15s }
 .auto-row:hover { background:#f9fbf9 }
 .auto-row .task-name-cell { display:flex; align-self:stretch }
 .auto-row .trigger-cell { color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .auto-title { display:flex; align-items:center; gap:8px; width:100% }
-.auto-title span { font-size:var(--workspace-body); font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.auto-title span { font-size:var(--workspace-body); font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .auto-title:hover span { color:var(--brand-strong) }
 .auto-status { display:inline-grid; grid-template-columns:auto auto; align-items:center; justify-items:start; gap:2px 10px; text-align:left; justify-self:start }
 .auto-status .status-time { font-size:13px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap }
 .auto-status small { grid-column:1 / -1; font-size:12px; color:var(--muted) }
-.plans-table .auto-status .run-badge { border:0; background:none; padding:0; gap:6px; font-size:14px; font-weight:400; line-height:22px }
-.auto-row.abnormal { background:#fff7f5 }
-.auto-row.abnormal .run-badge { color:var(--state-failed) }
+.auto-row.abnormal { background:#fff7f5; box-shadow:inset 3px 0 #dc5149 }
 
 .auto-empty { display:flex; align-items:center; justify-content:center; min-height:170px; font-size:14px; color:var(--muted); gap:8px }
 .auto-table .auto-pagination { flex-flow:row wrap; align-items:center; gap:8px 12px; padding:10px var(--board-gutter); min-height:46px; font-variant-numeric:tabular-nums }
@@ -89,10 +87,11 @@ function turnPage(target) {
 .auto-pagination nav strong { min-width:32px; font-weight:500 }
 @container (max-width:1100px) {
   .auto-line { grid-template-columns:126px minmax(0,1.4fr) 128px minmax(0,1fr) 100px 154px; gap:10px }
-  .auto-status { gap:2px 8px }
+  .auto-status { gap:2px 5px }
 }
 @container (width < 900px) {
-  .plans-table thead { display:none }
+  .plans-table .auto-labels { display:flex; min-height:38px; padding-block:0 }
+  .auto-labels th:not(:first-child) { display:none }
   .auto-line {
     grid-template-columns:minmax(0,1fr) 154px 122px 156px; gap:6px 12px; padding-block:12px;
     grid-template-areas:"name trigger host actions" "program status status actions";
@@ -113,6 +112,12 @@ function turnPage(target) {
   .auto-row .host-cell { text-align:right }
   .auto-row .auto-title { gap:6px }
   .auto-row .auto-status { display:flex; flex-wrap:wrap; align-items:center }
+}
+@media (max-height:760px) {
+  .auto-row { min-height:56px }
+}
+@media (min-width:901px) and (min-height:761px) and (max-height:800px) {
+  .auto-table .auto-pagination { padding-block:4px }
 }
 @media (min-width: 901px) and (max-height: 760px) {
   .auto-table .auto-pagination { padding-block:7px }

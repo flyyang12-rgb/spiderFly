@@ -196,6 +196,20 @@ export function formatDuration(value, unit = '秒') {
   return display + unit
 }
 
+// History shows the two largest units. The cell title keeps the exact time in seconds.
+export function formatHistoryDuration(ms) {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '—'
+  if (ms < 60000) return ms / 1000 + ' 秒'
+  const seconds = Math.round(ms / 1000)
+  if (seconds < 3600) {
+    const minutes = Math.floor(seconds / 60)
+    return seconds % 60 ? minutes + '分' + seconds % 60 + '秒' : minutes + ' 分钟'
+  }
+  const minutes = Math.round(ms / 60000)
+  const hours = Math.floor(minutes / 60)
+  return minutes % 60 ? hours + '时' + minutes % 60 + '分' : hours + ' 小时'
+}
+
 export function formatFileSize(value) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '大小未知'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']

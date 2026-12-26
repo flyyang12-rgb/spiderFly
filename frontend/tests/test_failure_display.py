@@ -94,6 +94,19 @@ def check(browser, url, password):
         expect(cloud.locator('.message')).to_have_text(watch_fact)
         expect(local.locator('.message')).to_have_text(fact)
         expect(local.locator('.message em')).to_have_attribute('title',fact)
+        reason = local.locator('.message .fail')
+        expect(reason).to_have_css('white-space', 'nowrap')
+        expect(local.locator('time')).to_have_css('font-variant-numeric', 'tabular-nums')
+        page.set_viewport_size({'width': 320, 'height': 780})
+        expect(reason).to_have_css('-webkit-line-clamp', '2')
+        page.evaluate('document.fonts.ready')
+        assert reason.evaluate("""el => {
+            const line = parseFloat(getComputedStyle(el).lineHeight)
+            return el.clientHeight > line && el.clientHeight <= 2 * line + 1 &&
+                el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1
+        }""")
+        expect(reason).to_have_text(fact)
+        page.set_viewport_size({'width': 1440, 'height': 900})
         copy_open = page.get_by_role('button', name='复制并打开', exact=True)
         def copy_to_codex(drawer, analysis=None):
             href = page.locator(drawer + ' .meta-project-link').get_attribute('href')

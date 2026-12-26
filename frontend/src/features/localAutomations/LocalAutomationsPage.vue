@@ -9,6 +9,7 @@ import DesktopSetup from './DesktopSetup.vue'
 import { useAutomationRows } from '../../workspace/useToday'
 import PlanToolbar from '../../components/PlanToolbar.vue'
 import PlanTable from '../../components/PlanTable.vue'
+import PlanRunBadge from '../../components/PlanRunBadge.vue'
 import PlanTableNames from '../../components/PlanTableNames.vue'
 import { entryTime } from '../../lib/today'
 import { timeText } from './watches'
@@ -75,7 +76,7 @@ function showCreated() {
       placeholder="搜索应用名称或表名" :refreshing="readingDesktop"
       @period="setPeriod" @issues="errorsOnly = !errorsOnly" @refresh="load()">
       <button class="center-icon" type="button" aria-label="自动化设置" title="自动化设置" @click="dialogs.settings()">
-        <WorkspaceIcon name="settings" />
+        <WorkspaceIcon name="settings" />设置
       </button>
       <button class="button primary compact" type="button" :disabled="offline" @click="dialogs.edit()"><WorkspaceIcon name="add" />新增关注</button>
     </PlanToolbar>
@@ -98,7 +99,7 @@ function showCreated() {
           </th>
           <td class="plan-time">
             <button class="auto-status" :title="row.today.resolved ? ('已标记已处理' + (row.today.resolved.note ? '：' + row.today.resolved.note : '')) : row.today.recovered ? row.today.label : (row.today.hint || '查看运行记录')" @click="dialogs.open(row.key, row.today.job || '')">
-              <span class="run-badge" :class="row.today.time ? row.today.state : 'neutral'">{{ row.today.label }}</span>
+              <PlanRunBadge :entry="row.today" :disabled="row.disabled" />
               <time v-if="row.today.time" class="status-time">{{ entryTime(row.today) }}</time>
               <small v-if="row.disabled && row.today.time">已停用</small>
             </button>
@@ -109,13 +110,13 @@ function showCreated() {
           <td class="host-cell"><span class="auto-machine" :title="row.machine || row.triggerLabel">{{ row.machine || '—' }}</span></td>
           <td class="actions-cell">
             <div class="auto-operation">
-              <button v-if="row.watch && row.today.issue" type="button" class="row-action accent" @click="dialogs.open(row.key, row.today.job || '')">
-                查看日志
+              <button v-if="row.watch && row.today.issue" type="button" class="row-action" @click="dialogs.open(row.key, row.today.job || '')">
+                <WorkspaceIcon name="tasks" />查看日志
               </button>
               <a v-else-if="row.link.url" class="row-action" :href="row.link.url" @click="openProject($event, row.watch?.project)" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
                 <WorkspaceIcon name="folder" />打开项目
               </a>
-              <button v-else-if="row.watch" type="button" class="row-action accent bind-project" aria-haspopup="dialog" @click="dialogs.edit(row.watch)">
+              <button v-else-if="row.watch" type="button" class="row-action bind-project" aria-haspopup="dialog" @click="dialogs.edit(row.watch)">
                 <WorkspaceIcon name="link" />绑定项目
               </button>
             </div>
