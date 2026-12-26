@@ -103,8 +103,9 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.on('pageerror', lambda error: self.errors.append(str(error)))
         self.assertTrue(self.page.request.post(self.url + '/api/auth/login', data={'username': 'super_admin', 'password': self.password}).ok)
         self.page.goto(self.url)
-        self.page.get_by_role('button', name='我的自动化', exact=True).click()
-        expect(self.page.locator('.auto-row')).to_have_count(2)
+        if self._testMethodName != 'test_mixed_layout_and_logs':
+            self.page.get_by_role('button', name='我的自动化', exact=True).click()
+            expect(self.page.locator('.auto-row')).to_have_count(2)
         self.addCleanup(self.drain_reviews)
         self.addCleanup(lambda: self.assertEqual(self.errors, []))
 
@@ -119,7 +120,6 @@ class LocalAutomationBrowserTests(unittest.TestCase):
 
     def refresh(self):
         self.page.get_by_role('button', name='刷新', exact=True).click()
-
     def test_setup_link_opens_my_automations_and_shows_desktop_without_agent(self):
         self.page.route('**/api/local-automations*',lambda r:r.fulfill(status=409,
             json=dict(detail='请在这台电脑连接 Agent 后刷新')))
@@ -602,22 +602,20 @@ class LocalAutomationBrowserTests(unittest.TestCase):
                               dict(time='12/02/2026 23:59:59', level='ERROR', text='昨日报错')])
             route.fulfill(json=dict(logs=lines, more=True))
         self.page.route('**/api/my-automations/2/jobs/*/logs*', cloud_logs)
-        self.refresh()
-        expect(self.page.locator('.auto-row')).to_have_count(7)
-        expect(self.page.locator('#local-automations-issues')).to_contain_text('1')
-        expect(self.page.locator('.trigger-heading')).to_have_text('触发器')
-        expect(self.page.locator('.auto-status').filter(has_text='今日失败')).to_have_count(0)
-        expect(self.page.locator('.auto-row').filter(has_text='商品经营明细').locator('.auto-status')).to_contain_text('08:12失败')
-        expect(self.page.locator('.auto-trigger')).to_have_count(7)
-        expect(self.page.locator('.auto-title .trigger-tag')).to_have_count(0)
-        expect(self.page.locator('.auto-trigger .personal')).to_have_count(2)
-        expect(self.page.locator('.auto-trigger .no-trigger')).to_have_count(2)
+        self.page.route('**/api/local-t3/capabilities', lambda r:r.fulfill(json={'can_launch':False}))
+        self.page.route('**/api/my-automations/personal-apps*', lambda r:r.fulfill(json={'watches':[]}))
+        self.page.reload()
+        self.page.locator('.sidebar-nav button').filter(has_text='影刀看板').click()
+        expect(self.page.locator('.auto-row')).to_have_count(5)
+        expect(self.page.locator('.auto-fail')).to_contain_text('1')
+        expect(self.page.locator('.auto-row').filter(has_text='商品经营明细').locator('.auto-status')).to_contain_text('失败')
+        expect(self.page.locator('.trigger-cell').filter(has=self.page.locator('time'))).to_have_count(5)
         for width in (1440, 1195, 980, 390, 320):
             self.page.set_viewport_size({'width':width,'height':900})
             self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),width+1)
             self.assertTrue(self.page.locator('.auto-row').evaluate_all('rows => rows.every(e => e.scrollWidth<=e.clientWidth+1)'))
             if width > 900:
-                self.assertTrue(self.page.locator('.auto-trigger').evaluate_all(
+                self.assertTrue(self.page.locator('.auto-row .trigger-cell').evaluate_all(
                     'nodes => nodes.every(n => n.getBoundingClientRect().left === nodes[0].getBoundingClientRect().left)'))
             self.page.screenshot(path=str(STAGE/f'mixed-{width}.png'))
         self.page.set_viewport_size({'width':1440,'height':900})
@@ -626,11 +624,10 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.locator('.auto-fail').click()
         expect(self.page.locator('.auto-row')).to_have_count(1)
         self.page.get_by_text('商品经营明细',exact=True).click()
-        self.page.get_by_text('查看日志',exact=True).click()
-        log = self.page.locator('.log pre')
-        expect(log).to_have_text('08:36:02 ERROR 模拟日志输出 08:36:09 执行结束')
+        log = self.page.locator('.automation-drawer .log-msg')
+        expect(log).to_have_text(['模拟日志输出', '执行结束'])
         self.page.get_by_text('更早日志', exact=True).click()
-        expect(log).to_have_text('12/03/2026 08:34:59 开始执行 08:35:36 采集数据 08:36:02 ERROR 模拟日志输出 08:36:09 执行结束')
+        expect(log).to_have_text(['开始执行', '采集数据', '模拟日志输出', '执行结束'])
         expect(self.page.get_by_text('更早日志', exact=True)).to_have_count(0)
         for hidden in ['UUID','synthetic','example']:
             expect(self.page.get_by_role('dialog')).not_to_contain_text(hidden)
@@ -638,20 +635,24 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.keyboard.press('Escape')
         rows[1]['project']=''
         self.refresh()
+        self.page.locator('.auto-title').filter(has_text='商品经营明细').click()
         expect(self.page.get_by_role('button',name='复制异常',exact=True)).to_be_visible()
-        copying = True
         self.page.evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:async s=>window.copied=s}})")
         self.page.get_by_role('button',name='复制异常',exact=True).click()
-        self.page.wait_for_function("window.copied && window.copied.includes('模拟日志输出')")
+        self.assertEqual(self.page.evaluate('window.copied'),
+                         '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。\n任务：商品经营明细\n异常：报表下载超时')
+        rows[1]['latest']['reason'] = '原因待确认，请查看日志'
+        copying = True
+        self.refresh()
+        self.page.locator('.auto-title').filter(has_text='商品经营明细').click()
+        self.page.get_by_role('button',name='复制异常',exact=True).click()
+        self.page.wait_for_function("window.copied && window.copied.includes('模拟日志输出')", timeout=4000)
         self.assertIn('商品经营明细',self.page.evaluate('window.copied'))
         copied = self.page.evaluate('window.copied')
         self.assertNotIn('synthetic', copied)
         self.assertNotIn('昨日报错', copied)
         self.assertLess(copied.index('首次报错'), copied.index('模拟日志输出'))
-        self.page.get_by_role('button', name='管理中心', exact=True).click()
-        expect(self.page.locator('#local-automations-issues')).to_contain_text('1')
-        self.page.get_by_role('button', name='退出登录', exact=True).click()
-        expect(self.page.locator('#local-automations-issues')).to_have_count(0)
+        self.assertIn('任务：商品经营明细\n日志：\n', copied)
 
 if __name__ == '__main__':
     unittest.main()

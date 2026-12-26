@@ -140,19 +140,7 @@ export function watchDebugDetails(w, run, logs, hint = '') {
     : ''
   const lines = logs.filter(isLogError)
   const excerpt = (lines.length ? lines : logs).slice(-6).map(l => [l.time, l.level, l.text].filter(Boolean).join(' ')).join('\n')
-  return { name: w.name, source: triggerLabel(w), time: run.started || run.triggered,
-    machine: run.machine, tables: w.tables, analysis, excerpt, hasErrors: Boolean(lines.length) }
-}
-
-export function contextText(w, run, logs) {
-  const { excerpt, hasErrors } = watchDebugDetails(w, run, logs)
-  const intro = run?.state !== 'failed' && hasErrors
-    ? '请结合项目 AGENTS.md 和源码，排查这次影刀运行日志中的错误原因。'
-    : '请结合项目 AGENTS.md 和源码，排查这次影刀运行失败的原因。'
-  return plainText([intro, '应用：' + w.name, '来源：' + triggerLabel(w),
-    '开始时间：' + timeText(run.started, true), run.machine && '执行机器：' + run.machine,
-    w.tables.length && '关联数据表：' + w.tables.join('、'), run.reason && '异常备注：' + run.reason,
-    excerpt ? '日志摘录：\n' + excerpt.slice(0, 4000) : ''].filter(Boolean).join('\n'))
+  return { name: w.name, analysis, excerpt }
 }
 
 // LAN HTTP does not always expose navigator.clipboard.

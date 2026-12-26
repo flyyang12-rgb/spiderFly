@@ -36,7 +36,7 @@ function formatDebugDetails({ analysis, reason, excerpt }) {
 export function buildT3DebugPrompt(projectPath, details) {
   const prompt = [
     '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。',
-    '目录：' + projectPath,
+    projectPath ? '目录：' + projectPath : '任务：' + plainText(details?.name).replace(/[\r\n]+/g, ' '),
     formatDebugDetails(typeof details === 'string' ? { analysis: details } : details),
   ].join('\n')
   if (prompt.length <= 12000) return prompt
@@ -58,7 +58,11 @@ export function useLocalT3(showToast) {
   const switched = (result, action) => '已切「' + result.workspace_name + '」频道，' + action
 
   async function openProject(event, path) {
-    if (!ready(path) || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    if (!projectUrl(path) || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    if (!canLaunch.value) {
+      void copyText(buildT3OpenPrompt(path))
+      return
+    }
     event.preventDefault()
     const fallback = event.currentTarget.href
     const copied = copyText(buildT3OpenPrompt(path))

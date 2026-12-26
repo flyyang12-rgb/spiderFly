@@ -42,7 +42,7 @@ try {
     assert.ok(prompt.includes('异常原因') && prompt.endsWith('日志末尾'))
     assert.ok(prompt.length <= 12000 && !/[\uD800-\uDFFF]/u.test(prompt))
   })
-  const { splitTables, projectUrl, watchRow, watchRows, period, contextText, plainText, planLabel } = await server.ssrLoadModule('/src/features/localAutomations/watches.js')
+  const { splitTables, projectUrl, watchRow, watchRows, period, plainText, planLabel } = await server.ssrLoadModule('/src/features/localAutomations/watches.js')
   await test('project paths are encoded without injecting a prompt and table names deduplicate', () => {
     const path = 'D:/项目/订单 & 退款'
     const url = new URL(projectUrl(path))
@@ -76,23 +76,21 @@ try {
     assert.equal(row.state.label, '成功')
     assert.deepEqual(row.periods, ['每日','每周'])
     assert.equal(row.failures, 2)
-    assert.match(contextText({ name:'测试', app_uuid:'uuid', tables:[] }, {job_uuid:'run'},[{text:'异常原因'}]), /异常原因/)
   })
   await test('red lines in a successful run describe a log error without claiming failure', () => {
     const watch = { name:'报表', tables:[] }
     const logs = [{ level:'错误', text:'下载超时' }, { level:'info', text:'结束' }]
-    const text = contextText(watch, { state:'success' }, logs)
-    assert.match(text, /^请结合项目 AGENTS.md 和源码，排查这次影刀运行日志中的错误原因。/)
-    assert.match(text, /错误 下载超时/)
-    assert.doesNotMatch(text, /结束/)
-    assert.match(contextText(watch, { state:'failed' }, logs), /排查这次影刀运行失败的原因。/)
+    const text = buildT3DebugPrompt('', watchDebugDetails(watch, { state:'success' }, logs))
+    assert.equal(text, instruction + '\n任务：报表\n日志：\n错误 下载超时')
+    assert.equal(buildT3DebugPrompt('', watchDebugDetails(watch, { state:'failed', reason:'超时' }, logs)),
+      instruction + '\n任务：报表\n异常：超时')
   })
   await test('display names and error summaries omit technical identifiers', () => {
     const id = 'e5069754-7413-4323-a589-9901d0101161'
     assert.equal(plainText('请求失败 (UUID: ' + id + ')'), '请求失败')
     assert.equal(planLabel({frequency:'每月', rule:'0 0 8 1 * ?', name:'汇总'}), '每月 1 日 08:00 · 汇总')
     assert.equal(planLabel({frequency:'每日', rule:'*/15 * * * *',name:'轮询'}),'每日 · 轮询')
-    const text = contextText({name:'汇总', app_uuid:id, tables:[]},{job_uuid:id},[{text:'下载失败，运行 UUID：'+id}])
+    const text = buildT3DebugPrompt('', watchDebugDetails({name:'汇总', app_uuid:id, tables:[]},{job_uuid:id},[{text:'下载失败，运行 UUID：'+id}]))
     assert.match(text,/下载失败/)
     assert.ok(!text.includes(id) && !text.includes('UUID'))
   })

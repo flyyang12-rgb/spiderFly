@@ -59,10 +59,11 @@ def check(browser, url, password):
         page.route('**/api/my-automations/*/jobs/*/logs*',lambda r:r.fulfill(json=dict(logs=[dict(time=clock, level='error', text='模拟日志行')],more=False)))
         page.route('**/api/my-automations/personal-apps*',lambda r:r.fulfill(json=dict(watches=[])))
         calls = []
+        available = False
         def fake_t3(route):
             action = route.request.url.rsplit('/', 1)[-1]
             if action == 'capabilities':
-                return route.fulfill(json={'can_launch': True, 'cli_available': True})
+                return route.fulfill(json={'can_launch': available, 'cli_available': True})
             calls.append((action, route.request.post_data_json))
             if len(calls) in (2, 5):
                 return route.fulfill(status=400, json={'detail': '模拟目录错误'})
@@ -73,6 +74,11 @@ def check(browser, url, password):
           window.copied = s
         }}})
         document.execCommand = () => false''')
+        # Capture the assigned custom URL without launching a desktop application.
+        def capture_navigation(route):
+            response = route.fetch()
+            route.fulfill(response=response, body=response.text().replace('window.location.href=', 'window.openedUrl='))
+        page.route('**/assets/index-*.js', capture_navigation)
         page.goto(url)
         def shot(name):
             page.screenshot(path=case/(name+'.png'),animations='disabled')
@@ -88,6 +94,45 @@ def check(browser, url, password):
         expect(cloud.locator('.message')).to_have_text(watch_fact)
         expect(local.locator('.message')).to_have_text(fact)
         expect(local.locator('.message em')).to_have_attribute('title',fact)
+        copy_open = page.get_by_role('button', name='复制并打开', exact=True)
+        def copy_to_codex(drawer, analysis=None):
+            href = page.locator(drawer + ' .meta-project-link').get_attribute('href')
+            assert href.startswith('codex://new?path=')
+            page.evaluate('window.copied = window.openedUrl = null')
+            before = len(reads)
+            copy_open.click()
+            expect(page.locator(drawer)).to_have_count(0)
+            assert page.evaluate('window.openedUrl') == href
+            check_prompt(page.evaluate('window.copied'), project, analysis)
+            assert len(reads) == before + int(not analysis)
+        cloud.click()
+        bar(watch_fact)
+        page.evaluate('window.denyCopy = true')
+        copy_open.click()
+        check_prompt(page.locator('.ui-dialog textarea').input_value(), project, watch_fact)
+        assert not page.evaluate('window.openedUrl')
+        page.keyboard.press('Escape')
+        page.evaluate('window.denyCopy = false')
+        cloud.click()
+        bar(watch_fact)
+        copy_to_codex('.automation-drawer', watch_fact)
+        local.click()
+        expect(page.locator('.task-log .log-error')).to_contain_text(fact)
+        copy_to_codex('.task-drawer', fact)
+        database.execute("UPDATE tasks SET description='' WHERE id=?", (task,))
+        page.reload()
+        local.click()
+        expect(page.locator('.task-log .log-error')).to_contain_text(fact)
+        before = len(reads)
+        page.get_by_role('button', name='复制异常', exact=True).click()
+        expect(page.get_by_role('button', name='已复制异常', exact=True)).to_be_visible()
+        expect(page.locator('.task-drawer .toast strong')).to_have_text('已复制异常')
+        assert page.evaluate('window.copied').splitlines() == [
+            '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。', '任务：日期测试', '异常：' + fact]
+        assert len(reads) == before and not calls and not page.evaluate('window.openedUrl')
+        database.execute("UPDATE tasks SET description=? WHERE id=?", ("项目目录　"+project, task))
+        available = True
+        page.reload()
         shot('01-home')
         cloud.click()
         bar(watch_fact)
@@ -218,12 +263,12 @@ def check(browser, url, password):
         expect(drawer).to_have_count(0)
         assert len(requests) == 4 and page.evaluate('window.copied') == prompt
         assert calls[-1] == ('open', {'project_path': project})
-        page.route('**/api/local-t3/capabilities', lambda r: r.fulfill(json={'can_launch': False}))
+        available = False
         page.reload()
         local.click()
-        expect(page.get_by_role('button', name='复制并打开', exact=True)).to_be_visible()
-        page.keyboard.press('Escape')
-        expect(page.locator('.task-drawer')).to_have_count(0)
+        expect(page.locator('.task-log')).to_contain_text('Python 退出码 1')
+        copy_to_codex('.task-drawer')
+        assert 'Python 退出码 1' in page.evaluate('window.copied')
         assert len(calls) == 11
         assert not errors, errors
         context.close()

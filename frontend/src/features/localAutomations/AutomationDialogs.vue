@@ -1,11 +1,11 @@
 <script setup>
-import { hasValidAnalysis, useLocalT3 } from '../../lib/localT3'
+import { buildT3DebugPrompt, hasValidAnalysis, useLocalT3 } from '../../lib/localT3'
 import { computed, defineAsyncComponent, onUnmounted, ref, watch } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
 import UiDialog from '../../components/UiDialog.vue'
 import WatchEditor from './WatchEditor.vue'
 import AutomationSettings from './AutomationSettings.vue'
-import { contextText, watchDebugDetails, isLogError, dailyLogPage, runLogs, post, copyText } from './watches'
+import { watchDebugDetails, dailyLogPage, runLogs, post, copyText } from './watches'
 
 const AutomationDetail = defineAsyncComponent(() => import('./AutomationDetail.vue'))
 const props = defineProps({ sources: { type: Object, required: true } })
@@ -65,14 +65,14 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null) {
   const originalKey = selectedKey.value
   copying.value = true
   const hint = row.today?.hint
-  let logs = loadedLogs && (useT3 || loadedLogs.some(isLogError)) ? loadedLogs : []
-  let details = useT3 && watchDebugDetails(row.watch, run, logs, hint)
+  let logs = loadedLogs || []
+  let details = watchDebugDetails(row.watch, run, logs, hint)
   try {
-    if (!logs.length && !hasValidAnalysis(details?.analysis)) {
+    if (!logs.length && !hasValidAnalysis(details.analysis)) {
       try {
         const result = await runLogs(row.watch.id, run.job_uuid)
         logs = dailyLogPage(result, row.watch.origin === 'personal', day).logs
-        if (useT3) details = watchDebugDetails(row.watch, run, logs, hint)
+        details = watchDebugDetails(row.watch, run, logs, hint)
       } catch (e) { if (e.status === 401) { handleSessionExpired(); return } }
     }
     if (disposed || day !== today.day || !rows.value.some(item => item.key === row.key)) return
@@ -90,12 +90,12 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null) {
       })
       return
     }
-    const text = contextText(row.watch, run, logs)
+    const text = buildT3DebugPrompt(url ? projectPath : '', details)
     const copied = await copyText(text)
     if (disposed) return
     selectedKey.value = ''
     if (!copied) { fallback.value = { text, url, projectPath }; return }
-    showToast('success', logs.length ? '已复制异常信息' : '已复制运行摘要，未取得详细日志')
+    showToast('success', url ? '已复制排错指令，正在打开 Codex' : '已复制排错指令')
     if (url) window.location.href = url
   } finally { copying.value = false }
 }

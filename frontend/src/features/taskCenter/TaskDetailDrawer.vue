@@ -1,5 +1,5 @@
 <script setup>
-import { hasValidAnalysis, useLocalT3 } from '../../lib/localT3'
+import { buildT3DebugPrompt, hasValidAnalysis, useLocalT3 } from '../../lib/localT3'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { request } from '../../lib/api'
 import { lastUpdate, offline } from '../../lib/connection'
@@ -132,61 +132,51 @@ async function copyFailure({ openProject = false } = {}) {
   const owner = me.value?.id
   const snapshot = {
     taskName: props.task.name,
-    hostName: props.task.target_host_name || '主控部署机',
-    tables: [...description.value.tables],
     run: current.value?.run ? { ...current.value.run } : null,
     canViewRun: Boolean(current.value?.run && canView(current.value.run)),
-    time: current.value?.time || '',
-    label: current.value?.label || '失败',
     summary: plainText(reason.value),
-    projectPath: openProject && ready(description.value.project) ? description.value.project : '',
+    projectPath: openProject && projectLink.value ? description.value.project : '',
     url: openProject ? projectLink.value : '',
   }
+  const useT3 = ready(snapshot.projectPath)
   copyController?.abort()
   const activeController = copyController = new AbortController()
   const { signal } = activeController
   copying.value = true
   try {
-    const result = snapshot.projectPath && hasValidAnalysis(snapshot.summary)
+    const result = hasValidAnalysis(snapshot.summary)
       ? { ok: true, excerpt: '' }
       : await readFailureExcerpt(snapshot.run, snapshot.canViewRun, signal)
     if (!result.ok || signal.aborted || unmounted || closing.value || me.value?.id !== owner) return
     const active = () => !signal.aborted && !unmounted && !closing.value && me.value?.id === owner
-    if (snapshot.projectPath) {
-      manualCopy.value = ''
-      await debugProject(snapshot.projectPath, {
-        name: snapshot.taskName, time: snapshot.time, machine: snapshot.hostName, status: snapshot.label,
-        tables: snapshot.tables, analysis: snapshot.summary, excerpt: result.excerpt,
-      }, {
+    const details = { name: snapshot.taskName, analysis: snapshot.summary, excerpt: result.excerpt }
+    manualCopy.value = ''
+    if (useT3) {
+      await debugProject(snapshot.projectPath, details, {
         active,
         close: () => emit('close'),
         manual: prompt => { manualCopy.value = prompt },
       })
       return
     }
-    const text = plainText([
-      '任务：' + snapshot.taskName,
-      [snapshot.time && formatTime(snapshot.time), snapshot.hostName, snapshot.label].filter(Boolean).join(' · '),
-      snapshot.tables.length && '数据表：' + snapshot.tables.join('、'),
-      snapshot.summary && '异常：' + snapshot.summary,
-      result.excerpt && '日志：\n' + result.excerpt.slice(-3500),
-    ].filter(Boolean).join('\n'))
+    const text = buildT3DebugPrompt(snapshot.projectPath, details)
     const copied = await copyText(text)
     if (!active()) return
     if (!copied) {
-      showToast('error', '复制失败，请手动复制')
+      manualCopy.value = text
+      showToast('error', '复制失败，请手动复制', '', { target: dialog.value })
       return
     }
     if (snapshot.url) {
       emit('close')
-      showToast('success', result.excerpt ? '已复制异常与日志，正在打开项目' : '已复制异常信息，正在打开项目')
+      showToast('success', '已复制排错指令，正在打开 Codex')
       window.location.href = snapshot.url
       return
     }
     copiedBadge.value = true
     clearTimeout(copiedTimer)
     copiedTimer = window.setTimeout(() => { copiedBadge.value = false }, 2200)
-    showToast('success', result.excerpt ? '已复制异常与日志' : '已复制异常信息')
+    showToast('success', '已复制异常', '', { target: dialog.value })
   } finally {
     if (copyController === activeController) {
       copyController = null

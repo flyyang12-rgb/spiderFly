@@ -58,6 +58,16 @@ def check(browser, url, password):
         a.click()
         return handled === false
     }""")
+    assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + watches[0]['project']
+    page.keyboard.press('Escape')
+    link = page.locator('.auto-row').first.get_by_role('link', name='打开项目')
+    assert link.evaluate('''a => {
+        window.copied = null
+        let handled
+        a.addEventListener('click', e => { handled = e.defaultPrevented; e.preventDefault() }, {once:true})
+        a.click()
+        return !handled && window.copied
+    }''') == '先读 AGENTS.md\n目录：' + watches[0]['project']
     available = True
     page.goto(url)
     rows = page.locator('.auto-row')
