@@ -81,9 +81,8 @@ def _store(conn, row, jobs):
         ON CONFLICT(watch_id,job_uuid) DO UPDATE SET started=excluded.started,triggered=excluded.triggered,
         ended=excluded.ended,state=excluded.state,reason=excluded.reason,machine=excluded.machine""",
         [dict(v, watch_id=row['id']) for v in jobs])
-    name = next((v['name'] for v in jobs if v.get('name')), None)
-    conn.execute("""UPDATE automation_watches SET synced_at=?,sync_error='',name=coalesce(?,name)
-                    WHERE id=?""", (db.utc_now(), name, row['id']))
+    conn.execute("UPDATE automation_watches SET synced_at=?,sync_error='' WHERE id=?",
+                 (db.utc_now(), row['id']))
     conn.execute("""DELETE FROM automation_jobs WHERE watch_id=? AND job_uuid IN (
       SELECT job_uuid FROM automation_jobs WHERE watch_id=? ORDER BY coalesce(started,triggered) DESC LIMIT -1 OFFSET 3000
     )""", (row['id'], row['id']))
@@ -181,12 +180,33 @@ def sync_one(row):
                 conn.execute('UPDATE automation_watches SET sync_error=? WHERE id=?', (message, row['id']))
 
 
+def _sync_app_names(client, watches):
+    # 运行记录保留当时的应用名，当前名称只从该账号的应用目录读取。
+    names = client.apps(stop=_stop)
+    changes = []
+    for watch in watches:
+        name = names.get(watch['app_uuid'])
+        if name and name != watch['name']:
+            changes.append((watch, name))
+    if not changes or _stop.is_set():
+        return
+    with db.transaction() as conn:
+        for watch, name in changes:
+            if _current(conn, watch):
+                conn.execute('UPDATE automation_watches SET name=? WHERE id=?', (name, watch['id']))
+
+
 def sync_plans(owner, watches):
     try:
         revision, client = connection(owner)
         if revision != watches[0]['key_revision']:
             return
-        if client._cache.get('plan_retry', 0) > time.monotonic():
+        try:
+            _sync_app_names(client, watches)
+        except Exception:
+            if not _stop.is_set():
+                logging.getLogger(__name__).warning('影刀应用名称同步失败，保留原名称')
+        if _stop.is_set() or client._cache.get('plan_retry', 0) > time.monotonic():
             return
         try:
             plans = client.plans(_stop)

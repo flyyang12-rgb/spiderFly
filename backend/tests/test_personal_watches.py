@@ -70,6 +70,7 @@ class Watches(unittest.TestCase):
         self.api.side_effect = [{'data':{'dataList':[new], 'hasData':True, 'nextId':35}},
                                 {'data':{'dataList':[old, new], 'hasData':False}},
                                 {'data':{'logs':[]}},
+                                {'data':[dict(robotUuid=self.app, robotName='订单同步新版')]},
                                 {'data':[dict(scheduleUuid='a', robotList=[{'robotUuid':self.app}], cronInterface={'type':'week'}),
                                           dict(scheduleUuid='b', robotList=[{'robotUuid':self.app}],
                                                cronInterface={'type':'day', 'hour':8, 'minute':35})]},
@@ -80,6 +81,7 @@ class Watches(unittest.TestCase):
         data = self.client.get(self.base).json()
         self.assertNotIn('never-echo',str(data))
         watch = data['watches'][0]
+        self.assertEqual(watch['name'], '订单同步新版')
         self.assertEqual(watch['latest']['state'],'success')
         self.assertEqual(watch['failures'],1)
         self.assertEqual([(p['frequency'], p['clock']) for p in watch['plans']], [('每周', ''), ('每日', '08:35')])
@@ -93,6 +95,68 @@ class Watches(unittest.TestCase):
         self.assertTrue(sync.watch_rows(1)[0]['sync_error'])
         self.assertEqual(self.post('/disconnect',{}).status_code,200)
         self.assertIsNone(sync.watch_rows(1)[0]['latest'])
+
+    def _cloud_watch(self):
+        self.assertEqual(self.post('/watches', self.form).status_code, 200)
+        sync.connect(1, 'test', 'test')
+        row = db.fetch_one('SELECT w.*, a.revision AS key_revision FROM automation_watches w JOIN personal_yingdao a USING(owner)')
+        return row, sync.connection(1)[1]
+
+    def test_cloud_rename_without_runs_survives_old_history(self):
+        row, client = self._cloud_watch()
+        self.me['id'] = 2
+        self.assertEqual(self.post('/watches', self.form).status_code, 200)
+        old = dict(robotUuid=self.app, robotName='历史名称', jobUuid=self.job,
+                   startTime='2020-01-01 08:00:00', status='finish')
+        with patch.object(client, 'apps', return_value={self.app:'目录新名'}), \
+             patch.object(client, 'plans', return_value={}):
+            sync.sync_plans(1, [row])
+        watch, = sync.watch_rows(1)
+        self.assertEqual(watch['name'], '目录新名')
+        self.assertIsNone(watch['latest'])
+        self.assertEqual(sync.watch_rows(2)[0]['name'], self.form['name'])
+        self.api.return_value = {'data': [old]}
+        sync.sync_one(row)
+        watch, = sync.watch_rows(1)
+        self.assertEqual(watch['latest']['job_uuid'], self.job)
+        self.assertEqual(watch['name'], '目录新名')
+
+    def test_missing_cloud_name_keeps_previous_name_and_syncs_plans(self):
+        row, client = self._cloud_watch()
+        for apps in ({str(uuid4()):'其他应用'}, {self.app:''}, yd.Unavailable()):
+            plan = dict(name=str(uuid4()), frequency='不定时')
+            with self.subTest(apps=apps), patch.object(client, 'apps', side_effect=[apps]), \
+                 patch.object(client, 'plans', return_value={self.app:{'a':plan}}):
+                sync.sync_plans(1, [row])
+                watch, = sync.watch_rows(1)
+                self.assertEqual(watch['name'], self.form['name'])
+                self.assertFalse(watch['plan_error'])
+                self.assertEqual(watch['plans'][0]['name'], plan['name'])
+
+    def test_cloud_name_updates_during_plan_failure_and_backoff(self):
+        row, client = self._cloud_watch()
+        with patch.object(client, 'apps', side_effect=[{self.app:'新名'}, {self.app:'再次改名'}]), \
+             patch.object(client, 'plans', side_effect=yd.Unavailable()) as plans:
+            for expected in ('新名', '再次改名'):
+                sync.sync_plans(1, [row])
+                watch, = sync.watch_rows(1)
+                self.assertEqual(watch['name'], expected)
+                self.assertTrue(watch['plan_error'])
+            plans.assert_called_once()
+
+    def test_reconnect_discards_inflight_directory(self):
+        row, client = self._cloud_watch()
+
+        def reconnect(stop):
+            self.assertIs(stop, sync._stop)
+            sync.connect(1, 'replacement', 'test')
+            return {self.app:'旧连接的名称'}
+
+        with patch.object(client, 'apps', side_effect=reconnect), \
+             patch.object(client, 'plans', return_value={}):
+            sync.sync_plans(1, [row])
+        self.assertNotEqual(sync.connection(1)[0], row['key_revision'])
+        self.assertEqual(sync.watch_rows(1)[0]['name'], self.form['name'])
 
     def test_log_date_level_and_priority(self):
         day = '2026-12-25'

@@ -195,11 +195,11 @@ class Client:
                 return
         raise Unavailable('影刀目录过大，请缩小授权范围')
 
-    def apps(self):
+    def apps(self, stop=None):
         if self._cache.get('apps_until', 0) < time.monotonic():
             result = {}
             count = 0
-            for item in self._pages('app/open/query/list'):
+            for item in self._pages('app/open/query/list', stop=stop):
                 count += 1
                 key, name = app_pair(item)
                 if key and name:
