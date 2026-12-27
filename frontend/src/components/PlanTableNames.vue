@@ -14,7 +14,10 @@ defineEmits(['open'])
 </template>
 
 <style scoped>
-.auto-tables { display:flex; align-items:center; gap:6px; min-width:0; color:var(--muted); font-size:13px }
+.auto-tables {
+  display:flex; align-items:center; gap:6px; min-width:0; color:var(--muted);
+  font-family:var(--list-data-font); font-size:14px; font-variant-numeric:tabular-nums;
+}
 .auto-tables > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .auto-tables button { flex:none; min-width:26px; padding:2px 5px; border:0; border-radius:5px; background:#f0f4f1; color:inherit; font-size:12px; font-variant-numeric:tabular-nums; cursor:pointer }
 .auto-tables button:is(:hover,:focus-visible) { color:var(--brand-strong); background:var(--brand-soft) }

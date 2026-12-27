@@ -87,6 +87,7 @@ def check(browser, url, password):
     tabs = page.locator('.center-tabs')
     search = page.locator('.center-query input')
     layouts = {}
+    typography = {}
     for label in ('影刀看板', 'Python 任务'):
         page.set_viewport_size({'width': 1704, 'height': 920})
         page.locator('.sidebar-nav button').filter(has_text=label).click()
@@ -101,8 +102,11 @@ def check(browser, url, password):
         expect(rows.nth(1).get_by_text('查看日志')).to_have_css('color', 'rgb(182, 48, 41)')
         run_time = rows.nth(1).locator('.status-time')
         expect(run_time).to_have_css('font-variant-numeric', 'tabular-nums')
-        expect(run_time).to_have_css('font-size', '15px' if python_tasks else '13px')
-        expect(rows.first.locator('.auto-tables')).to_have_css('font-size', '14px' if python_tasks else '13px')
+        expect(run_time).to_have_css('font-size', '15px')
+        expect(run_time).to_have_css('font-weight', '600')
+        expect(rows.first.locator('.auto-tables')).to_have_css('font-size', '14px')
+        expect(rows.first.locator('.auto-title span')).to_have_css('font-weight', '500')
+        expect(page.locator('.auto-labels .sort')).to_have_css('font-weight', '500')
         expect(rows.nth(2).locator('.run-badge.waiting')).to_have_text('待运行')
         if python_tasks:
             expect(page.get_by_role('button', name='更多筛选')).to_have_text('筛选')
@@ -138,14 +142,23 @@ def check(browser, url, password):
         page.evaluate('document.fonts.ready')
         for width, height in [(1704, 920), (1366, 768), (1280, 720), (1024, 768), (390, 844), (320, 700)]:
             page.set_viewport_size({'width': width, 'height': height})
-            if python_tasks:
-                expect(run_time).to_have_css('font-weight', '600')
-                expect(rows.nth(1).locator('.plan-time')).to_be_visible()
-                assert run_time.evaluate("""time => {
-                    const cell = time.closest('td').getBoundingClientRect()
-                    const text = time.getBoundingClientRect()
-                    return text.left >= cell.left - 1 && text.right <= cell.right + 1
-                }"""), (label, width)
+            fonts = page.evaluate("""() => {
+                const fields = ['.center-tabs button', '.auto-periods button', '.center-query input',
+                    '.auto-labels .sort', '.trigger-cell', '.auto-title span', '.auto-status .run-badge',
+                    '.status-time', '.auto-tables > span', '.host-cell > :first-child', '.auto-row .row-action',
+                    '.auto-pagination span']
+                return Object.fromEntries(fields.map(selector => {
+                    const s = getComputedStyle(document.querySelector(selector))
+                    return [selector, [s.fontFamily, s.fontSize, s.fontWeight, s.lineHeight, s.fontVariantNumeric]]
+                }))
+            }""")
+            assert fonts == typography.setdefault(width, fonts), (label, width, fonts)
+            expect(rows.nth(1).locator('.plan-time')).to_be_visible()
+            assert run_time.evaluate("""time => {
+                const cell = time.closest('td').getBoundingClientRect()
+                const text = time.getBoundingClientRect()
+                return text.left >= cell.left - 1 && text.right <= cell.right + 1
+            }"""), (label, width)
             assert page.locator('.workspace-header, .auto-row, .center-object-actions, .auto-operation, .auto-pagination, .auto-toolbar').evaluate_all(
                 'es => es.every(e => e.scrollWidth <= e.clientWidth + 1)'), (label, width)
             layout = page.locator('.workspace-header, .center-header, .center-actions, .auto-toolbar, .auto-table').evaluate_all(

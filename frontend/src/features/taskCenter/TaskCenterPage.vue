@@ -221,19 +221,7 @@ watch(me, (user, previous) => {
 </template>
 
 <style scoped>
-.task-center-page { min-width:0; grid-template-columns:minmax(0,1fr); gap:0; font-family:var(--list-text-font) }
-.center-objects :deep(.auto-labels), .task-detail-link span { font-weight:500 }
-.auto-row .trigger-cell, .auto-status .status-time, .center-objects :deep(.auto-tables), .center-objects :deep(.auto-pagination) {
-  font-family:var(--list-data-font); font-variant-numeric:tabular-nums;
-}
-.auto-status .status-time { font-size:14px; font-weight:600; color:var(--ink) }
-.center-objects :deep(.auto-tables) { font-size:14px }
-@container (min-width:1101px) {
-  .auto-row .trigger-cell, .auto-status .status-time { font-size:15px }
-}
-@container (max-width:740px) {
-  .task-detail-link span { font-weight:600 }
-}
+.task-center-page { min-width:0; grid-template-columns:minmax(0,1fr); gap:0 }
 .task-center-page .center-icon.selected {color:var(--brand);background:var(--brand-soft)}
 .center-filter-bar {display:flex;flex-wrap:wrap;align-items:end;gap:12px;padding:14px;background:white;border-radius:10px;margin-bottom:16px}
 .center-filter-bar .filter-field {min-width:160px}

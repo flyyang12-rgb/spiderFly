@@ -462,6 +462,7 @@ select:focus-visible, textarea:focus-visible { outline: 2px solid rgba(0, 145, 5
 .account-popover strong { font-size:13px; overflow-wrap:anywhere; }.account-popover small { margin-bottom:8px; color:var(--muted); font-size:12px; }
 .account-popover button { padding:8px; border:0; border-radius:6px; background:transparent; text-align:left; font-size:13px; cursor:pointer; }.account-popover button:hover { background:var(--surface-subtle); }
 .live-state { display: inline-flex; align-items: center; gap: 7px; padding: 5px 0; color: var(--muted); font-size: var(--workspace-caption, 12px); white-space: nowrap; }
+.task-center-page, .my-automations { font-family: var(--list-text-font); }
 /* Page tabs and their actions share one baseline across all three centers. */
 .center-header {
   display: flex; justify-content: space-between; align-items: stretch; gap: 12px;
