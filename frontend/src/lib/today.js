@@ -99,9 +99,12 @@ export function automationEntry(row, day, resolutions, recoveries) {
     : (row.task?.latest_run?.id ? row.task.id + ':' + row.task.latest_run.id : '')
   const rawIssue = !!time && abnormal(row.state.kind)
   const key = rawIssue && resolutionKey(issueSource, issueRunKey)
-  const recovery = key && row.watch ? recoveries?.get(key) || null : null
+  // Cloud retries sometimes reuse the job id. Earlier actions only resolve their own attempt.
+  const belongs = (item, date) => item && !(issueSource === 'yingdao_cloud' &&
+    Date.parse(item[date]) < Date.parse(row.watch.latest?.started || row.watch.latest?.triggered)) ? item : null
+  const recovery = key && row.watch ? belongs(recoveries?.get(key), 'created_at') : null
   const recovered = recoveryOverridesIssue(recovery) ? recovery : null
-  const resolved = key && !recovered ? resolutions?.get(key) || null : null
+  const resolved = key && !recovered ? belongs(resolutions?.get(key), 'resolved_at') : null
   const recoveryTime = recovered?.ended_at || recovered?.started_at || recovered?.created_at
   const rawLabel = time || row.watch?.sync_error || row.task?.sync_error || row.state.kind === 'unknown'
     ? row.state.label : row.disabled ? '已停用' : due ? '待运行' : row.time ? '今日未运行' : row.state.label

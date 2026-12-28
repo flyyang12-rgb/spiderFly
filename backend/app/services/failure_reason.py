@@ -164,11 +164,20 @@ def init_tables(conn):
         column = "state" if cloud else "status"
         key = "NEW.watch_id||':'||NEW.job_uuid" if cloud else "NEW.id"
         # Do not analyze the historical archive when a watch is initially connected.
-        recent = (" AND substr(coalesce(NEW.started,NEW.triggered),1,10)=date('now','+8 hours')" if cloud else "")
+        recent = (" AND substr(coalesce(NEW.ended,NEW.started,NEW.triggered),1,10)=date('now','+8 hours')" if cloud else "")
+        if cloud:
+            # ShadowBot may reuse the same job UUID when retrying on another machine.
+            changed = "coalesce(OLD.started,OLD.triggered) IS NOT coalesce(NEW.started,NEW.triggered)"
+            conn.execute("DROP TRIGGER IF EXISTS forget_cloud_attempt")
+            conn.execute(f"""CREATE TRIGGER forget_cloud_attempt BEFORE UPDATE ON automation_jobs
+                WHEN {changed} OR (OLD.state='failed' AND NEW.state<>'failed')
+                BEGIN DELETE FROM failure_reasons WHERE source='cloud' AND run_id=OLD.watch_id||':'||OLD.job_uuid; END""")
         for suffix, action in (("insert", "INSERT"), ("update", f"UPDATE OF {column}")):
             trigger = f"queue_{source}_reason_{suffix}"
             conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
             transition = f" AND OLD.{column}<>'failed'" if suffix == "update" else ""
+            if cloud and suffix == "update":
+                transition = f" AND (OLD.state<>'failed' OR {changed})"
             conn.execute(f"""CREATE TRIGGER {trigger} AFTER {action} ON {table}
                 WHEN NEW.{column}='failed'{transition}{recent} AND (SELECT enabled FROM failure_settings)
                 BEGIN INSERT INTO failure_reasons(source,run_id,state) VALUES('{source}',{key},'pending')

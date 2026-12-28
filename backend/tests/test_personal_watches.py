@@ -186,7 +186,7 @@ class Watches(unittest.TestCase):
         fault = '【主流程】中第【38】条指令出错: 等待触发文件下载超时'
         client = sync.connection(1)[1]
         with patch.object(client, 'jobs', side_effect=lambda _: [
-                dict(job), dict(job, job_uuid='old', started='2001-01-01'),
+                dict(job), dict(job, job_uuid='old', started='2001-01-01', ended='2001-01-01'),
                 dict(job, job_uuid='busy', state='running', started=day+'T07:00:00')]), \
              patch.object(client, 'logs', side_effect=[yd.Unavailable(), RuntimeError(),
                          [dict(time='09:24:48', level='错误', text=fault)], [], []]) as logs:
@@ -219,6 +219,84 @@ class Watches(unittest.TestCase):
             sync.disconnect(1)
             self.assertFalse(sync._log_scan_cache)
 
+    def test_cloud_retry_machine_change_and_notice_receipts(self):
+        self.post('/watches', self.form)
+        sync.connect(1, 'test', 'test')
+        row = db.fetch_one('SELECT w.*, a.revision AS key_revision FROM automation_watches w JOIN personal_yingdao a USING(owner)')
+        client = sync.connection(1)[1]
+        with db.transaction() as conn:
+            sync.failure_reason.init_tables(conn)
+            conn.execute('UPDATE failure_settings SET enabled=1')
+        day = datetime.now(yd.CN).date().isoformat()
+        run = dict(job_uuid=self.job, triggered=day+'T07:20:01', started=day+'T07:20:01',
+                   ended=day+'T07:29:00', state='success', machine='A', reason='')
+        lines = [dict(time='07:25:54', level='错误', text='旧错误')]
+        def current():
+            return self.client.get(self.base).json()['watches'][0]['latest']
+        def retry():
+            sync.sync_one(row)
+            return current()
+        def read(key):
+            return self.post('/notices/cloud/'+key+'/read', {})
+        with patch.object(client, 'jobs', side_effect=lambda _: [dict(run)]), patch.object(client, 'logs', return_value=lines):
+            first = retry()
+            self.assertEqual(first['state'], 'failed')
+            key = first['notice_id']
+            read_at = read(key).json()['read_at']
+            self.assertEqual(read(key).json()['read_at'], read_at)
+            self.assertEqual(retry()['notice_read_at'], read_at)
+            self.me['id'] = 2
+            self.assertEqual(read(key).status_code, 404)
+            self.me['id'] = 1
+            db.execute("UPDATE failure_reasons SET state='ai',reason='旧分析' WHERE source='cloud'")
+            run.update(started=day+'T08:30:00', ended=day+'T08:40:00', machine='B', state='failed', reason='新失败')
+            second = retry()
+            self.assertNotEqual(second['notice_id'], key)
+            self.assertNotIn('notice_read_at', second)
+            self.assertEqual(read(key).status_code, 404)
+            self.assertEqual(db.fetch_one("SELECT state FROM failure_reasons WHERE source='cloud'")['state'], 'pending')
+            run.update(started=day+'T09:57:54', ended=day+'T10:04:34', state='success', reason='')
+            lines[:0] = [dict(time='10:04:35', level='错误', text='结束之后'),
+                         dict(time='10:04:34.123', level='信息', text='失败0段'),
+                         dict(time=day+'T01:57:54Z', level='信息', text='开始')]
+            latest = retry()
+            self.assertEqual((latest['machine'], latest['state']), ('B', 'success'))
+            self.assertNotIn('notice_id', latest)
+            self.assertEqual(read(second['notice_id']).status_code, 404)
+            self.assertIsNone(db.fetch_one("SELECT 1 FROM failure_reasons WHERE source='cloud'"))
+            url = self.base + '/1/jobs/' + self.job + '/logs'
+            result = self.client.get(url).json()
+            self.assertTrue(result['scoped'])
+            self.assertEqual([line['text'] for line in result['logs']], ['失败0段', '开始'])
+            self.assertFalse(any(line['is_error'] for line in result['logs']))
+            def changed(*args):
+                db.execute("UPDATE automation_jobs SET started=? WHERE job_uuid=?", (day+'T11:00:00', self.job))
+                return lines
+            with patch.object(client, 'logs', side_effect=changed):
+                self.assertEqual(self.client.get(url).status_code, 409)
+
+    def test_cloud_overlapping_pages_keep_newer_machine(self):
+        client = yd.Client('test', 'test')
+        day = datetime.now(yd.CN).date().isoformat()
+        current = dict(robotUuid=self.app, jobUuid=self.job, status='success', robotClientName='B',
+                       triggerTime=day+'T07:20:01', startTime=day+'T09:57:54')
+        previous = dict(current, startTime=current['triggerTime'], status='failed', robotClientName='A')
+        with patch.object(client, 'query', side_effect=[
+                {'data': {'jobList': [current], 'hasData': True, 'nextId': 2}},
+                {'data': {'jobList': [previous], 'hasData': False}}]):
+            latest, = client.jobs(self.app)
+        self.assertEqual((latest['machine'], latest['state']), ('B', 'success'))
+
+    def test_midnight_and_unattributed_errors(self):
+        job = dict(started='2026-12-27T23:58:00+08:00', ended='2026-12-28T00:02:00+08:00')
+        lines = [dict(time=t, level='error', text=t or '未知时间')
+                 for t in ['00:01:01', '2026-12-27T23:59:00', '2026-12-27T00:01:00', '23:55:00', '']]
+        selected, more = sync.attempt_logs(lines, job)
+        self.assertEqual([line['time'] for line in selected if line['is_error']], ['00:01:01', '2026-12-27T23:59:00'])
+        self.assertFalse(more)
+        self.assertFalse(sync.detect_log_error(lines[2:], '2026-12-28', job))
+        self.assertTrue(sync.detect_log_error(lines, '2026-12-28', job))
+
     def test_only_codex_and_legacy_client(self):
         self.assertEqual([item['id'] for item in sources.source_catalog()], ['codex'])
         with patch.object(clients,'_host',return_value={'machine_id':'test'}),patch.object(clients,'_snapshots',{}):
@@ -235,7 +313,7 @@ class Watches(unittest.TestCase):
         from datetime import timedelta
         self.assertEqual(self.client.get(self.base+'/personal-apps').status_code, 403)
         self.post('/watches',self.form)
-        future = datetime.now(yd.CN)+timedelta(minutes=5)
+        future = datetime.now(yd.CN).replace(hour=12, minute=0)
         status = dict(taskId=self.job,appId=self.app,appName='订单同步',sourceName='每天采集',
                       createTime=future.isoformat(),statusName='faulted',error='password=do-not-expose')
         old_job = str(uuid4())
@@ -265,6 +343,7 @@ class Watches(unittest.TestCase):
             self.assertEqual(self.post('/watches',form).status_code,200)
             self.assertEqual(self.post('/watches',form).status_code,409)
             self.assertEqual(personal['latest']['job_uuid'],old_job)
+            self.assertNotIn('notice_id', personal['latest'])
             self.assertEqual(personal['latest']['state'],'failed')
             with patch.object(local,'recent',side_effect=yd.Unavailable('temporarily unavailable')):
                 self.assertEqual(self.client.get(self.base+'/personal-apps').status_code,503)
@@ -276,6 +355,9 @@ class Watches(unittest.TestCase):
             personal,=current()
             self.assertEqual(personal['latest']['state'],'failed')
             self.assertEqual(personal['latest']['job_uuid'],self.job)
+            notice = '/notices/personal/' + personal['latest']['notice_id'] + '/read'
+            self.assertEqual(self.post(notice, {}).status_code, 200)
+            self.assertTrue(current()[0]['latest']['notice_read_at'])
             self.assertEqual(personal['tables'],['订单','退款'])
             self.assertNotIn('do-not-expose',str(personal))
             self.assertEqual(sync.watch_rows(1)[0]['origin'],'cloud')
@@ -285,9 +367,11 @@ class Watches(unittest.TestCase):
             self.assertNotIn('do-not-expose',str(logs))
             self.assertEqual(logs['cursor'],9)
             self.me['id']=2
+            self.assertEqual(self.post(notice, {}).status_code, 404)
             self.assertEqual(current()[0]['tables'],[])
             self.me['id']=1
             scope['userId']='someone-else'
+            self.assertEqual(self.post(notice, {}).status_code, 404)
             self.assertEqual(self.client.get(url).status_code,503)
             self.assertEqual(self.post('/watches',form).status_code,503)
             other,=current()
@@ -376,6 +460,9 @@ class Watches(unittest.TestCase):
         self.assertEqual([p['failures'] for p in times], [1,0,0])
         self.assertEqual(times[1]['latest']['state'],'success')
         self.assertIsNone(times[2]['latest'])
+        plans = self.client.get(self.base).json()['watches'][0]['plans']
+        self.assertIn('notice_id', plans[0]['latest'])
+        self.assertNotIn('notice_id', plans[1]['latest'])
 
     def test_personal_latest_beyond_page_one_and_identity_change_during_paging(self):
         from app.services import local_triggers as local

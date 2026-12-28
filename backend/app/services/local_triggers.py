@@ -167,6 +167,7 @@ def _state(item):
     if name:
         return {'completed':'success', 'succeeded':'success', 'success':'success',
                 'faulted':'failed', 'failed':'failed', 'error':'failed', 'timeout':'failed',
+                'timed_out':'failed', 'timedout':'failed', 'time_out':'failed', '运行超时':'failed', '等待超时':'failed',
                 'canceled':'stopped', 'cancelled':'stopped', 'stopped':'stopped',
                 'running':'running', 'executing':'running', 'queued':'pending',
                 'waiting':'pending', 'pending':'pending'}.get(name, 'unknown')

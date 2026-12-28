@@ -1,5 +1,6 @@
-import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { request } from '../../lib/api'
+import { offline } from '../../lib/connection.js'
 import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
 
 export const base = '/my-automations'
@@ -18,7 +19,7 @@ const triggerLabel = w => w.origin === 'personal' ? '个人触发器' : '云触�
 
 const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' })
 export function runDay(run) {
-  const value = run?.started || run?.triggered
+  const value = run?.ended || run?.started || run?.triggered
   return value && Number.isFinite(Date.parse(value)) ? dates.format(new Date(value)) : ''
 }
 
@@ -35,6 +36,7 @@ function logDay(time, day) {
 
 // Personal logs arrive oldest first. Each cloud page has the newest line first.
 export function dailyLogPage(result, personal, day) {
+  if (!personal && result.scoped) return { logs: [...result.logs].reverse(), more: result.more }
   const lines = result.logs.filter(line => logDay(line.time, day) === day)
   return {
     logs: personal ? lines : lines.reverse(),
@@ -126,12 +128,15 @@ export function watchRow(w, connected) {
   const machine = personal ? '本机' : plainText(run?.machine || w.lastMachine || '')
   return { key: 'yingdao:' + w.id, source: 'yingdao', triggerLabel: triggerLabel(w), machine, name: plainText(w.name) || '未命名应用', watch: w, state, disabled, tables: w.tables,
     clock, schedule: plan && (clock || plan.frequency === '不定时') ? planTime(plan) : '—',
-    time: run?.started || run?.triggered, link: { url: projectUrl(w.project) }, failures: w.failures,
+    time: run?.ended && runDay(run) !== runDay({ started: run.started || run.triggered }) ? run.ended : run?.started || run?.triggered,
+    link: { url: projectUrl(w.project) }, failures: w.failures,
     periods: w.plans.length ? [...new Set(w.plans.map(p => p.frequency))] : w.plan_error ? [] : ['不定时'] }
 }
 
 export function isLogError(line) {
-  return /error|fatal|失败|异常|错误/i.test((line?.level || '') + ' ' + (line?.text || ''))
+  if (typeof line?.is_error === 'boolean') return line.is_error
+  if (line?.level) return /^(error|fatal|严重错误|错误|失败|异常)$/i.test(line.level.trim())
+  return /error|fatal|失败(?!\s*0)|(?<!无)异常|错误/i.test(line?.text || '')
 }
 
 export function watchDebugDetails(w, run, logs, hint = '') {
@@ -155,21 +160,12 @@ export async function copyText(text) {
   try { return document.execCommand('copy') } catch { return false } finally { field.remove() }
 }
 
-export function useWatches(expired) {
+export function useWatches(expired, me, day) {
   const setupMode = ref(''), configuring = ref(false)
   const personalDesktop = computed(() => setupMode.value === 'desktop')
   const desktop = ref([]), cloud = ref([]), personalError = ref(''), readingDesktop = ref(false)
-  const day = ref(dates.format(new Date()))
   const watches = computed(() => [...desktop.value, ...cloud.value.map(w => cloudToday(w, day.value))])
-  let midnight
-  function updateDay() {
-    const now = new Date()
-    day.value = dates.format(now)
-    const tomorrow = Date.parse(day.value + 'T00:00:00+08:00') + 86400000
-    midnight = setTimeout(updateDay, tomorrow - now.getTime())
-  }
-  onMounted(updateDay)
-  onUnmounted(() => clearTimeout(midnight))
+  watch(offline, value => { if (!value) load() })
   const connected = ref(false), error = ref(''), loaded = ref(false)
   const poll = useVisibleTimer(() => load())
   let generation = 0, disposed = false, checkUntil = 0
@@ -183,6 +179,8 @@ export function useWatches(expired) {
     if (configuring.value && !document.hidden && !readingDesktop.value) load()
   }
   async function load() {
+    if (disposed || !me.value?.id) return
+    if (document.hidden || offline.value) { poll.schedule(15000); return }
     const n = ++generation
     poll.stop()
     try {
@@ -228,6 +226,16 @@ export function useWatches(expired) {
       }
     }
   }
+  watch(() => me.value?.id, id => {
+    generation++
+    poll.stop()
+    cloud.value = []
+    desktop.value = []
+    loaded.value = connected.value = readingDesktop.value = configuring.value = false
+    personalError.value = error.value = setupMode.value = ''
+    checkUntil = 0
+    if (id) load()
+  }, { flush: 'sync' })
   onMounted(() => { window.addEventListener('focus', returned); load() })
   onUnmounted(() => { disposed = true; poll.stop(); window.removeEventListener('focus', returned) })
   return { watches, connected, personalError, personalDesktop, readingDesktop, error, loaded, load,

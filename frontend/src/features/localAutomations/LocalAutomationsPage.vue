@@ -16,7 +16,8 @@ import { timeText } from './watches'
 import { useWorkspaceContext } from '../../workspace/context'
 import './automations.css'
 
-const { openProject } = useLocalT3(useWorkspaceContext().showToast)
+const { showToast } = useWorkspaceContext()
+const { openProject } = useLocalT3(showToast)
 const data = useAutomationRows()
 const { rows, today, cloud } = data
 const { watches, connected, personalDesktop, personalError, readingDesktop, error: watchError, loaded, load,
@@ -31,9 +32,15 @@ const showSetup = computed(() => windows && setupMode.value === 'first' && !watc
 const matchesOrigin = (row, id) => id === 'all' || (id === 'personal' ? row.watch?.origin === 'personal' : row.watch?.origin !== 'personal')
 const tabs = computed(() => origins.map(({ id, name }) => [id, name, rows.value.filter(r => matchesOrigin(r, id)).length]))
 const exception = r => r.today.issue
-watch([() => today.intent, dialogs], ([intent, actions]) => {
+watch([() => today.intent, dialogs, loaded], ([intent, actions]) => {
   if (!actions || intent?.target !== 'local-automations') return
-  if (intent.action === 'create') actions.edit()
+  if (intent.action?.kind === 'notice') {
+    if (!loaded.value) return
+    const row = rows.value.find(r => r.key === intent.action.key &&
+      r.watch.latest?.notice_id === intent.action.notice && r.today.issue)
+    if (row) actions.open(row.key, intent.action.job)
+    else showToast('info', '这条运行提醒已更新，请查看最新状态')
+  } else if (intent.action === 'create') actions.edit()
   else {
     page.value = 1
     origin.value = 'all'

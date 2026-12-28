@@ -2,12 +2,12 @@ import { computed, inject, onBeforeUnmount, provide, reactive, ref, watch } from
 import { request } from '../lib/api'
 import { offline } from '../lib/connection'
 import { shanghaiDateKey } from '../lib/format'
-import { latestRuns, pythonEntry, automationEntry, resolutionKey, recoveryActive, recoveryOverridesIssue } from '../lib/today'
+import { latestRuns, pythonEntry, automationEntry, resolutionKey, recoveryActive } from '../lib/today'
 import { useVisibleInterval, useVisibleTimer } from '../lib/useVisibleTimer'
-import { useWorkspaceContext } from './context'
 import { useWatches, watchRows } from '../features/localAutomations/watches'
 
 const key = Symbol('today')
+const automationKey = Symbol('automations')
 export const useToday = () => inject(key)
 
 export function provideToday({ me, tasks, runRevision, view, handleSessionExpired, navigateTo }) {
@@ -24,15 +24,17 @@ export function provideToday({ me, tasks, runRevision, view, handleSessionExpire
   const ready = ref(false)
   const error = ref('')
   const intent = ref(null)
-  // Keep only failure keys when leaving the page. A later stop or failure restores the sidebar count.
-  const automationIssueKeys = ref([])
   const latest = computed(() => latestRuns(items.value, day.value))
   const python = computed(() => new Map(tasks.value.map(task =>
     [task.id, pythonEntry(task, latest.value.get(task.id), day.value, resolutions.value)])))
+  // One authenticated reader and one clock for the inbox, board and overview.
+  const cloud = useWatches(handleSessionExpired, me, day)
+  const rows = computed(() => cloud.watches.value
+    .flatMap(w => watchRows(w, cloud.connected.value))
+    .map(row => ({ ...row, today: automationEntry(row, day.value, resolutions.value, recoveries.value) })))
   const issues = computed(() => ({
     tasks: [...python.value.values()].filter(item => item.issue).length,
-    'local-automations': automationIssueKeys.value.filter(key =>
-      !resolutions.value.has(key) && !recoveryOverridesIssue(recoveries.value.get(key))).length,
+    'local-automations': rows.value.filter(row => row.today.issue).length,
   }))
   let controller, midnight
   function reset() {
@@ -47,7 +49,6 @@ export function provideToday({ me, tasks, runRevision, view, handleSessionExpire
     controller = null
     ready.value = false
     error.value = ''
-    automationIssueKeys.value = []
     items.value = []
     resolutions.value = new Map()
     resolvingKey.value = ''
@@ -223,28 +224,12 @@ export function provideToday({ me, tasks, runRevision, view, handleSessionExpire
   }
   const today = reactive({
     now, day, ready, error, issues, python, items, resolutions, resolvingKey,
-    intent, go, refresh, automationIssueKeys, resolveIssue, undoResolveIssue,
+    intent, go, refresh, resolveIssue, undoResolveIssue,
     recoveries, canLocalRerun, rerunningKey, startLocalYingdaoRerun, stopIssueRecovery, recoveryLogs,
   })
   provide(key, today)
+  provide(automationKey, { rows, cloud, today })
   return today
 }
 
-// Desktop readers live only on the two pages displaying their data.
-export function useAutomationRows() {
-  const today = useToday()
-  const { handleSessionExpired } = useWorkspaceContext()
-  const cloud = useWatches(handleSessionExpired)
-  const rows = computed(() =>
-    cloud.watches.value
-      .flatMap(w => watchRows(w, cloud.connected.value))
-      .map(row => ({ ...row, today: automationEntry(row, today.day, today.resolutions, today.recoveries) })),
-  )
-  watch([rows, cloud.loaded], ([list, loaded]) => {
-    if (list.length || loaded) {
-      today.automationIssueKeys = list.filter(({ today: entry }) => entry.issue || entry.resolved || entry.recovered)
-        .map(({ today: entry }) => resolutionKey(entry.issueSource, entry.issueRunKey))
-    }
-  })
-  return { rows, cloud, today }
-}
+export const useAutomationRows = () => inject(automationKey)

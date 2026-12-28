@@ -71,9 +71,17 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null) {
     if (!logs.length && !hasValidAnalysis(details.analysis)) {
       try {
         const result = await runLogs(row.watch.id, run.job_uuid)
+        if (result.scoped && result.started !== (run.started || run.triggered)) {
+          showToast('error', '运行已更新，请重新查看日志')
+          await load()
+          return
+        }
         logs = dailyLogPage(result, row.watch.origin === 'personal', day).logs
         details = watchDebugDetails(row.watch, run, logs, hint)
-      } catch (e) { if (e.status === 401) { handleSessionExpired(); return } }
+      } catch (e) {
+        if (e.status === 401) { handleSessionExpired(); return }
+        if (e.status === 409) { showToast('error', e.message); await load(); return }
+      }
     }
     if (disposed || day !== today.day || !rows.value.some(item => item.key === row.key)) return
     const url = row.link.url
@@ -105,7 +113,7 @@ defineExpose({ open, edit, settings: () => { modal.value = 'settings' }, copying
 
 <template>
   <Teleport to="body">
-    <AutomationDetail v-if="selected" :key="selected.key + (today.day)" :row="selected" :initial-job="initialJob" :copying="copying"
+    <AutomationDetail v-if="selected" :key="selected.key + today.day + initialJob" :row="selected" :initial-job="initialJob" :copying="copying"
       @close="selectedKey=''" @edit="edit" @remove="remove" @open="openFailure" @expired="handleSessionExpired"/>
     <WatchEditor v-if="modal==='editor' || modal==='connect'" :paused="modal==='connect'" :watch="editing" :connected="connected" :existing="watches"
       @close="close" @settings="modal='connect'" @saved="updated" @expired="handleSessionExpired"/>

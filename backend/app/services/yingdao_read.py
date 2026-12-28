@@ -252,10 +252,15 @@ class Client:
                     continue
                 if not job:
                     raise Unavailable('影刀运行编号无法识别')
-                output[job] = dict(job_uuid=job, started=timestamp(v.get('startTime')),
+                current = dict(job_uuid=job, started=timestamp(v.get('startTime')),
                                    triggered=timestamp(v.get('triggerTime')), ended=timestamp(v.get('endTime')),
                                    state=status(v.get('status')), reason=self.clean(v.get('remark') or v.get('errorRemark')),
                                    machine=self.clean(v.get('robotClientName'), 100), name=self.clean(v.get('robotName'), 200))
+                # Overlapping pages can return an older attempt with the same UUID.
+                previous = output.get(job)
+                if not previous or (current['started'] or current['triggered'] or '', current['ended'] or '') > (
+                        previous['started'] or previous['triggered'] or '', previous['ended'] or ''):
+                    output[job] = current
             if not isinstance(data, dict) or not data.get('hasData') or not values:
                 break
             if any((j['started'] or j['triggered'] or today)[:10] < today for j in output.values()):

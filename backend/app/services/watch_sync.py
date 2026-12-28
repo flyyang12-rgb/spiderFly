@@ -79,7 +79,8 @@ def _store(conn, row, jobs):
     conn.executemany("""INSERT INTO automation_jobs(watch_id, job_uuid, started, triggered, ended, state, reason, machine)
         VALUES (:watch_id,:job_uuid,:started,:triggered,:ended,:state,:reason,:machine)
         ON CONFLICT(watch_id,job_uuid) DO UPDATE SET started=excluded.started,triggered=excluded.triggered,
-        ended=excluded.ended,state=excluded.state,reason=excluded.reason,machine=excluded.machine""",
+        ended=excluded.ended,state=excluded.state,reason=excluded.reason,machine=excluded.machine
+        WHERE coalesce(excluded.started,excluded.triggered,'') >= coalesce(automation_jobs.started,automation_jobs.triggered,'')""",
         [dict(v, watch_id=row['id']) for v in jobs])
     conn.execute("UPDATE automation_watches SET synced_at=?,sync_error='' WHERE id=?",
                  (db.utc_now(), row['id']))
@@ -115,17 +116,48 @@ def _log_time(value, target_day):
         return None
 
 
-def detect_log_error(logs, target_day):
+def _error(line):
+    if str(line.get('level')).strip().lower() not in {'error', 'fatal', '错误', '严重错误'}:
+        return False
+    text = str(line.get('text') or '').strip()
+    return bool(text) and not any(pattern.fullmatch(text) for pattern in _IGNORABLE_ERROR_PATTERNS)
+
+
+def attempt_logs(logs, job):
+    """The cloud history contains multiple attempts under one job UUID, newest first."""
+    start = _log_time(job.get('started') or job.get('triggered'), '')
+    end = _log_time(job.get('ended'), '')
+    day = start.date().isoformat() if start else ''
+    selected = []
+    older = False
+    for line in logs:
+        raw = str(line.get('time') or '').strip()
+        when = _log_time(raw, day)
+        if when and start and end and when < start and end.date() > start.date() and re.fullmatch(
+                r'\d{2}:\d{2}:\d{2}(?:\.\d+)?', raw):
+            when += timedelta(days=1)
+        if when and start and when < start:
+            older = True
+            continue
+        # The API can truncate endTime to seconds but retain milliseconds on a log.
+        if when and end and when > end and (end.microsecond or when.replace(microsecond=0) > end):
+            continue
+        # Keep untimed diagnostics visible but never let them invalidate a successful run.
+        selected.append(dict(line, is_error=bool(start and when and _error(line))))
+    return selected, len(logs) == 100 and not older
+
+
+def detect_log_error(logs, target_day, job=None):
+    if job is not None:
+        logs, _ = attempt_logs(logs, job)
     best = None
     reason = ''
     for line in logs:
-        if str(line.get('level')).strip().lower() not in {'error', 'fatal', '错误', '严重错误'}:
+        if not (line['is_error'] if job is not None else _error(line)):
             continue
         text = str(line.get('text') or '').strip()
-        if not text or any(pattern.fullmatch(text) for pattern in _IGNORABLE_ERROR_PATTERNS):
-            continue
         when = _log_time(line.get('time'), target_day)
-        if not when or when.date().isoformat() != target_day:
+        if not when or (job is None and when.date().isoformat() != target_day):
             continue
         # 同秒的记录保持接口返回的倒序。
         rank = (bool(re.search(r'中第【\d+】条指令出错', text)), when)
@@ -137,16 +169,16 @@ def detect_log_error(logs, target_day):
 def _scan_successes(client, watch_id, jobs):
     today = datetime.now(CN).date().isoformat()
     for job in jobs:
-        if job['state'] != 'success' or (job.get('started') or job.get('triggered') or '')[:10] != today:
+        if job['state'] != 'success' or (job.get('ended') or job.get('started') or job.get('triggered') or '')[:10] != today:
             continue
-        key = (watch_id, job['job_uuid'], job.get('started') or '', job.get('ended') or '')
+        key = (watch_id, job['job_uuid'], job.get('started') or job.get('triggered') or '', job.get('ended') or '')
         with _lock:
             reason = _log_scan_cache.get(key)
         if reason is None:
             if _stop.is_set():
                 return
             try:
-                reason = detect_log_error(client.logs(job['job_uuid'], 1), today)
+                reason = detect_log_error(client.logs(job['job_uuid'], 1), today, job)
             except Exception:
                 # 日志接口独立重试，不影响运行列表同步。
                 continue
@@ -249,11 +281,11 @@ def watch_rows(owner):
         # Only the latest job per watch/trigger and today's failure counts are needed.
         jobs = conn.execute("""WITH ranked AS (
             SELECT j.*, substr(j.triggered,12,5) AS clock,
-              row_number() OVER (PARTITION BY watch_id ORDER BY coalesce(started,triggered) DESC,triggered DESC) AS pos,
+              row_number() OVER (PARTITION BY watch_id ORDER BY coalesce(started,triggered) DESC,triggered DESC,ended DESC,job_uuid DESC) AS pos,
               row_number() OVER (PARTITION BY watch_id,substr(triggered,12,5)
-                                 ORDER BY coalesce(started,triggered) DESC,triggered DESC) AS slot
+                                 ORDER BY coalesce(started,triggered) DESC,triggered DESC,ended DESC,job_uuid DESC) AS slot
             FROM automation_jobs j JOIN automation_watches w ON j.watch_id=w.id WHERE w.owner=?
-        ) SELECT * FROM ranked WHERE pos=1 OR slot=1 OR (state='failed' AND substr(coalesce(started,triggered),1,10)=?)""",
+        ) SELECT * FROM ranked WHERE pos=1 OR slot=1 OR (state='failed' AND substr(coalesce(ended,started,triggered),1,10)=?)""",
                             (owner,today))
         latest = []
         for record in jobs:
@@ -267,7 +299,7 @@ def watch_rows(owner):
                 plan["latest"] = job
             if first or (plan and slot):
                 latest.append(job)
-            if job["state"] == "failed" and (job["started"] or job["triggered"] or "")[:10] == today:
+            if job["state"] == "failed" and (job["ended"] or job["started"] or job["triggered"] or "")[:10] == today:
                 row["failures"] += 1
                 if plan:
                     plan["failures"] += 1

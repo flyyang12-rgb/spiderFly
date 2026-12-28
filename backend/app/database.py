@@ -231,6 +231,11 @@ def init_db() -> None:
                 PRIMARY KEY(watch_id, job_uuid)
             );
             CREATE INDEX IF NOT EXISTS automation_jobs_recent ON automation_jobs(watch_id, started DESC);
+            CREATE TABLE IF NOT EXISTS yingdao_notice_reads (
+                owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                notice_id TEXT NOT NULL, day TEXT NOT NULL, read_at TEXT NOT NULL,
+                PRIMARY KEY(owner, notice_id)
+            );
             CREATE TABLE IF NOT EXISTS personal_trigger_desktops (
                 peer TEXT PRIMARY KEY,
                 device TEXT NOT NULL UNIQUE,

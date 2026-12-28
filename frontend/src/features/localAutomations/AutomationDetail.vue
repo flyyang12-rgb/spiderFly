@@ -158,7 +158,7 @@ const current = ref(null), logs = ref([]), logPage = ref(1), logError = ref(''),
 const hasErrorLogs = computed(() => logs.value.some(isLogError))
 const activeRun = computed(() => runs.value.find(r => r.job_uuid === current.value) || null)
 const showFailure = computed(() => watchItem.value && !props.row.today.resolved &&
-  (props.row.today.issue || (hasErrorLogs.value && activeRun.value)))
+  (props.row.today.issue || (hasErrorLogs.value && activeRun.value && activeRun.value.state !== 'success')))
 let sequence = 0
 let historySeq = 0
 let historyController = null
@@ -217,6 +217,11 @@ async function readLogs(run, append = false) {
   try {
     const result = await runLogs(watchItem.value.id, run.job_uuid, logPage.value, logCursor.value, { signal: controller.signal })
     if (unmounted || closing.value || token !== sequence || controller.signal.aborted) return
+    if (result.scoped && result.started !== (run.started || run.triggered)) {
+      logError.value = '运行已更新，正在刷新日志'
+      emit('refresh')
+      return
+    }
     const page = dailyLogPage(result, personal.value, today.day)
     logMore.value = page.more
     if (personal.value) logs.value.push(...page.logs)
@@ -238,8 +243,23 @@ async function readLogs(run, append = false) {
     }
   }
 }
-watch(() => [watchItem.value?.synced_at, watchItem.value?.latest?.job_uuid].join(), () => {
-  if (nextPage.value <= 2) history(true)
+const attempt = run => JSON.stringify([run?.job_uuid, run?.started || run?.triggered, run?.ended, run?.state])
+watch([() => watchItem.value?.synced_at, () => watchItem.value?.latest], async ([sync, run], [lastSync, previous]) => {
+  const changed = attempt(run) !== attempt(previous)
+  const follow = changed && current.value && current.value === previous?.job_uuid
+  if (follow) {
+    sequence++
+    logController?.abort()
+    current.value = null
+    checking.value = false
+    logs.value = []
+    runs.value = []
+  }
+  if (changed || (sync !== lastSync && nextPage.value <= 2)) await history(true)
+  if (follow && run && !current.value && attempt(run) === attempt(watchItem.value?.latest)) {
+    const latest = runs.value.find(item => attempt(item) === attempt(run))
+    if (latest) readLogs(latest)
+  }
 })
 onMounted(async () => {
   drawer.value.showModal()
@@ -256,7 +276,8 @@ onMounted(async () => {
   if (!initial && !wantedJob && !props.row.multiple && !props.row.today?.recovered) {
     initial = runs.value[0]
   }
-  if (drawer.value && !unmounted && !closing.value && initial) readLogs(initial)
+  if (!initial && wantedJob && !failure.value) failure.value = '这次运行已更新或不在当前记录中，请查看最新状态'
+  if (drawer.value && !unmounted && !closing.value && initial && !current.value) readLogs(initial)
 })
 onBeforeUnmount(() => {
   unmounted = true
@@ -289,6 +310,8 @@ onBeforeUnmount(() => {
       <dl v-if="watchItem" class="meta-card">
         <dt>调度机器</dt>
         <dd :class="{ 'meta-empty': !latestMachine }">{{ latestMachine || '-' }}</dd>
+        <dt>日志来源</dt>
+        <dd>{{ personal ? '当前电脑的影刀客户端' : '影刀控制台' }}<template v-if="watchItem.synced_at"> · {{ compactTime(watchItem.synced_at, { showToday: false }) }} 同步</template></dd>
         <dt>关联数据表</dt>
         <dd v-if="watchItem.tables.length" class="related-tables" :title="watchItem.tables.join('、')">{{ tableLabel(watchItem.tables) }}</dd>
         <dd v-else class="meta-empty">-</dd>
@@ -365,7 +388,7 @@ onBeforeUnmount(() => {
             </div>
             <button v-if="logMore" class="plain" :disabled="checking" @click="readLogs(run,true)">{{ personal ? '更多日志' : '更早日志' }}</button>
             <button v-if="(run.state === 'failed' && run.job_uuid !== watchItem.latest?.job_uuid) ||
-              (hasErrorLogs && !(row.today.issue && run.job_uuid === watchItem.latest?.job_uuid))"
+              (hasErrorLogs && run.state !== 'success' && !(row.today.issue && run.job_uuid === watchItem.latest?.job_uuid))"
               class="plain" :disabled="copying" @click="emit('open', row, run, logs)">{{ failureLabel }}</button>
           </div>
         </article>

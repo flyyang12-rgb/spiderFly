@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from .. import database as db
 from ..security import ready_user
-from ..services import local_triggers, watch_sync
+from ..services import local_triggers, watch_sync, yingdao_notices
 from ..services.yingdao_read import Unavailable
 from .local_automations import viewer
 from . import yingdao_desktop
@@ -66,7 +66,9 @@ def overview(request: Request, user=Depends(owner)):
     linked = db.fetch_one('SELECT 1 FROM personal_yingdao WHERE owner=?', (user['id'],))
     local = viewer(request)['can_open_local_apps']
     remote = not local and yingdao_desktop.source(request) is not None
-    return {'connected': bool(linked), 'watches': watch_sync.watch_rows(user['id']),
+    watches = watch_sync.watch_rows(user['id'])
+    yingdao_notices.attach(user['id'], watches)
+    return {'connected': bool(linked), 'watches': watches,
             'personal_available': local or remote, 'personal_desktop': remote}
 
 
@@ -116,7 +118,19 @@ def desktop_apps(request: Request, user=Depends(owner)):
             'synced_at':db.utc_now(), 'failures':0, 'revision':link.get('revision', 0),
             'project':link.get('project',''), 'tables':json.loads(link.get('tables_json','[]'))
         })
+    yingdao_notices.attach(user['id'], watches)
     return {'watches':watches}
+
+
+@router.post('/notices/{origin}/{notice_id}/read')
+def read_notice(origin: Literal['cloud', 'personal'], notice_id: str, request: Request, user=Depends(owner)):
+    # A user may only mark an item from their own current account and visiting machine.
+    watches = (desktop_apps(request, user)['watches'] if origin == 'personal'
+               else overview(request, user)['watches'])
+    if not any(part.get('latest') and part['latest'].get('notice_id') == notice_id
+               for watch in watches for part in (watch, *watch['plans'])):
+        raise HTTPException(404, '本次提醒已变化，请刷新')
+    return {'read_at': yingdao_notices.mark_read(user['id'], notice_id)}
 
 
 @router.get('/personal-{scope}-{app:uuid}/jobs/{job}/logs')
@@ -189,7 +203,7 @@ def remove(watch_id: int, user=Depends(owner)):
 def history(watch_id: int, page: int = Query(1, ge=1, le=10000), user=Depends(owner)):
     own(watch_id, user)
     records = db.fetch_all("""SELECT * FROM automation_jobs WHERE watch_id=?
-        ORDER BY coalesce(started,triggered) DESC,triggered DESC LIMIT 31 OFFSET ?""", (watch_id, (page-1)*30))
+        ORDER BY coalesce(started,triggered) DESC,triggered DESC,ended DESC,job_uuid DESC LIMIT 31 OFFSET ?""", (watch_id, (page-1)*30))
     with db.connection() as conn:
         failure_reason.attach(conn, records, 'cloud')
     return {'runs': records[:30], 'more': len(records) > 30}
@@ -198,7 +212,14 @@ def history(watch_id: int, page: int = Query(1, ge=1, le=10000), user=Depends(ow
 @router.get('/{watch_id}/jobs/{job}/logs')
 def logs(watch_id: int, job: UUID, page: int = Query(1, ge=1, le=500), user=Depends(owner)):
     own(watch_id, user)
-    if not db.fetch_one('SELECT 1 FROM automation_jobs WHERE watch_id=? AND job_uuid=?', (watch_id, str(job))):
+    sql = """SELECT j.started,j.triggered,j.ended FROM automation_jobs j JOIN automation_watches w ON w.id=j.watch_id
+             WHERE w.owner=? AND j.watch_id=? AND j.job_uuid=?"""
+    params = (user['id'], watch_id, str(job))
+    attempt = db.fetch_one(sql, params)
+    if not attempt:
         raise HTTPException(404, '未找到这条记录')
     items = read(lambda: watch_sync.connection(user['id'])[1].logs(str(job), page))
-    return {'logs': items, 'more': len(items) == 100}
+    if db.fetch_one(sql, params) != attempt:
+        raise HTTPException(409, '运行已更新，请重新查看日志')
+    lines, more = watch_sync.attempt_logs(items, attempt)
+    return {'logs': lines, 'more': more, 'scoped': True, 'started': attempt['started'] or attempt['triggered']}

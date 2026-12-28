@@ -3,11 +3,34 @@ import { failureText } from './lib/today.js'
 import WorkspaceIcon from './components/WorkspaceIcon.vue'
 import { controllerFetch, offline } from './lib/connection.js'
 import { useVisibleInterval } from './lib/useVisibleTimer.js'
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useAutomationRows } from './workspace/useToday'
 import { maintenanceSummary, maintenanceResult } from './maintenanceSummary'
 const props = defineProps({ canManage: Boolean })
 const emit = defineEmits(['open-task', 'open-execution', 'open-remote-run'])
-const state = ref({ items: [], unread_count: 0 }), open = ref(false), error = ref('')
+const python = ref({ items: [], unread_count: 0 }), open = ref(false), error = ref('')
+const { rows, today, cloud } = useAutomationRows()
+const state = computed(() => {
+  const notices = new Map()
+  for (const row of rows.value) {
+    const run = row.watch.latest
+    if (!row.today.issue || run?.state !== 'failed' || !run.notice_id) continue
+    notices.set(run.notice_id, {
+      id: run.notice_id, notice_type: 'yingdao', notice_key: 'yingdao:' + run.notice_id,
+      origin: row.watch.origin, rowKey: row.key, job: run.job_uuid, task_name: row.name,
+      sourceLabel: [row.triggerLabel, row.multiple && row.schedule, row.machine].filter(Boolean).join(' · '),
+      occurred_at: run.ended || row.time, read_at: run.notice_read_at, failure_reason: row.today.hint,
+    })
+  }
+  const items = [...notices.values(), ...python.value.items].sort((a, b) =>
+    Number(!!a.read_at) - Number(!!b.read_at) || Date.parse(b.occurred_at) - Date.parse(a.occurred_at))
+  const unread_count = python.value.unread_count + [...notices.values()].filter(item => !item.read_at).length
+  return { items: items.slice(0, Math.max(50, unread_count)), unread_count }
+})
+function showRun(item) {
+  open.value = false
+  today.go('local-automations', { kind: 'notice', key: item.rowKey, notice: item.id, job: item.job })
+}
 const noticeTrigger = ref(null), noticeDialog = ref(null)
 let previousFocus = null
 let alive = true, loading = false
@@ -29,20 +52,30 @@ async function load() {
         ...maintenance.items.map((item) => ({ ...item, notice_type: 'maintenance', notice_key: `maintenance:${item.id}`, occurred_at: item.ended_at })),
         ...(maintenance.failures || []).map(item => ({ ...item, notice_type: 'failure', notice_key: 'failure:' + item.id })),
         ...remote.items.map((item) => ({ ...item, notice_type: 'remote', notice_key: `remote:${item.id}`, occurred_at: item.finished_at })),
-      ].sort((left, right) => Number(!!left.read_at) - Number(!!right.read_at) || String(right.occurred_at).localeCompare(String(left.occurred_at))).slice(0, 50),
+      ],
     }
     if (!alive) return
-    state.value = value; error.value = ''
+    python.value = value; error.value = ''
   } catch (cause) { if (alive) error.value = cause.message }
   finally { loading = false }
 }
 async function read(item) {
   try {
-    const url = item.notice_type === 'remote'
+    const url = item.notice_type === 'yingdao' ? '/api/my-automations/notices/' + item.origin + '/' + item.id + '/read'
+      : item.notice_type === 'remote'
       ? `/api/remote-run-notices/${item.id}/read`
       : item.notice_type === 'failure' ? '/api/maintenance/failures/' + item.id + '/read'
       : `/api/maintenance/notices/${item.id}/read`
     const response = await controllerFetch(url, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    if (item.notice_type === 'yingdao') {
+      if (response.status === 404) { await cloud.load(); return }
+      if (!response.ok) throw new Error('未能标记已读，请重试')
+      const { read_at } = await response.json()
+      for (const row of rows.value) {
+        if (row.watch.latest?.notice_id === item.id) row.watch.latest.notice_read_at = read_at
+      }
+      return
+    }
     if (!response.ok) throw new Error('未能标记已读，请重试')
     await load()
   } catch (cause) { error.value = cause.message }
@@ -59,6 +92,7 @@ function noticeKeydown(event) {
 watch(open, async (shown) => {
   if (shown) {
     previousFocus = document.activeElement
+    if (!cloud.readingDesktop.value && cloud.loaded.value) void cloud.load()
     await nextTick()
     if (open.value) noticeDialog.value?.focus()
   } else if (previousFocus?.isConnected) previousFocus.focus()
@@ -76,13 +110,15 @@ onBeforeUnmount(() => { alive = false })
         <p v-if="error" class="notices-error" role="alert">{{ error }}</p><p v-if="!error && !state.items.length" class="notices-empty">暂无运行提醒</p>
         <article v-for="item in state.items" :key="item.notice_key" :class="{ unread: !item.read_at }">
           <div class="notice-item-heading"><strong>{{ item.task_name }}</strong><span v-if="!item.read_at" class="notice-unread">未读</span><small>{{ new Date(item.occurred_at).toLocaleString('zh-CN') }}</small></div>
-          <span v-if="item.notice_type === 'failure'" class="notice-status">
+          <span v-if="item.notice_type === 'yingdao'" class="notice-status">影刀运行失败 · {{ item.sourceLabel }}</span>
+          <span v-else-if="item.notice_type === 'failure'" class="notice-status">
             {{ item.source === 'remote' ? '远程运行' : '本机运行' }}{{ item.status === 'failed' ? '失败' : '超时' }}
           </span>
           <span v-else class="notice-status">{{ item.notice_type === 'remote' ? `远程运行${item.status === 'timed_out' ? '超时' : '失败'} · ${item.host_name}` : (maintenanceResult(item) || labels[item.status] || item.status) }}</span>
           <p v-if="item.notice_type === 'maintenance'">{{ maintenanceSummary(item) }}</p>
           <p v-else class="notice-reason" :title="failureText(item)"><span>初步分析</span>{{ failureText(item) }}</p>
           <div class="notice-item-actions">
+            <button v-if="item.notice_type === 'yingdao'" type="button" class="button ghost compact" @click="showRun(item)">查看运行日志</button>
             <button v-if="item.notice_type === 'failure' && item.execution_id" type="button" class="button ghost compact" @click="open = false; emit('open-execution', item.execution_id)">查看运行日志</button>
             <button v-if="item.notice_type === 'remote'" type="button" class="button ghost compact" @click="open = false; emit('open-remote-run', item.id)">查看远程运行</button><button v-if="item.rerun_execution_id" type="button" class="button ghost compact" @click="open = false; emit('open-execution', item.rerun_execution_id)">查看重跑日志</button><button v-if="item.notice_type === 'maintenance' && canManage" type="button" class="button ghost compact" @click="open = false; emit('open-task', item.task_id)">查看维护记录</button><button v-if="!item.read_at" type="button" class="button secondary compact" @click="read(item)" :disabled="offline">标为已读</button><span v-else>已读</span></div>
         </article>
