@@ -245,7 +245,10 @@ def _failure_decision(conn, execution_id, code, reason):
 def record_failure(execution_id):
     with transaction() as conn:
         from .project_packages import for_execution
+        from .repairs import local_cases
         if for_execution(conn, execution_id):
+            if local_cases.offer(conn, 'local', execution_id):
+                return _failure_decision(conn, execution_id, 'local_t3', '主控 T3 已接收本次维护判断')
             return _failure_decision(conn, execution_id, 'project_package', '项目执行保留日志，由管理员决定是否重新运行')
         if not available(conn):
             return _failure_decision(conn, execution_id, 'maintenance_unavailable', '维护数据尚未就绪，未进入自动维护')
@@ -303,6 +306,8 @@ def record_failure(execution_id):
             return _failure_decision(conn, execution_id,
                 'maintenance_busy' if repeated['status'] in ACTIVE else 'duplicate_failure',
                 '同任务已有活动维护，未重复发起自动维护' if repeated['status'] in ACTIVE else '同版本相同故障在24小时内已维护，未重复发起自动维护')
+        if local_cases.offer(conn, 'local', execution_id):
+            return _failure_decision(conn, execution_id, 'local_t3', '主控 T3 已接收本次维护判断')
         config = {key: ai_settings.settings()[key] for key in ai_settings.DEFAULTS}
         config['max_calls'] = min(config['max_calls'], 3)
         config['max_seconds'] = min(config['max_seconds'], 900)

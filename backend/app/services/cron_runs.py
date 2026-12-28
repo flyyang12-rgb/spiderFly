@@ -127,6 +127,9 @@ def active_round(conn: sqlite3.Connection, task_id: int) -> dict[str, Any] | Non
 
 
 def _busy_reason(conn: sqlite3.Connection, task_id: int, ignore_round: int | None = None) -> str:
+    from ..repairs.local_cases import busy
+    if busy(conn, task_id):
+        return '主控 T3 排错尚未结束'
     round_item = active_round(conn, task_id)
     if round_item and round_item["id"] != ignore_round:
         if round_item["maintenance_decision"] in {"pending", "entered"} and round_item["execution_id"]:
@@ -426,6 +429,9 @@ initialization: inspecting persisted jobs must not rerun an interrupted model.
                 opened.execute("UPDATE cron_rounds SET reason='关联执行记录缺失，收尾未确认' WHERE id=?", (row["id"],))
                 continue
             if execution["status"] not in EXECUTION_TERMINAL or not _cleanup_confirmed(opened, execution["id"]):
+                continue
+            from ..repairs.local_cases import busy
+            if busy(opened, row['task_id'], execution['id']):
                 continue
             if row["maintenance_decision"] == "pending":
                 if execution["status"] in {"success", "cancelled"} or recover or recover_decisions:

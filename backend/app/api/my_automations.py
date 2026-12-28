@@ -8,9 +8,10 @@ from ..services import failure_reason
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from .. import database as db
+from .. import database as db, security
 from ..security import ready_user
-from ..services import local_triggers, watch_sync, yingdao_notices
+from ..services import local_triggers, watch_sync, repair_observation, yingdao_notices
+from ..repairs import dispatch, cloud_maintenance
 from ..services.yingdao_read import Unavailable
 from .local_automations import viewer
 from . import yingdao_desktop
@@ -68,8 +69,70 @@ def overview(request: Request, user=Depends(owner)):
     remote = not local and yingdao_desktop.source(request) is not None
     watches = watch_sync.watch_rows(user['id'])
     yingdao_notices.attach(user['id'], watches)
+    if local and linked and user.get('role') == 'super_admin':
+        with db.connection() as conn:
+            dispatch.describe(conn, user['id'], watches)
+            cloud_maintenance.describe(conn, user['id'], watches)
+        for watch in watches:
+            if watch['project']:
+                watch['can_observe'] = True
     return {'connected': bool(linked), 'watches': watches,
             'personal_available': local or remote, 'personal_desktop': remote}
+
+
+class Maintenance(Fields):
+    enabled: bool = Field(strict=True)
+    revision: int = Field(ge=1)
+
+
+@router.post('/{watch_id}/maintenance')
+def set_maintenance(watch_id: int, body: Maintenance, request: Request, user=Depends(owner)):
+    if user.get('role') != 'super_admin' or not viewer(request)['can_open_local_apps']:
+        raise HTTPException(403, '请由超级管理员在主控电脑上操作')
+
+    def audit(conn):
+        security.write_audit(request, user, 'cloud_maintenance', target_type='automation_watch',
+                             target_id=watch_id, summary='开启影刀自动维护' if body.enabled else '关闭影刀自动维护',
+                             conn=conn)
+
+    cloud_maintenance.configure(user['id'], watch_id, body.revision, body.enabled, audit)
+    return {'enabled': body.enabled}
+
+
+class ManualCheck(Fields):
+    job: UUID
+    started: str = Field(min_length=1, max_length=50)
+
+
+@router.post('/{watch_id}/maintenance/manual-check')
+def manual_check(watch_id: int, body: ManualCheck, user=Depends(owner)):
+    with db.connection() as conn:
+        cloud_maintenance.check_manual(conn, user['id'], watch_id, str(body.job), body.started)
+    return {'available': True}
+
+
+class Observation(Fields):
+    enabled: bool = Field(strict=True)
+    diagnose: bool = Field(default=False, strict=True)
+    revision: int = Field(ge=1)
+
+
+@router.post('/{watch_id}/repair-observation')
+def set_observation(watch_id: int, body: Observation, request: Request, user=Depends(owner)):
+    if user.get('role') != 'super_admin' or not viewer(request)['can_open_local_apps']:
+        raise HTTPException(403, '请由超级管理员在主控电脑上操作')
+    if body.diagnose and not body.enabled:
+        raise HTTPException(422, '需同时开启观察')
+    with db.transaction() as conn:
+        if conn.execute("SELECT 1 FROM cloud_t3_grants g JOIN automation_watches w ON w.id=g.watch_id "
+                        "WHERE g.watch_id=? AND w.owner=?", (watch_id, user['id'])).fetchone():
+            raise HTTPException(409, '请使用自动维护开关')
+        repair_observation.configure(conn, user['id'], watch_id, body.revision, body.enabled)
+        dispatch.configure(conn, user['id'], watch_id, body.diagnose)
+        summary = '启用 Codex 隔离排查' if body.diagnose else '仅观察，不派单' if body.enabled else '关闭观察与排查'
+        security.write_audit(request, user, 'repair_observation', target_type='automation_watch',
+                             target_id=watch_id, summary=summary, conn=conn)
+    return {'enabled': body.enabled}
 
 
 @router.post('/connect')
@@ -187,6 +250,8 @@ def save(request: Request, body: Watch, user=Depends(owner)):
         if not saved.rowcount:
             raise HTTPException(409, '关注已变更，请刷新后重试' if body.revision else '你已关注这个来源的应用')
         watch_id = conn.execute("SELECT id FROM automation_watches WHERE owner=? AND app_uuid=?", (uid,app)).fetchone()[0]
+        if body.revision:
+            conn.execute('DELETE FROM repair_observers WHERE watch_id=?', (watch_id,))
     watch_sync.refresh(uid)
     return {'id': watch_id}
 
@@ -200,12 +265,15 @@ def remove(watch_id: int, user=Depends(owner)):
 
 
 @router.get('/{watch_id}/history')
-def history(watch_id: int, page: int = Query(1, ge=1, le=10000), user=Depends(owner)):
-    own(watch_id, user)
+def history(watch_id: int, request: Request, page: int = Query(1, ge=1, le=10000), user=Depends(owner)):
+    watch = own(watch_id, user)
     records = db.fetch_all("""SELECT * FROM automation_jobs WHERE watch_id=?
         ORDER BY coalesce(started,triggered) DESC,triggered DESC,ended DESC,job_uuid DESC LIMIT 31 OFFSET ?""", (watch_id, (page-1)*30))
     with db.connection() as conn:
         failure_reason.attach(conn, records, 'cloud')
+        repair_observation.attach(conn, user['id'], {}, records)
+        if user.get('role') == 'super_admin' and viewer(request)['can_open_local_apps']:
+            cloud_maintenance.attach_history(conn, watch, records[:30])
     return {'runs': records[:30], 'more': len(records) > 30}
 
 

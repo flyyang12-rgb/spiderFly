@@ -86,6 +86,13 @@ def task_activity(task_id: int, now: str, *, admin: bool) -> dict:
         items = [dict(row) for row in rows]
         failure = dict(failure) if failure else None
         failure_reason.attach(conn, items + ([failure] if failure else []), restricted=not admin)
+        if failure:
+            from ..repairs import local_cases, triage
+            repair = local_cases.status(conn, failure['kind'], failure['id'])
+            if repair:
+                if repair['label'] == '等待排错' and (failure.get('failure_pending') or triage.action_for(failure)):
+                    repair['label'] = ''
+                failure['local_repair'] = repair if admin else {'label': repair['label']}
     return {
         "stats": dict(stats), "last_started_at": last["started_at"] if last else None,
         "items": items, "failure": failure,

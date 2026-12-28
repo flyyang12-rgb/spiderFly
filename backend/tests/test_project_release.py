@@ -147,15 +147,19 @@ class ProjectReleaseTests(unittest.TestCase):
         self.assertEqual(db.fetch_all("SELECT id FROM executions"), [])
         self.assertEqual(db.fetch_one("SELECT script_filename FROM rpa_apps WHERE id=?", (self.app,))["script_filename"], "main.py")
 
-    def test_description_follows_package_rollback_and_current_schedule(self):
+    def test_publish_and_rollback_preserve_manual_description_and_current_schedule(self):
         from app import ai_settings
         client = self.client()
         self.enterContext(patch.object(ai_settings, "settings", return_value={"key_configured": True}))
-        response = {"choices": [{"message": {"content": json.dumps(
-            dict(business="同步订单", table_ids=[1]))}}]}
-        model = self.enterContext(patch.object(ai_settings, "model_request", return_value=response))
+        model = self.enterContext(patch.object(ai_settings, "model_request"))
+        description = "同步订单\n关联数据表　demo.public.manual\n项目目录　D:\\Workspace\\测试部\\订单"
+        db.execute("UPDATE tasks SET description=? WHERE id=?", (description, self.task))
+
+        def current():
+            return db.fetch_one("SELECT description,trigger_config FROM tasks WHERE id=?", (self.task,))
 
         def change(task, table=None):
+            before = current()
             data = dict(version=task["version"], base=task["digest"])
             files = None
             if table:
@@ -167,20 +171,27 @@ class ProjectReleaseTests(unittest.TestCase):
                 data["restore"] = 2
             preview = client.post(self.url + "/preview", data=data, files=files)
             self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertNotIn("description", preview.json())
+            self.assertEqual(current(), before)
             data["confirmation"] = preview.json()["confirmation"]
             published = client.post(self.url + "/publish", data=data, files=files)
             self.assertEqual(published.status_code, 200, published.text)
-            self.assertEqual(published.json()["description"], preview.json()["description"])
+            self.assertNotIn("description", published.json())
+            self.assertEqual(current(), before)
+            self.assertEqual(published.json()["plan"], json.loads(before["trigger_config"]))
             return published.json()
 
         v2 = change(self.base, "orders")
-        self.assertEqual(v2["description"], "每天 7 点同步订单\n入库表　demo.public.orders")
         v3 = change(v2, "returns")
-        self.assertIn("demo.public.returns", v3["description"])
-        db.execute("UPDATE tasks SET trigger_config=? WHERE id=?", ('{"time":"11:30"}',self.task))
+        self.assertNotEqual(v2["digest"], v3["digest"])
+        updated = description.replace("同步订单", "按新计划同步订单")
+        db.execute("UPDATE tasks SET description=?,trigger_config=? WHERE id=?",
+                   (updated, '{"time":"11:30"}', self.task))
         v4 = change(v3)
-        self.assertEqual(v4["description"], "每天 11 点 30 分同步订单\n入库表　demo.public.orders")
-        self.assertEqual(model.call_count, 2)
+        self.assertEqual(v4["digest"], v2["digest"])
+        self.assertEqual(v4["plan"], {"time":"11:30"})
+        self.assertEqual(current()["description"], updated)
+        model.assert_not_called()
         self.assertEqual(db.fetch_all("SELECT id FROM executions"), [])
 
     def test_identical_entry_replaces_entire_tree_and_rollback_restores_it(self):

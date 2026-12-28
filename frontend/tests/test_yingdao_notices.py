@@ -12,15 +12,18 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_runtime import app, database, seed
 from app.services import watch_sync, local_triggers
+from app.repairs import cloud_maintenance
 
 
 def check(browser, url, password, client):
     day = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
     job = str(uuid4())
     with database.transaction() as conn:
+        conn.execute("""INSERT INTO personal_yingdao(owner,credentials,revision)
+                         SELECT id,?,'test' FROM users WHERE username='trend-qa'""", (b'synthetic',))
         watch = conn.execute("""INSERT INTO automation_watches(owner,app_uuid,name,project,tables_json,synced_at)
-            SELECT id,?,'跨机日报','','[]',? FROM users WHERE username='trend-qa'""",
-            (str(uuid4()), database.utc_now())).lastrowid
+            SELECT id,?,'跨机日报',?,'[]',? FROM users WHERE username='trend-qa'""",
+            (str(uuid4()), r'D:\Workspace\渠道部\日报', database.utc_now())).lastrowid
         conn.execute("""INSERT INTO automation_jobs(watch_id,job_uuid,triggered,started,ended,state,reason,machine)
             VALUES(?,?,?,?,?,'failed','缺少销售记录','A 号机')""",
             (watch, job, day+'T07:20:01+08:00', day+'T07:20:01+08:00', day+'T07:29:00+08:00'))
@@ -45,12 +48,110 @@ def check(browser, url, password, client):
     notice.get_by_text('查看运行日志').click()
     expect(page.locator('dialog .log-msg')).to_have_text(['旧轮报错'])
     expect(page.locator('dialog .meta-card')).to_contain_text('影刀控制台')
+    drawer = page.locator('dialog.automation-drawer')
+    maintenance = drawer.locator('.maintenance-switch')
+    analysis = drawer.get_by_text('初步分析', exact=True)
+    heading = maintenance.get_by_text('自动维护', exact=True)
+    records = drawer.get_by_role('heading', name='今日运行记录')
+    expect(analysis).to_be_visible()
+    assert analysis.bounding_box()['y'] < heading.bounding_box()['y'] < records.bounding_box()['y']
+    assert abs(heading.bounding_box()['x'] - records.bounding_box()['x']) < 1
+    style = 'el => {const s=getComputedStyle(el); return [s.color,s.fontSize,s.fontWeight]}'
+    assert heading.evaluate(style) == records.evaluate(style)
+    switch = page.get_by_role('switch', name='自动维护')
+
+    def check_status(label):
+        status = maintenance.get_by_role('status')
+        expect(status).to_have_text(label, timeout=23000)
+        # Read one layout after the resize. Separate calls can straddle the mobile breakpoint.
+        boxes = page.evaluate("""async nodes => {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+            return nodes.map(node => node.getBoundingClientRect().toJSON())
+        }""", [el.element_handle() for el in (heading, status, switch, records)])
+        record = boxes.pop()
+        centers = [box['y'] + box['height'] / 2 for box in boxes]
+        assert max(centers) - min(centers) < 1, boxes
+        assert all(a['x'] + a['width'] < b['x'] for a, b in zip(boxes, boxes[1:])), boxes
+        assert abs(boxes[-1]['right'] - record['right']) < 1, (boxes, record)
+
+    expect(switch).to_have_attribute('aria-checked', 'false')
+    expect(maintenance.get_by_role('status')).to_have_count(0)
+    with patch.object(cloud_maintenance, 'prepare', return_value={'synthetic': True}):
+        switch.click()
+        expect(switch).to_have_attribute('aria-checked', 'true')
+        expect(maintenance).to_have_text('自动维护开启')
+    assert database.fetch_one('SELECT count(*) n FROM cloud_t3_grants')['n'] == 1
+    assert database.fetch_one('SELECT count(*) n FROM repair_cases')['n'] == 0
+    switch.click()
+    expect(switch).to_have_attribute('aria-checked', 'false')
+    assert database.fetch_one('SELECT count(*) n FROM cloud_t3_grants')['n'] == 0
+    # Change only the maintenance result, without a new console sync or a page reload.
+    result = dict(label='T3 排错中', busy=True)
+
+    def show_result(route):
+        response = route.fetch()
+        payload = response.json()
+        if 'watches' in payload:
+            payload['watches'][0]['latest']['maintenance'] = result
+        else:
+            payload['runs'][0]['maintenance'] = result
+        route.fulfill(response=response, json=payload)
+
+    page.route('**/api/my-automations', show_result)
+    page.route(f'**/api/my-automations/{watch}/history?*', show_result)
+    refresh = "document.dispatchEvent(new Event('visibilitychange'))"
+    page.evaluate(refresh)
+    check_status('维护中')
+    expect(maintenance).not_to_contain_text('T3 排错中')
+    expect(drawer.get_by_text('重新运行', exact=True)).to_have_count(0)
+    result = dict(label='需核对原对话', note='未收到可靠的发送回执，请核对原对话，勿重复发送', busy=True)
+    page.evaluate(refresh)
+    expect(drawer.locator('.failure-reason')).to_contain_text('请核对原对话', timeout=23000)
+    expect(drawer.locator('.failure-reason')).to_have_count(1)
+    expect(maintenance.get_by_role('status')).to_have_count(0)
+    expect(maintenance).not_to_contain_text('原对话')
+    expect(drawer.get_by_text('重新运行', exact=True)).to_have_count(0)
+    result = {'label': '失败', 'title': '自动修复 QA', 'note': '15 分钟内未完成维护，请先核对原对话'}
+    page.evaluate(refresh)
+    check_status('失败')
+    expect(drawer.locator('.failure-reason')).not_to_contain_text('原对话')
+    expect(analysis).to_be_visible()
+    expect(drawer.locator('.failure-reason')).to_have_count(1)
+    expect(drawer.locator('.maintenance-card')).to_have_count(0)
+    expect(maintenance.get_by_role('status')).to_have_css('color', 'rgb(195, 55, 46)')
+    expect(maintenance).not_to_contain_text('核对原对话')
+    expect(drawer).not_to_contain_text('复制 T3 对话标题')
+    expect(drawer.locator('.log-msg')).to_have_text(['旧轮报错'])
+    result = None
     client.logs.return_value = [dict(time='10:04:31', level='信息', text='执行成功，失败0段'), *client.logs.return_value]
     database.execute("""UPDATE automation_jobs SET started=?,ended=?,state='success',reason='',machine='B 号机'
                         WHERE job_uuid=?""", (day+'T09:57:54+08:00', day+'T10:04:34+08:00', job))
+    page.evaluate(refresh)
     expect(page.locator('dialog .log-msg')).to_have_text(['执行成功，失败0段'], timeout=23000)
     expect(page.locator('dialog .run-machine')).to_have_text('B 号机')
     expect(page.locator('dialog .log-line.is-error')).to_have_count(0)
+    expect(analysis).to_have_count(0)
+    expect(maintenance.get_by_role('status')).to_have_count(0)
+    expect(drawer).not_to_contain_text('维护成功')
+    result = dict(label='维护成功', original=job, summary=dict(
+        cause='日期取值错误', fix='修正日期匹配', verification='4 家店铺全部通过', elapsed='4 分 12 秒'))
+    client.logs.return_value.insert(0, dict(time='10:04:33', level='信息', text='核验已完成'))
+    page.evaluate(refresh)
+    article = drawer.locator('article').first
+    expect(article.get_by_text('4 家店铺全部通过', exact=True)).to_be_visible(timeout=23000)
+    check_status('维护成功')
+    expect(drawer.get_by_text('维护成功', exact=True)).to_have_count(1)
+    expect(analysis).to_have_count(0)
+    for content in ('维护摘要', '4 分 12 秒', '日期取值错误', '修正日期匹配'):
+        expect(article).to_contain_text(content)
+    expect(article.locator('.log-msg')).to_have_text(['执行成功，失败0段', '核验已完成'])
+    expect(article.locator('.log-box')).not_to_contain_text('维护成功')
+    assert article.locator('.log-box').bounding_box()['y'] < article.get_by_text('日期取值错误').bounding_box()['y']
+    for width in (390, 320):
+        page.set_viewport_size({'width': width, 'height': 800})
+        check_status('维护成功')
+        assert drawer.evaluate('el => el.scrollWidth <= el.clientWidth')
+    page.unroute_all(behavior='wait')
     page.keyboard.press('Escape')
     bell.click()
     expect(page.locator('.notices-dialog')).to_be_visible()

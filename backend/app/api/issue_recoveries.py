@@ -1,6 +1,5 @@
 """Owner-scoped recovery attempts. The original trigger histories stay read-only."""
 from datetime import datetime, timedelta
-from threading import Lock
 from typing import Literal
 from uuid import UUID
 
@@ -8,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import database as db, security
+from ..repairs import desktop, local_cases
 from ..services import local_yingdao_runner as runner
 from ..services.yingdao_read import Unavailable, identifier
 from .issue_resolutions import CN, _check_origin, _parse_day, _validate_run_key
@@ -15,7 +15,7 @@ from .local_automations import viewer
 
 router = APIRouter(prefix='/api/issue-recoveries', dependencies=[Depends(security.ready_user), Depends(_check_origin)])
 # One controller worker. Serialize check/dispatch/save without holding SQLite during a CLI call.
-_dispatch_lock = Lock()
+_dispatch_lock = desktop.admission
 _ACTIVE = ('pending', 'running')
 _FIELDS = ('id', 'source', 'run_key', 'day', 'app_uuid', 'app_name', 'runner', 'state',
            'reason', 'started_at', 'ended_at', 'created_at', 'updated_at')
@@ -45,12 +45,16 @@ def _target(payload, owner):
             raise HTTPException(422, '个人触发器运行编号与应用不匹配')
         return payload.name
     watch = db.fetch_one(
-        """SELECT w.name FROM automation_watches w JOIN automation_jobs j ON w.id=j.watch_id
+        """SELECT w.name,w.project FROM automation_watches w JOIN automation_jobs j ON w.id=j.watch_id
            WHERE w.id=? AND w.owner=? AND w.app_uuid=? AND j.job_uuid=?""",
         (prefix, owner, app, job),
     )
     if not watch or str(int(prefix)) != prefix:
         raise HTTPException(404, '未找到这条运行记录')
+    if watch['project']:
+        with db.connection() as conn:
+            if local_cases.project_busy(conn, local_cases.project_asset(watch['project'])):
+                raise HTTPException(409, '请先关闭自动维护并确认原对话已结束，再重跑')
     return watch['name']
 
 
@@ -124,6 +128,8 @@ def start_recovery(payload: RerunPayload, request: Request, user=Depends(_local_
         raise HTTPException(422, '重跑日期已超出记录保留范围')
     with _dispatch_lock:
         name = _target(payload, owner)
+        if desktop.reserved():
+            raise HTTPException(409, '自动修复正在占用本机，待收尾确认后再重跑')
         active = db.fetch_one(
             """SELECT * FROM issue_recoveries WHERE owner=? AND source=? AND run_key=?
                AND state IN ('pending','running') ORDER BY id DESC LIMIT 1""",

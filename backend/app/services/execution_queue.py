@@ -13,6 +13,7 @@ from ..database import TASK_EXECUTION_STATUS_SQL, execute, fetch_one, transactio
 from ..environments import managed_runtime_paths
 from ..host_runtime import HostRuntimeError, check_host_busy, clear_work_directory
 from ..runner import run_execution
+from ..repairs import desktop
 
 
 logger = logging.getLogger(__name__)
@@ -99,6 +100,8 @@ def _enqueue_task_in_transaction(task_id, source, requested_by, conn, round_id=N
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
     conn.execute('UPDATE executions SET maintenance_snapshot=? WHERE id=?', (snapshot, execution_id))
+    from ..repairs import local_cases
+    local_cases.capture(conn, 'local', execution_id, task_id)
     if round_id is not None:
         cron_runs.attach_execution(conn, round_id, execution_id)
     conn.execute(f'''UPDATE tasks SET last_status={TASK_EXECUTION_STATUS_SQL},
@@ -170,84 +173,100 @@ def _claim_next_execution() -> int | None:
 
 async def _queue_worker_loop() -> None:
     while True:
-        # Do not start any code until the prior process/resource check succeeds.
+        if not desktop.controller_round.acquire(blocking=False):
+            await asyncio.sleep(0.5)
+            continue
+        try:
+            delay = await _queue_turn()
+        finally:
+            desktop.controller_round.release()
+        if delay:
+            await asyncio.sleep(delay)
+
+
+async def _queue_turn() -> float | None:
+    # Do not start any code until the prior process/resource check succeeds.
+    try:
+        from . import cron_runs
+        from ..native_process import recover_settlements
+        if await asyncio.to_thread(desktop.reserved):
+            pending_id = await asyncio.to_thread(_next_pending_execution_id)
+            if pending_id is not None:
+                await asyncio.to_thread(_set_execution_waiting, pending_id, '等待自动修复结束并确认桌面已释放')
+            await asyncio.sleep(HOST_CHECK_INTERVAL_SECONDS)
+            return
+        unconfirmed = await asyncio.to_thread(recover_settlements, clean_workspace=True)
+        if unconfirmed:
+            pending_id = await asyncio.to_thread(_next_pending_execution_id)
+            if pending_id is not None:
+                await asyncio.to_thread(_set_execution_waiting, pending_id, '等待此前运行的进程和资源收尾确认')
+            await asyncio.sleep(HOST_CHECK_INTERVAL_SECONDS)
+            return
+        await asyncio.to_thread(cron_runs.reconcile)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception('此前运行的收尾核对失败，暂停派发')
+        try:
+            pending_id = await asyncio.to_thread(_next_pending_execution_id)
+            if pending_id is not None:
+                await asyncio.to_thread(_set_execution_waiting, pending_id, '收尾核对失败，等待确认此前运行的进程和资源已释放')
+        except Exception:
+            logger.exception('写入收尾等待原因失败')
+        await asyncio.sleep(HOST_CHECK_INTERVAL_SECONDS)
+        return
+    # Finish a ready repair at the serial boundary before starting queued code.
+    try:
+        await asyncio.to_thread(maintenance.reconcile_reruns)
+        if await maintenance.run_next_trial():
+            return
+        if await task_versions.run_next():
+            return
+        from ..collection import run_next_trial as run_collection_trial
+        if await run_collection_trial():
+            return
+        from ..dp_probe import run_next as run_dp_probe
+        if await run_dp_probe():
+            return
+    except asyncio.CancelledError: raise
+    except Exception:
+        logger.exception('读取自动维护试跑队列失败')
+    pending_id = await asyncio.to_thread(_next_pending_execution_id)
+    if pending_id is None:
+        return 0.5
+    waiting_reason = await asyncio.to_thread(_host_waiting_reason)
+    if waiting_reason:
+        await asyncio.to_thread(_set_execution_waiting, pending_id, waiting_reason)
+        await asyncio.sleep(HOST_CHECK_INTERVAL_SECONDS)
+        return
+    execution_id = await asyncio.to_thread(_claim_next_execution)
+    if execution_id is None:
+        return 0.5
+    try:
+        await run_execution(execution_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.exception("执行记录 %s 发生未处理异常", execution_id)
+        try:
+            await asyncio.to_thread(
+                _mark_execution_worker_failure, execution_id, str(exc)
+            )
+        except Exception:
+            logger.exception("执行记录 %s 的兜底失败状态写入失败", execution_id)
+        await asyncio.sleep(0.1)
+
+    try:
+        await asyncio.to_thread(maintenance.record_failure, execution_id)
+    except Exception:
+        logger.exception('执行记录 %s 的自动维护入队失败', execution_id)
+    finally:
         try:
             from . import cron_runs
-            from ..native_process import recover_settlements
-            unconfirmed = await asyncio.to_thread(recover_settlements, clean_workspace=True)
-            if unconfirmed:
-                pending_id = await asyncio.to_thread(_next_pending_execution_id)
-                if pending_id is not None:
-                    await asyncio.to_thread(_set_execution_waiting, pending_id, '等待此前运行的进程和资源收尾确认')
-                await asyncio.sleep(HOST_CHECK_INTERVAL_SECONDS)
-                continue
+            await asyncio.to_thread(cron_runs.decide_maintenance, execution_id)
             await asyncio.to_thread(cron_runs.reconcile)
-        except asyncio.CancelledError:
-            raise
         except Exception:
-            logger.exception('此前运行的收尾核对失败，暂停派发')
-            try:
-                pending_id = await asyncio.to_thread(_next_pending_execution_id)
-                if pending_id is not None:
-                    await asyncio.to_thread(_set_execution_waiting, pending_id, '收尾核对失败，等待确认此前运行的进程和资源已释放')
-            except Exception:
-                logger.exception('写入收尾等待原因失败')
-            await asyncio.sleep(HOST_CHECK_INTERVAL_SECONDS)
-            continue
-        # Finish a ready repair at the serial boundary before starting queued code.
-        try:
-            await asyncio.to_thread(maintenance.reconcile_reruns)
-            if await maintenance.run_next_trial():
-                continue
-            if await task_versions.run_next():
-                continue
-            from ..collection import run_next_trial as run_collection_trial
-            if await run_collection_trial():
-                continue
-            from ..dp_probe import run_next as run_dp_probe
-            if await run_dp_probe():
-                continue
-        except asyncio.CancelledError: raise
-        except Exception:
-            logger.exception('读取自动维护试跑队列失败')
-        pending_id = await asyncio.to_thread(_next_pending_execution_id)
-        if pending_id is None:
-            await asyncio.sleep(0.5)
-            continue
-        waiting_reason = await asyncio.to_thread(_host_waiting_reason)
-        if waiting_reason:
-            await asyncio.to_thread(_set_execution_waiting, pending_id, waiting_reason)
-            await asyncio.sleep(HOST_CHECK_INTERVAL_SECONDS)
-            continue
-        execution_id = await asyncio.to_thread(_claim_next_execution)
-        if execution_id is None:
-            await asyncio.sleep(0.5)
-            continue
-        try:
-            await run_execution(execution_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.exception("执行记录 %s 发生未处理异常", execution_id)
-            try:
-                await asyncio.to_thread(
-                    _mark_execution_worker_failure, execution_id, str(exc)
-                )
-            except Exception:
-                logger.exception("执行记录 %s 的兜底失败状态写入失败", execution_id)
-            await asyncio.sleep(0.1)
-
-        try:
-            await asyncio.to_thread(maintenance.record_failure, execution_id)
-        except Exception:
-            logger.exception('执行记录 %s 的自动维护入队失败', execution_id)
-        finally:
-            try:
-                from . import cron_runs
-                await asyncio.to_thread(cron_runs.decide_maintenance, execution_id)
-                await asyncio.to_thread(cron_runs.reconcile)
-            except Exception:
-                logger.exception('执行记录 %s 的 Cron 维护决定尚未确认，保留轮次占用', execution_id)
+            logger.exception('执行记录 %s 的 Cron 维护决定尚未确认，保留轮次占用', execution_id)
 
 
 def _mark_execution_worker_failure(execution_id: int, message: str) -> None:

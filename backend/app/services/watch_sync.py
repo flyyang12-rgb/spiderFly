@@ -8,7 +8,7 @@ import time
 from uuid import uuid4
 
 from .. import ai_settings, database as db
-from . import failure_reason
+from . import failure_reason, repair_observation
 from .yingdao_read import Client, CN, Unavailable, safe, scheduled_plans, timestamp
 
 _clients = {}
@@ -35,6 +35,8 @@ def connect(owner, key, secret):
 
 
 def _clear_jobs(conn, owner):
+    conn.execute('DELETE FROM repair_observers WHERE watch_id IN (SELECT id FROM automation_watches WHERE owner=?)',
+                 (owner,))
     conn.execute("""DELETE FROM automation_jobs WHERE watch_id IN
                     (SELECT id FROM automation_watches WHERE owner=?)""", (owner,))
     conn.execute("""UPDATE automation_watches SET synced_at=NULL, sync_error='', plan_error='', plans_json='[]'
@@ -200,11 +202,23 @@ def sync_one(row):
         if revision != row['key_revision']:
             return
         jobs = client.jobs(row['app_uuid'])
+        original = {job['job_uuid']: job['state'] for job in jobs}
         _scan_successes(client, row['id'], jobs)
         with db.transaction() as conn:
             if not _current(conn, row):
                 return
             _store(conn, row, jobs)
+            repair_observation.observe(conn, row, jobs, original)
+            # Do not lose a good dashboard snapshot if admission fails.
+            conn.execute('SAVEPOINT cloud_maintenance')
+            try:
+                from ..repairs import cloud_maintenance
+                cloud_maintenance.observe(conn, row, jobs, original)
+            except Exception as exc:
+                conn.execute('ROLLBACK TO cloud_maintenance')
+                logging.getLogger(__name__).warning('影刀维护登记失败 #%s (%s)', row['id'], type(exc).__name__)
+            finally:
+                conn.execute('RELEASE cloud_maintenance')
     except Exception as exc:
         message = str(exc) if isinstance(exc, Unavailable) else '运行记录暂时无法同步'
         with db.transaction() as conn:
@@ -304,6 +318,7 @@ def watch_rows(owner):
                 if plan:
                     plan["failures"] += 1
         failure_reason.attach(conn, latest, "cloud")
+        repair_observation.attach(conn, owner, watches, latest)
     return rows
 
 

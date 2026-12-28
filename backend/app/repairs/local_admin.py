@@ -1,0 +1,202 @@
+"""Controller-only opt-in. The browser cannot supply a path, workspace, model or contact."""
+from __future__ import annotations
+
+import argparse
+from hashlib import sha256
+import json
+from uuid import uuid4
+
+from . import local_cases as cases, local_dispatch as dispatcher, local_notice as notice
+from .policy import Strict, Provider, Identifier
+from .. import config, database as db, project_packages
+
+
+class Model(Strict):
+    provider: Provider
+    model: Identifier
+
+
+def source_digest(path):
+    """Detect local source drift without packaging data, reading .env or following junctions."""
+    from os import walk
+    from pathlib import Path
+    digest = sha256()
+    total = 0
+    for folder, dirs, files in walk(path):
+        folder = Path(folder)
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in
+                         ('node_modules', 'venv', '__pycache__', 'data', 'logs')
+                         and (folder / d).resolve() == folder / d)
+        for filename in sorted(files):
+            if not filename.lower().endswith(('.py', '.js', '.ts')) and filename != 'AGENTS.md':
+                continue
+            file = folder / filename
+            total += file.stat().st_size
+            if file.resolve() != file or total > 32 * 1024 * 1024:
+                raise ValueError('源码含外部链接或过大，请人工核对')
+            digest.update(str(file.relative_to(path)).encode() + b'\0' + sha256(file.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def current(conn, task_id):
+    task = conn.execute('SELECT * FROM tasks WHERE id=? AND archived=0', (task_id,)).fetchone()
+    if not task or not task['created_by'] or not task['app_id']:
+        raise ValueError('任务或负责人不存在')
+    package = project_packages.for_task(conn, task_id)
+    version = conn.execute("""SELECT v.digest,v.sequence FROM maintenance_policies p
+        JOIN task_code_versions v ON v.id=p.active_version_id AND v.task_id=p.task_id
+        WHERE p.task_id=? AND v.approved=1""", (task_id,)).fetchone()
+    if not version and not package:
+        raise ValueError('请先核对已批准的程序版本')
+    return cases.identity(task), package['digest'] if package else version['digest'], version and version['sequence']
+
+
+def prepare(task_id, selection, factory=dispatcher.transport, account=notice.cli, *, from_drawer=False):
+    with db.connection() as conn:
+        task, baseline, _ = current(conn, task_id)
+        if from_drawer and not project_packages.for_task(conn, task_id) and not conn.execute(
+                "SELECT 1 FROM maintenance_policies WHERE task_id=? AND mode<>'off'", (task_id,)).fetchone():
+            raise ValueError('此脚本的维护策略已关闭，请先核对版本和维护策略')
+    if not task['path']:
+        raise ValueError('请在任务说明中填写一个项目目录')
+    path, root = cases.project(task['path'])
+    if from_drawer and root.parent not in config.PROJECT_ROOT.parents:
+        raise ValueError('请绑定主控 Workspace 下的部门项目')
+    try:
+        workspace = dispatcher.workspace(factory(path), root, allow_empty=from_drawer)
+    except Exception:
+        raise ValueError('请在主控打开 T3 并核对部门工作台') from None
+    try:
+        identity, _ = notice.account(account)
+    except Exception:
+        raise ValueError('请核对主控飞书 CLI 机器人和本人账号') from None
+    return dict(task=task, department=root.name, workspace=workspace, baseline=baseline,
+                source=source_digest(path), account=identity, **selection.model_dump())
+
+
+def enable(task_id, binding):
+    with db.transaction() as conn:
+        _enable(conn, task_id, binding)
+
+
+def _enable(conn, task_id, binding):
+    task, baseline, _ = current(conn, task_id)
+    if task != binding['task'] or baseline != binding['baseline'] or cases.busy(conn, task_id):
+        raise ValueError('绑定或占用状态已变化')
+    if conn.execute("""SELECT 1 FROM repair_notices n JOIN local_t3_runs r ON r.case_id=n.case_id
+        WHERE r.kind!='cloud' AND r.task_id=? AND n.state IN ('pending','sending')""", (task_id,)).fetchone():
+        raise ValueError('请先核对上一张个人维护卡的投递状态')
+    if conn.execute("""SELECT 1 FROM local_t3_runs r JOIN repair_cases c ON r.case_id=c.id
+        WHERE r.kind!='cloud' AND r.task_id=? AND (c.state='review' OR r.thread_pending=1)""", (task_id,)).fetchone():
+        raise ValueError('请先核对原对话和已有候选')
+    conn.execute("""INSERT OR REPLACE INTO local_t3_grants VALUES(?,?,?)""",
+                 (task_id, uuid4().hex, json.dumps(binding, ensure_ascii=False)))
+
+
+def pause(task_id):
+    with db.transaction() as conn:
+        _pause(conn, task_id)
+
+
+def _pause(conn, task_id):
+    conn.execute("""UPDATE repair_notices SET state='cancelled'
+        WHERE state='pending' AND case_id IN (
+            SELECT r.case_id FROM local_t3_runs r JOIN local_t3_grants g ON g.generation=r.generation
+            WHERE r.kind!='cloud' AND r.task_id=?)""", (task_id,))
+    conn.execute('DELETE FROM local_t3_grants WHERE task_id=?', (task_id,))
+    conn.execute("""UPDATE repair_cases SET state='stale',note='主控已暂停新派单'
+        WHERE state='queued' AND id IN (SELECT case_id FROM local_t3_runs WHERE kind!='cloud' AND task_id=?)""", (task_id,))
+
+
+def setting(conn, task_id):
+    """An opaque revision guards against a stale drawer or another admin replacing a grant."""
+    task = conn.execute("""SELECT t.*,g.generation,p.mode,p.active_version_id FROM tasks t
+        LEFT JOIN local_t3_grants g ON g.task_id=t.id
+        LEFT JOIN maintenance_policies p ON p.task_id=t.id
+        WHERE t.id=? AND t.archived=0""", (task_id,)).fetchone()
+    if not task:
+        raise ValueError('任务不存在或已删除')
+    package = project_packages.for_task(conn, task_id)
+    snapshot = (task_id, task['version'], cases.identity(task), task['generation'],
+                task['mode'], task['active_version_id'], package and package['digest'])
+    return dict(enabled=bool(task['generation']), revision=sha256(json.dumps(snapshot).encode()).hexdigest(),
+                version=task['version'])
+
+
+def configure(task_id, enabled, revision, actor, audit):
+    def checked(conn):
+        state = setting(conn, task_id)
+        if state['revision'] != revision:
+            raise ValueError('任务或自动维护设置已变化，请刷新后重试')
+        return state
+
+    with db.connection() as conn:
+        before = checked(conn)
+    if before['enabled'] == enabled:
+        return before
+    # Filesystem, T3 and CLI checks never run in a write transaction. Disabling needs none of them.
+    if enabled:
+        binding = prepare(task_id, Model(provider='codex', model='gpt-6.3-astra'),
+                          dispatcher.transport, notice.cli, from_drawer=True)
+    with db.transaction() as conn:
+        checked(conn)
+        if not conn.execute("""SELECT 1 FROM users WHERE id=? AND role='super_admin'
+                AND active=1 AND deleted_at IS NULL""", (actor,)).fetchone():
+            raise ValueError('管理员权限已变化，请重新登录')
+        if enabled:
+            _enable(conn, task_id, binding)
+        else:
+            _pause(conn, task_id)
+        audit(conn)
+        return setting(conn, task_id)
+
+
+def close(key):
+    with db.transaction() as conn:
+        if conn.execute("""UPDATE local_t3_runs SET thread_pending=0 WHERE case_id=? AND thread_pending=1""",
+                        (key,)).rowcount:
+            return  # Confirming the original thread stopped does not change its failed result.
+        changed = conn.execute("""UPDATE repair_cases SET state='stale',note='人工核对结束，未签发成功回执'
+            WHERE id=? AND state IN ('review','uncertain','queued')
+            AND EXISTS (SELECT 1 FROM local_t3_runs WHERE case_id=?)""", (key, key)).rowcount
+        if not changed:
+            raise ValueError('原记录已变化或仍有活动运行')
+        notice.cancel_attention(conn, key)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='主控本机维护。只管理已核对的任务，不触发业务执行。')
+    commands = parser.add_subparsers(dest='command', required=True)
+    add = commands.add_parser('enable')
+    add.add_argument('tasks', type=int, nargs='+')
+    add.add_argument('--model', required=True)
+    add.add_argument('--provider', default='codex')
+    commands.add_parser('pause').add_argument('task', type=int)
+    commands.add_parser('close').add_argument('case')
+    commands.add_parser('status')
+    args = parser.parse_args()
+    if not db.DB_PATH.is_file():
+        raise SystemExit('找不到主控数据库')
+    if args.command == 'enable':
+        for task_id in args.tasks:
+            binding = prepare(task_id, Model(provider=args.provider, model=args.model))
+            print(f"#{task_id} {binding['task']['name']}  {binding['task']['path']}  {binding['department']}")
+            print('原版本摘要', binding['baseline'], '工作台', binding['workspace'])
+            if input('已核对源码与版本、部门权限、内部重试和当前飞书 CLI 本人账号？输入任务号确认：') == str(task_id):
+                enable(task_id, binding)
+    elif args.command == 'pause':
+        pause(args.task)
+    elif args.command == 'close':
+        if input('已确认原对话停止且无在途修改？输入完整故障号关闭：') == args.case:
+            close(args.case)
+    else:
+        with db.connection() as conn:
+            print('已启用', [r[0] for r in conn.execute('SELECT task_id FROM local_t3_grants')])
+            for row in conn.execute("""SELECT r.task_id,c.job,c.id,c.state,r.thread_pending,n.event,n.state FROM local_t3_runs r
+                JOIN repair_cases c ON r.case_id=c.id LEFT JOIN repair_notices n ON n.case_id=c.id
+                ORDER BY c.rowid DESC LIMIT 50"""):
+                print(*row)
+
+
+if __name__ == '__main__':
+    main()

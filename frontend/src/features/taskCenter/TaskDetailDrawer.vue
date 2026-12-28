@@ -7,6 +7,7 @@ import { compactTime, formatDuration, formatTime, programStatusLabel, publicTabl
   sourceLabel, tableLabel, taskOwnerName, timestampOf } from '../../lib/format'
 import { useWorkspaceContext } from '../../workspace/context'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
+import RunStatusBadge from '../../components/RunStatusBadge.vue'
 import EgoAvatar from '../../components/EgoAvatar.vue'
 import HarnessIcon from '../localAutomations/HarnessIcon.vue'
 import TaskHostStatus from './TaskHostStatus.vue'
@@ -15,7 +16,8 @@ import { useToday } from '../../workspace/useToday'
 import FailureAdvice from '../executions/FailureAdvice.vue'
 import { resolutionKey, failureText } from '../../lib/today'
 import IssueResolutionBanner from '../../components/IssueResolutionBanner.vue'
-import { copyText, plainText, projectUrl } from '../localAutomations/watches'
+import { copyText, maintenanceAnalysis, plainText, projectUrl } from '../localAutomations/watches'
+import RepairObservation from '../localAutomations/RepairObservation.vue'
 import { localErrorLog, remoteLogBlocks } from '../executions/runLog.js'
 import { taskDetailFields } from './taskDescription'
 
@@ -75,8 +77,16 @@ watch([runs, recent], ([list, isRecent]) => {
 }, { immediate: true })
 const matchingFailure = computed(() => failure.value && current.value?.run &&
   runKey(failure.value) === runKey(current.value.run) ? failure.value : null)
-const reason = computed(() => current.value?.run?.failure_reason ||
+const maintenance = computed(() => matchingFailure.value?.local_repair)
+const setting = computed(() => activity.value?.maintenance)
+const reason = computed(() => matchingFailure.value?.failure_reason || current.value?.run?.failure_reason ||
   failureText(matchingFailure.value, current.value?.hint))
+const analysis = computed(() => maintenanceAnalysis(reason.value, maintenance.value))
+const showRepairAction = computed(() => {
+  const repair = maintenance.value
+  if (!repair?.label) return false
+  return !setting.value || (repair.label !== '失败' && !!repair.title)
+})
 const blocked = computed(() => offline.value || taskIsActive(props.task))
 const runDisabledReason = computed(() => {
   if (offline.value) return '连接已中断'
@@ -144,6 +154,25 @@ async function copyFailure({ openProject = false } = {}) {
   const { signal } = activeController
   copying.value = true
   try {
+    // The backend freezes membership before the run starts. Unmanaged runs keep the original button.
+    if (snapshot.run && (maintenance.value || !matchingFailure.value)) {
+      const { kind, id } = snapshot.run
+      const { repair } = await request('/local-t3/maintenance/' + (kind || 'local') + '/' + id, { signal })
+        .catch(error => {
+          if (error.status === 404 && !maintenance.value) return {}
+          throw error
+        })
+      if (signal.aborted || unmounted || closing.value || me.value?.id !== owner) return
+      if (repair) {
+        if (matchingFailure.value && runKey(matchingFailure.value) === runKey(snapshot.run)) {
+          matchingFailure.value.local_repair = repair
+        }
+        manualCopy.value = repair.title || ''
+        showToast('info', [repair.label, repair.note, repair.title && '下方可复制原对话标题'].filter(Boolean).join('，'),
+          '', { target: dialog.value })
+        return
+      }
+    }
     const result = hasValidAnalysis(snapshot.summary)
       ? { ok: true, excerpt: '' }
       : await readFailureExcerpt(snapshot.run, snapshot.canViewRun, signal)
@@ -177,6 +206,8 @@ async function copyFailure({ openProject = false } = {}) {
     clearTimeout(copiedTimer)
     copiedTimer = window.setTimeout(() => { copiedBadge.value = false }, 2200)
     showToast('success', '已复制异常', '', { target: dialog.value })
+  } catch {
+    if (!signal.aborted && !unmounted) showToast('error', '请先核对维护状态，未重复发送', '', { target: dialog.value })
   } finally {
     if (copyController === activeController) {
       copyController = null
@@ -192,6 +223,14 @@ let copyController
 let closeTimer
 let unmounted = false
 let fetchedAt = 0
+
+function refreshMaintenance(result) {
+  // A poll started before the switch changed must not restore the previous value.
+  controller?.abort()
+  loading.value = false
+  if (result && activity.value) activity.value.maintenance = result
+  load()
+}
 
 async function load() {
   if (offline.value || closing.value || loading.value) return
@@ -322,8 +361,18 @@ onBeforeUnmount(() => {
             <dd v-else class="meta-empty">-</dd>
           </dl>
           <IssueResolutionBanner :entry="current" :name="task.name" />
-          <FailureAdvice v-if="current.issue" :reason="reason"
-            :pending="current.run?.failure_pending ?? matchingFailure?.failure_pending" />
+          <FailureAdvice v-if="current.issue" :reason="analysis"
+            :pending="matchingFailure?.failure_pending ?? current.run?.failure_pending" />
+          <RepairObservation v-if="setting" :key="task.id" :endpoint="'/local-t3/tasks/' + task.id + '/maintenance'"
+            :revision="setting.revision" :enabled="setting.enabled" :disabled="setting.version !== task.version"
+            :label="current.issue ? maintenance?.label : undefined" @refresh="refreshMaintenance" @expired="handleSessionExpired">
+            <template v-if="current.issue && maintenance?.label === '失败'" #default>
+              <button type="button" class="repair-failed" aria-label="维护失败，查看详情"
+                :title="maintenance.note || '维护失败'" :disabled="copying" @click="copyFailure()">
+                <RunStatusBadge status="failed">失败</RunStatusBadge>
+              </button>
+            </template>
+          </RepairObservation>
         </section>
 
         <div v-if="offline || error" class="load-error" role="alert">
@@ -357,17 +406,23 @@ onBeforeUnmount(() => {
           </section>
         </template>
       </div>
-      <textarea v-if="manualCopy" :value="manualCopy" aria-label="手动复制异常信息" readonly @focus="$event.target.select()"></textarea>
+      <textarea v-if="manualCopy" :value="manualCopy" :aria-label="maintenance ? '原对话标题' : '手动复制异常信息'" readonly @focus="$event.target.select()"></textarea>
       <footer>
-        <button v-if="current.issue && projectLink" type="button" class="button secondary footer-project" :disabled="copying"
+        <button v-if="current.issue && !setting && maintenance?.label === '失败'" type="button" class="repair-failed"
+          aria-label="维护失败，查看详情" :title="maintenance.note || '维护失败'" :disabled="copying" @click="copyFailure()">
+          <RunStatusBadge status="failed">失败</RunStatusBadge>
+        </button>
+        <button v-else-if="current.issue && showRepairAction" type="button" class="button secondary footer-project" :disabled="copying"
+          :title="maintenance.note || maintenance.label" @click="copyFailure()">{{ setting ? '查看原对话标题' : maintenance.label }}</button>
+        <button v-else-if="current.issue && !maintenance && projectLink" type="button" class="button secondary footer-project" :disabled="copying"
           @click="copyFailure({ openProject: true })">
           <WorkspaceIcon name="folder" />{{ ready(description.project) ? debugLabel(copying) : copying ? '准备中…' : '复制并打开' }}
         </button>
-        <button v-else-if="current.issue" type="button" class="button secondary footer-project" :disabled="copying"
+        <button v-else-if="current.issue && !maintenance" type="button" class="button secondary footer-project" :disabled="copying"
           @click="copyFailure()">
           {{ copiedBadge ? '已复制异常' : copying ? '复制中…' : '复制异常' }}
         </button>
-        <a v-else-if="projectLink" class="button secondary footer-project" :href="projectLink" @click="openT3($event, description.project)" :title="description.project">
+        <a v-else-if="projectLink && (!current.issue || ['需人工处理', '账号封禁，任务已停用', '已停止'].includes(maintenance?.label))" class="button secondary footer-project" :href="projectLink" @click="openT3($event, description.project)" :title="description.project">
           <WorkspaceIcon name="folder" />打开项目
         </a>
         <button v-if="current.issue && current.issueRunKey" class="button secondary" :disabled="offline || resolving" @click="markResolved">{{ resolving ? '处理中…' : '标记已处理' }}</button>
@@ -431,6 +486,8 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--border-soft); background: #fcfdfc; padding: 14px 24px; flex-wrap: wrap;
 }
 .task-drawer footer .button { min-height: 38px; border-radius: 9px; padding-inline: 15px; font-size: 13.5px; }
+.repair-failed { margin-right: auto; border: 0; padding: 0; background: transparent; display: flex; align-items: center; min-height: 38px; }
+.repair-failed:hover { filter: brightness(.96); }
 .footer-project { margin-right: auto; display: inline-flex; align-items: center; gap: 6px; text-decoration: none; color: #243b2f; }
 .footer-project:hover:not(:disabled) { border-color: #b7d7c3; background: #f2faf5; color: var(--brand-strong); }
 .footer-project svg { width: 15px; height: 15px; flex: none; }

@@ -97,6 +97,18 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_repair_occupancy_blocks_controller_rerun_both_ways(self):
+        with db.transaction() as conn:
+            token = api.desktop.claim(conn, 'controller', 'repair', 'case')
+            api.desktop.received(conn, token, 'ticket')
+        self.assertEqual(self.client.post(START, json=self.payload).status_code, 409)
+        self.assertFalse(self.fake.commands)
+        with db.transaction() as conn:
+            self.assertTrue(api.desktop.finish(conn, token, 'ticket', terminal=True, cleaned=True))
+        self.start()
+        with db.transaction() as conn:
+            self.assertIsNone(api.desktop.claim(conn, 'controller', 'repair', 'case2'))
+
     def test_access_and_validation(self):
         with patch.dict(main.app.dependency_overrides, {}, clear=True):
             self.assertEqual(self.client.get(BASE).status_code, 401)

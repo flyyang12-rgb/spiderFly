@@ -69,8 +69,17 @@ def list_tasks(user: dict = Depends(ready_user)) -> list[dict]:
 
 
 @router.get("/api/tasks/{task_id}/activity")
-def get_task_activity(task_id: int, user: dict = Depends(ready_user)) -> dict:
-    return task_activity(task_id, utc_now(), admin=user["role"] in {"admin", "super_admin"})
+def get_task_activity(task_id: int, request: Request, user: dict = Depends(ready_user)) -> dict:
+    from .local_automations import viewer
+    from ..repairs import local_admin
+    result = task_activity(task_id, utc_now(), admin=user["role"] in {"admin", "super_admin"})
+    if user["role"] == "super_admin" and viewer(request)["can_open_local_apps"]:
+        with connection() as conn:
+            try:
+                result["maintenance"] = local_admin.setting(conn, task_id)
+            except ValueError:
+                raise HTTPException(404, '任务不存在') from None
+    return result
 
 
 @router.post("/api/tasks", status_code=201)

@@ -20,6 +20,9 @@ def ensure_schema(conn):
 
 
 def _task_busy(conn, task_id):
+    from ..repairs.local_cases import busy
+    if busy(conn, task_id):
+        return True
     if table_exists(conn, "cron_rounds") and conn.execute("SELECT 1 FROM cron_rounds WHERE task_id=? AND state IN ('pending','active')", (task_id,)).fetchone():
         return True
     if conn.execute("SELECT 1 FROM executions WHERE task_id=? AND status IN ('pending','running')", (task_id,)).fetchone():

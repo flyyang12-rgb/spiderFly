@@ -2,6 +2,7 @@ import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection.js'
 import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
+import { unknownFailure } from '../../lib/today.js'
 
 export const base = '/my-automations'
 export const post = (path, body = {}) => request(base + path, { method: 'POST', body: JSON.stringify(body) })
@@ -21,6 +22,50 @@ const dates = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' })
 export function runDay(run) {
   const value = run?.ended || run?.started || run?.triggered
   return value && Number.isFinite(Date.parse(value)) ? dates.format(new Date(value)) : ''
+}
+
+// Presentation only. The controller's busy flag still governs manual actions.
+export function maintenanceBadge(label) {
+  if (['等待排错', 'T3 排错中', '待核验'].includes(label)) return { text: '维护中', tone: 'running' }
+  if (label === '维护成功') return { text: label, tone: 'success' }
+  if (label === '失败') return { text: label, tone: 'failed' }
+  return null
+}
+
+export function maintenanceAnalysis(reason, repair) {
+  if (!repair) return reason
+  const { label } = repair
+  const note = plainText(repair.note)
+  let action
+  if (label === '需人工处理') action = note || '请人工处理'
+  else if (label === '需核对原对话') action = note || '请核对原 T3 对话，勿重复发送'
+  else if (label === '待核对维护状态') action = note || '请核对本次维护结果'
+  else if (label === '账号封禁，任务已停用') action = note || label
+  else if (label === '待核验' && note.includes('请核对')) action = note
+  else return reason
+
+  if (!reason || reason === unknownFailure || action.includes(reason)) return action
+  // A specific login error is clearer than the controller's list of possible blockers.
+  if (label === '需人工处理' && action.includes('审批或限流') && /登录|验证码/.test(reason)) {
+    if (/请.*登录|请.*验证/.test(reason)) return reason
+    action = '请人工处理'
+  }
+  if (reason.includes(action)) return reason
+  return reason + (/[。！？]$/.test(reason) ? '' : '。') + action
+}
+
+// A verified retry and the original failure can both be in today's history.
+// Put their one shared card below the open log, otherwise below the newest matching run.
+export function maintenanceRows(runs, current) {
+  const cards = new Map()
+  for (const run of runs) {
+    const result = run.maintenance
+    if (result?.label !== '维护成功' || !result.summary) continue
+    const key = result.original || run.job_uuid
+    if (!cards.has(key) || run.job_uuid === current) cards.set(key, run)
+  }
+  const visible = new Set(cards.values())
+  return runs.map(run => ({ run, summary: visible.has(run) ? run.maintenance.summary : null }))
 }
 
 function logDay(time, day) {

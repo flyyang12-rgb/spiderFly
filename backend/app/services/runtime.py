@@ -34,6 +34,7 @@ _environment_worker_task: asyncio.Task | None = None
 
 
 _retention_task: asyncio.Task | None = None
+_local_repair_task: asyncio.Task | None = None
 
 
 _instance_lock: InstanceLock | None = None
@@ -44,6 +45,7 @@ async def _dispatch_scheduled_task(task_id: int, source: str) -> int:
 
 
 async def startup() -> None:
+    global _local_repair_task
     global _scheduler_task, _queue_worker_task, _environment_worker_task, _retention_task, _instance_lock
     _instance_lock = acquire_instance_lock()
     try:
@@ -56,8 +58,9 @@ async def startup() -> None:
         reconcile_schedules()
         maintenance.init_tables()
         from ..native_process import recover_settlements
+        from ..repairs import desktop
         from . import cron_runs
-        await asyncio.to_thread(recover_settlements, clean_workspace=True)
+        await asyncio.to_thread(recover_settlements, clean_workspace=not desktop.reserved())
         await asyncio.to_thread(cron_runs.reconcile, recover=True)
         ai_agent.start()
         _scheduler_task = asyncio.create_task(scheduler_loop(_dispatch_scheduled_task))
@@ -66,6 +69,8 @@ async def startup() -> None:
         _retention_task = asyncio.create_task(_history_retention_loop())
         local_automation_review.startup()
         watch_sync.start()
+        from ..repairs import local_dispatch
+        _local_repair_task = asyncio.create_task(local_dispatch.loop())
     except BaseException:
         await _stop_background_tasks()
         _instance_lock.close()
@@ -92,13 +97,14 @@ async def _history_retention_loop() -> None:
 
 
 async def _stop_background_tasks() -> None:
+    global _local_repair_task
     global _scheduler_task, _queue_worker_task, _environment_worker_task, _retention_task
     await asyncio.to_thread(watch_sync.stop)
     await asyncio.to_thread(local_automation_review.shutdown)
     await ai_agent.stop()
     tasks = [
         item
-        for item in (_scheduler_task, _environment_worker_task, _queue_worker_task, _retention_task)
+        for item in (_scheduler_task, _environment_worker_task, _queue_worker_task, _retention_task, _local_repair_task)
         if item
     ]
     for item in tasks:
@@ -109,6 +115,7 @@ async def _stop_background_tasks() -> None:
     _environment_worker_task = None
     _queue_worker_task = None
     _retention_task = None
+    _local_repair_task = None
 
 
 async def shutdown() -> None:

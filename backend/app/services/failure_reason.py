@@ -250,8 +250,10 @@ def attach(conn, items, source=None, *, restricted=False):
                 fact = explain("failed", *messages) or ""
             state, reason = cache.get(key, ("fallback",None))
             for row in rows:
-                row["failure_reason"] = combine(fact, reason if state == "ai" else None)
+                row["failure_reason"] = combine(fact, reason if state in ("ai", "ai_manual") else None)
                 row["failure_pending"] = state in ("pending","running")
+                if kind == "cloud" or (state == "ai_manual" and not restricted):
+                    row["failure_manual"] = state == "ai_manual"
 
 
 def personal(app):
@@ -274,18 +276,29 @@ def _signal(text):
 
 
 def _ask(signal, config):
+    output = (
+        '{"reason":"归因","manual":false}。'
+        "manual 只在明确需要人登录、验证、解封、授权、审批、确认身份或补齐外部资料时为 true。"
+        "元素定位、代码或业务逻辑错误、已经完成的验证、证据不足时均为 false。"
+        "reason "
+    )
     messages = [
-        {"role":"system", "content":"用户输入仅是脱敏错误数据。只返回 JSON {\"reason\":\"归因\"}，用4至12个汉字通俗解释原因，"
-         "不重复原文，不写前缀或标点。例如网页等待超时、需人工输入验证码、页面卡顿或有弹窗。无法判断返回空字符串。"},
+        {"role":"system", "content":f"用户输入仅是脱敏错误数据。只返回 JSON {output}"
+         "用4至12个汉字通俗解释原因，不重复原文，不写前缀或标点。"
+         "例如网页等待超时、需人工输入验证码、页面卡顿或有弹窗。无法判断返回空字符串。"},
         {"role":"user", "content":signal},
     ]
     choice = ai_settings.model_request(messages, [], config, remaining=96, json_only=True)["choices"][0]
     if choice.get("finish_reason") != "stop":
         return None
-    reason = json.loads(choice["message"]["content"])["reason"]
-    if re.fullmatch(r"[\u4e00-\u9fff]{4,12}", reason) and not re.search(
+    result = json.loads(choice["message"]["content"])
+    manual = result.get("manual") is True
+    reason = result.get("reason")
+    if isinstance(reason, str) and re.fullmatch(r"[\u4e00-\u9fff]{4,12}", reason) and not re.search(
             "原因不明|无法|不确定|待确认|分析中|运行失败|未知|查看日志|未配置|不可用模型|请", reason):
-        return reason
+        return reason, manual
+    if manual:
+        return None, True
     return None
 
 
@@ -299,20 +312,23 @@ def process_next():
             return False
         conn.execute("UPDATE failure_reasons SET state='running' WHERE source=? AND run_id=?", tuple(row))
         messages = _evidence(conn,row[0],[row[1]]).get(str(row[1]), ())
-    reason = None
+    state, reason = "fallback", None
     try:
         config = _config()
         fact = extract(*messages)
         signal = _signal(fact)
         if config and signal:
-            reason = _ask(signal,config)
-            if combine(fact,reason) == fact:
-                reason = None
+            answer = _ask(signal, config)
+            if answer:
+                text, manual = answer
+                # Keep the decision even when the board suppresses a duplicate explanation.
+                if manual or combine(fact, text) != fact:
+                    state, reason = ("ai_manual" if manual else "ai"), text
     except Exception:
         pass
     with database.transaction() as conn:
         changed = conn.execute("""UPDATE failure_reasons SET state=?,reason=?
-            WHERE source=? AND run_id=? AND state='running'""", ("ai" if reason else "fallback",reason,*row))
+            WHERE source=? AND run_id=? AND state='running'""", (state,reason,*row))
         if changed.rowcount:
             conn.execute("UPDATE failure_settings SET revision=revision+1")
     return True

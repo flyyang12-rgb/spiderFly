@@ -84,6 +84,18 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null) {
       }
     }
     if (disposed || day !== today.day || !rows.value.some(item => item.key === row.key)) return
+    if (row.watch.can_maintain && run?.job_uuid) {
+      try {
+        await post('/' + row.watch.id + '/maintenance/manual-check', {
+          job: run.job_uuid, started: run.started || run.triggered,
+        })
+      } catch (e) {
+        if (e.status === 401) handleSessionExpired()
+        else showToast('error', e.message, '', { target: document.querySelector('dialog[open]') })
+        await load()
+        return
+      }
+    }
     const url = row.link.url
     if (useT3) {
       const active = () => !disposed && originalKey === selectedKey.value && day === today.day
@@ -114,7 +126,7 @@ defineExpose({ open, edit, settings: () => { modal.value = 'settings' }, copying
 <template>
   <Teleport to="body">
     <AutomationDetail v-if="selected" :key="selected.key + today.day + initialJob" :row="selected" :initial-job="initialJob" :copying="copying"
-      @close="selectedKey=''" @edit="edit" @remove="remove" @open="openFailure" @expired="handleSessionExpired"/>
+      @close="selectedKey=''" @edit="edit" @remove="remove" @open="openFailure" @refresh="load()" @expired="handleSessionExpired"/>
     <WatchEditor v-if="modal==='editor' || modal==='connect'" :paused="modal==='connect'" :watch="editing" :connected="connected" :existing="watches"
       @close="close" @settings="modal='connect'" @saved="updated" @expired="handleSessionExpired"/>
     <AutomationSettings v-if="modal==='settings' || modal==='connect'" :connected="connected"

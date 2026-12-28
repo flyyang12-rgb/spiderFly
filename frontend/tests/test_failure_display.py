@@ -242,11 +242,15 @@ def check(browser, url, password):
         assert 'Python 退出码 1' in prompt
         page.unroute('**/api/issue-recoveries?*')
         database.execute("UPDATE automation_jobs SET state='success', reason='' WHERE watch_id=?", (watch,))
+        # A later successful run and the failed attempt must keep distinct debug actions.
+        earlier = (datetime.fromisoformat(clock) - timedelta(seconds=1)).isoformat()
+        database.execute("""INSERT INTO automation_jobs VALUES (?,'previous',?,?,?,'failed','','QA')""",
+                         (watch, earlier, earlier, earlier))
         requests = []
         def paged_logs(route):
             requests.append(route.request.url)
             early = 'page=2' in route.request.url
-            line = dict(time=clock, level='错误' if early else '信息',
+            line = dict(time=earlier if '/previous/' in route.request.url else clock, level='错误' if early else '信息',
                         text='等待触发文件下载超时' if early else '正常结束')
             route.fulfill(json=dict(logs=[line], more=not early))
         page.route('**/api/my-automations/*/jobs/*/logs*', paged_logs)
@@ -260,21 +264,30 @@ def check(browser, url, password):
         expect(debug).to_have_count(0)
         drawer.get_by_text('更早日志', exact=True).click()
         expect(drawer.locator('.log-line.is-error')).to_contain_text('等待触发文件下载超时')
+        expect(debug).to_have_count(0)
+        expect(footer.get_by_text('打开项目')).to_be_visible()
+        previous = drawer.locator('article').filter(has=page.locator('.run-badge.failed'))
+        previous.get_by_text('查看日志').click()
+        previous.get_by_text('更早日志').click()
+        expect(previous.locator('.log-line.is-error')).to_contain_text('等待触发文件下载超时')
         expect(drawer.locator('.log').get_by_text('去 T3 排错')).to_be_visible()
         expect(footer.get_by_text('打开项目')).to_have_count(0)
         expect(link).to_be_visible()
         footer.get_by_text('去 T3 排错').click()
         expect(drawer).to_have_count(0)
-        assert len(requests) == 2 and calls == [('open', {'project_path': project})] * 10
+        assert len(requests) == 4 and calls == [('open', {'project_path': project})] * 10
         prompt = page.evaluate('window.copied')
         check_prompt(prompt, project)
         assert '\n异常：' not in prompt
         assert '等待触发文件下载超时' in prompt and '正常结束' not in prompt
         cloud.click()
-        drawer.get_by_text('更早日志', exact=True).click()
+        expect(drawer.locator('.log-line')).to_contain_text('正常结束')
+        previous.get_by_text('查看日志').click()
+        previous.get_by_text('更早日志').click()
+        expect(previous.locator('.log-line.is-error')).to_contain_text('等待触发文件下载超时')
         drawer.locator('.log').get_by_text('去 T3 排错').click()
         expect(drawer).to_have_count(0)
-        assert len(requests) == 4 and page.evaluate('window.copied') == prompt
+        assert len(requests) == 7 and page.evaluate('window.copied') == prompt
         assert calls[-1] == ('open', {'project_path': project})
         available = False
         page.reload()
@@ -285,6 +298,7 @@ def check(browser, url, password):
         assert len(calls) == 11
 
         available = True
+        database.execute("DELETE FROM automation_jobs WHERE watch_id=? AND job_uuid='previous'", (watch,))
         database.execute("UPDATE automation_jobs SET state='failed', reason=? WHERE watch_id=?", (watch_fact, watch))
         page.reload()
         page.locator('.sidebar-nav button').filter(has_text='影刀看板').click()

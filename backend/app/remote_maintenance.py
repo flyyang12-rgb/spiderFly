@@ -70,6 +70,9 @@ def enqueue_failure(conn, run: dict) -> None:
         "SELECT 1 FROM remote_maintenance_jobs WHERE remote_run_id=?", (run["id"],)
     ).fetchone():
         return
+    from .repairs import local_cases
+    if local_cases.offer(conn, 'remote', run["id"]):
+        return
     task = conn.execute(
         "SELECT id FROM tasks WHERE id=? AND archived=0", (run["task_id"],)
     ).fetchone()

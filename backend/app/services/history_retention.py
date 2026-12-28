@@ -40,6 +40,13 @@ def _select_expired(conn, deadline):
     """, (deadline,))
     # A terminal result can precede the process cleanup receipt, Cron settlement
     # or repair decision. Reconsider these rows once their owners release them.
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_t3_runs'").fetchone():
+        conn.execute("""DELETE FROM expired WHERE EXISTS (
+            SELECT 1 FROM local_t3_runs r JOIN repair_cases c ON c.id=r.case_id
+            WHERE r.kind=expired.kind AND r.run=expired.id
+            AND (r.thread_pending=1 OR c.state IN ('queued','analyzing','review','uncertain','verifying')))""")
+        conn.execute("""DELETE FROM local_t3_runs WHERE case_id IS NULL AND EXISTS (
+            SELECT 1 FROM expired e WHERE e.kind=local_t3_runs.kind AND e.id=local_t3_runs.run)""")
     conn.execute("""DELETE FROM expired WHERE kind='local' AND (
         id IN (SELECT execution_id FROM execution_settlements WHERE cleanup_confirmed=0)
         OR id IN (SELECT execution_id FROM cron_rounds WHERE state IN ('pending','active'))

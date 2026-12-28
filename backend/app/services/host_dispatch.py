@@ -605,6 +605,8 @@ def create_run_in_transaction(conn, host_id: int, task_id: int, request_id: str,
              database.utc_now(), project["digest"] if project else None, project["entry"] if project else None,
              task_ego_profiles),
     )
+    from ..repairs import local_cases
+    local_cases.capture(conn, 'remote', cursor.lastrowid, task_id)
     _audit(conn, actor, "remote_run_create", host_id, f"分发任务 {task_id}，远程运行 {cursor.lastrowid}")
     return public_run(conn, _run_row(conn, cursor.lastrowid))
 
