@@ -157,7 +157,8 @@ const runs = ref([]), nextPage = ref(1), more = ref(false), busy = ref(false), f
 const current = ref(null), logs = ref([]), logPage = ref(1), logError = ref(''), logMore = ref(false)
 const hasErrorLogs = computed(() => logs.value.some(isLogError))
 const activeRun = computed(() => runs.value.find(r => r.job_uuid === current.value) || null)
-const showFailure = computed(() => watchItem.value && (props.row.today.issue || (hasErrorLogs.value && activeRun.value)))
+const showFailure = computed(() => watchItem.value && !props.row.today.resolved &&
+  (props.row.today.issue || (hasErrorLogs.value && activeRun.value)))
 let sequence = 0
 let historySeq = 0
 let historyController = null

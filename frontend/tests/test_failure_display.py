@@ -283,6 +283,28 @@ def check(browser, url, password):
         copy_to_codex('.task-drawer')
         assert 'Python 退出码 1' in page.evaluate('window.copied')
         assert len(calls) == 11
+
+        available = True
+        database.execute("UPDATE automation_jobs SET state='failed', reason=? WHERE watch_id=?", (watch_fact, watch))
+        page.reload()
+        page.locator('.sidebar-nav button').filter(has_text='影刀看板').click()
+        page.locator('.auto-title').filter(has_text='报表测试').click()
+        footer.get_by_role('button', name='标记已处理').click()
+        expect(drawer.get_by_text('今日已处理', exact=True)).to_be_visible()
+        open_project = footer.get_by_role('link', name='打开项目')
+        expect(open_project).to_be_visible()
+        drawer.get_by_text('更早日志', exact=True).click()
+        expect(drawer.locator('.log-line.is-error')).to_contain_text('等待触发文件下载超时')
+        expect(drawer.locator('.log').get_by_text('去 T3 排错')).to_be_visible()
+        expect(footer.get_by_text('去 T3 排错')).to_have_count(0)
+        expect(open_project).to_be_visible()
+        shot('08-cloud-handled')
+        open_project.click()
+        expect(drawer.locator('.toast strong')).to_have_text(success)
+        assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + project
+        drawer.get_by_role('button', name='撤销', exact=True).click()
+        expect(footer.get_by_text('去 T3 排错')).to_be_visible()
+        expect(open_project).to_have_count(0)
         assert not errors, errors
         context.close()
 
