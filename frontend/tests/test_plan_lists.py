@@ -39,6 +39,9 @@ def check(browser, url, password):
     watches[6]['latest'] = dict(job_uuid='recovered', started=now, state='failed')
     watches[7]['latest'] = dict(job_uuid='resolved', started=now, state='failed')
     watches[0]['project'] = r'D:\Workspace\公共\Project_001'
+    watches[0]['latest']['machine'] = '曾经的执行机'
+    watches[0]['plans'][0]['machine'] = '计划甲机'
+    watches[2]['plans'][0]['machine'] = '首次运行前的乙机'
     context = browser.new_context()
     assert context.request.post(url+'/api/auth/login', data={'username': 'trend-qa', 'password': password}).ok
     page = context.new_page()
@@ -59,7 +62,11 @@ def check(browser, url, password):
     page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async s => window.copied = s}})")
     page.goto(url)
     page.locator('.sidebar-nav button').filter(has_text='影刀看板').click()
+    machines = page.locator('.auto-row .auto-machine')
+    expect(machines.nth(0)).to_have_text('计划甲机')
+    expect(machines.nth(2)).to_have_text('首次运行前的乙机')
     page.locator('.auto-row .auto-title').first.click()
+    expect(page.locator('dialog .meta-card')).to_contain_text('计划甲机')
     page.get_by_role('button', name='编辑关注').click()
     trial = page.get_by_role('link', name='试打开')
     assert trial.get_attribute('href').startswith('codex://new?path=')

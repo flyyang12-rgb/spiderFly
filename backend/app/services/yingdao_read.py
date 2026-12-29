@@ -219,8 +219,13 @@ class Client:
                 if not uid or item.get('enabled') is False:
                     continue
                 plan = item
-                if not item.get('robotList') or not item.get('cronInterface'):
-                    plan = self.query(DISPATCH + 'schedule/detail', {'scheduleUuid': uid})['data']
+                if not item.get('robotList') or not item.get('cronInterface') or 'robotClientList' not in item:
+                    detail = self.query(DISPATCH + 'schedule/detail', {'scheduleUuid': uid})['data']
+                    plan = {**item, **detail}
+                # robotList identifies applications. robotClientList is the schedule's dispatch target.
+                targets = (self.clean(target.get('robotClientName'), 100)
+                           for target in plan.get('robotClientList') or [] if isinstance(target, dict))
+                machine = '、'.join(dict.fromkeys(name for name in targets if name))
                 rule = plan.get('cronInterface') or {}
                 for app in plan.get('robotList') or [plan]:
                     key, _ = app_pair(app)
@@ -228,7 +233,7 @@ class Client:
                         result.setdefault(key, {})[uid] = {
                             'name': safe(plan.get('scheduleName') or item.get('scheduleName'), 180),
                             'frequency': cadence(rule), 'rule': safe(rule.get('cronExpress') or rule.get('cronExpression'), 128),
-                            'clock': _fixed_clock(rule),
+                            'clock': _fixed_clock(rule), 'machine': machine,
                         }
             self._cache.update(plans=result, plans_until=time.monotonic() + 1800)
         return self._cache['plans']

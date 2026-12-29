@@ -5,6 +5,7 @@ import { controllerFetch, offline } from './lib/connection.js'
 import { useVisibleInterval } from './lib/useVisibleTimer.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAutomationRows } from './workspace/useToday'
+import { plainText } from './features/localAutomations/watches'
 import { maintenanceSummary, maintenanceResult } from './maintenanceSummary'
 const props = defineProps({ canManage: Boolean })
 const emit = defineEmits(['open-task', 'open-execution', 'open-remote-run'])
@@ -18,7 +19,7 @@ const state = computed(() => {
     notices.set(run.notice_id, {
       id: run.notice_id, notice_type: 'yingdao', notice_key: 'yingdao:' + run.notice_id,
       origin: row.watch.origin, rowKey: row.key, job: run.job_uuid, task_name: row.name,
-      sourceLabel: [row.triggerLabel, row.multiple && row.schedule, row.machine].filter(Boolean).join(' · '),
+      sourceLabel: [row.triggerLabel, row.multiple && row.schedule, row.watch.origin === 'personal' ? '本机' : plainText(run.machine)].filter(Boolean).join(' · '),
       occurred_at: run.ended || row.time, read_at: run.notice_read_at, failure_reason: row.today.hint,
     })
   }

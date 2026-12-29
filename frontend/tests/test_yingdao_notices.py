@@ -24,6 +24,8 @@ def check(browser, url, password, client):
         watch = conn.execute("""INSERT INTO automation_watches(owner,app_uuid,name,project,tables_json,synced_at)
             SELECT id,?,'跨机日报',?,'[]',? FROM users WHERE username='trend-qa'""",
             (str(uuid4()), r'D:\Workspace\渠道部\日报', database.utc_now())).lastrowid
+        conn.execute("""UPDATE automation_watches SET plans_json='[{"clock":"07:20","frequency":"每日","machine":"指定机器"}]'
+                        WHERE id=?""", (watch,))
         conn.execute("""INSERT INTO automation_jobs(watch_id,job_uuid,triggered,started,ended,state,reason,machine)
             VALUES(?,?,?,?,?,'failed','缺少销售记录','A 号机')""",
             (watch, job, day+'T07:20:01+08:00', day+'T07:20:01+08:00', day+'T07:29:00+08:00'))
@@ -129,6 +131,7 @@ def check(browser, url, password, client):
     page.evaluate(refresh)
     expect(page.locator('dialog .log-msg')).to_have_text(['执行成功，失败0段'], timeout=23000)
     expect(page.locator('dialog .run-machine')).to_have_text('B 号机')
+    expect(page.locator('dialog .meta-card')).to_contain_text('指定机器')
     expect(page.locator('dialog .log-line.is-error')).to_have_count(0)
     expect(analysis).to_have_count(0)
     expect(maintenance.get_by_role('status')).to_have_count(0)

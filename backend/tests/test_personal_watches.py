@@ -71,8 +71,9 @@ class Watches(unittest.TestCase):
                                 {'data':{'dataList':[old, new], 'hasData':False}},
                                 {'data':{'logs':[]}},
                                 {'data':[dict(robotUuid=self.app, robotName='订单同步新版')]},
-                                {'data':[dict(scheduleUuid='a', robotList=[{'robotUuid':self.app}], cronInterface={'type':'week'}),
-                                          dict(scheduleUuid='b', robotList=[{'robotUuid':self.app}],
+                                {'data':[dict(scheduleUuid='a', robotList=[{'robotUuid':self.app}], cronInterface={'type':'week'},
+                                              robotClientList=[dict(robotClientName='甲机')]),
+                                          dict(scheduleUuid='b', robotList=[{'robotUuid':self.app}], robotClientList=[],
                                                cronInterface={'type':'day', 'hour':8, 'minute':35})]},
                                 {'data':{'logs':[{'level':'ERROR','content':'password=never-echo'}]}}]
         sync.sync_one(row)
@@ -85,6 +86,7 @@ class Watches(unittest.TestCase):
         self.assertEqual(watch['latest']['state'],'success')
         self.assertEqual(watch['failures'],1)
         self.assertEqual([(p['frequency'], p['clock']) for p in watch['plans']], [('每周', ''), ('每日', '08:35')])
+        self.assertEqual([p['machine'] for p in watch['plans']], ['甲机', ''])
         self.assertEqual(len(self.client.get(self.base+'/1/history').json()['runs']),2)
         self.assertEqual(self.client.get(self.base+'/1/jobs/'+str(uuid4())+'/logs').status_code,404)
         logs = self.client.get(self.base+'/1/jobs/'+self.job+'/logs').json()
@@ -486,6 +488,27 @@ class Watches(unittest.TestCase):
             with self.assertRaises(yd.Unavailable):
                 local.recent('scope',apps)
             self.assertEqual(query.call_count,2)
+
+    def test_dispatch_targets_belong_to_the_schedule_even_without_history(self):
+        row, client = self._cloud_watch()
+        other = str(uuid4())
+        apps = [dict(robotUuid=key, robotName='与计划不同的应用名') for key in (self.app, other)]
+        schedules = [
+            dict(scheduleUuid='a', robotList=apps, cronInterface=dict(type='day', hour=10, minute=5)),
+            dict(scheduleUuid='b'), dict(scheduleUuid='c', enabled=False)]
+        details = [dict(robotClientList=[dict(robotClientName=name) for name in (' 甲 ', '甲', '', '乙')]),
+                   dict(robotList=apps, cronInterface=dict(type='cron', cronExpression='0 0 11,16 * * ?'),
+                        robotClientList=[dict(robotClientName='丙'), {}, None])]
+        with patch.object(client, 'apps', return_value={}), patch.object(
+                client, 'query', side_effect=[dict(data=schedules), *(dict(data=d) for d in details)]) as query:
+            sync.sync_plans(1, [row])
+            plans = client.plans(Event())
+        self.assertEqual(query.call_count, 3)
+        self.assertEqual(plans[self.app], plans[other])
+        watch = sync.watch_rows(1)[0]
+        self.assertIsNone(watch['latest'])
+        self.assertEqual([(p['clock'], p['machine']) for p in watch['plans']],
+                         [('10:05', '甲、乙'), ('11:00', '丙'), ('16:00', '丙')])
 
     def test_cloud_schedule_detail_clocks(self):
         rules = [

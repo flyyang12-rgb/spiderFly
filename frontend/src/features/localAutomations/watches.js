@@ -91,11 +91,7 @@ export function dailyLogPage(result, personal, day) {
 
 function cloudToday(w, day) {
   if (w.origin === 'personal') return w
-  const today = item => {
-    const lastMachine = plainText(item.latest?.machine || '')
-    const base = runDay(item.latest) === day ? item : { ...item, latest: null, failures: 0 }
-    return { ...base, lastMachine }
-  }
+  const today = item => runDay(item.latest) === day ? item : { ...item, latest: null, failures: 0 }
   return { ...today(w), day, plans: w.plans.map(today) }
 }
 
@@ -148,9 +144,8 @@ export function planLabel(plan) {
 export function watchRows(w, connected) {
   // A cloud watch without any known clock times can only report app-level results.
   if (w.plans.length <= 1 || (w.origin !== 'personal' && !w.plans.some(planClock))) return [watchRow(w, connected)]
-  const fallbackMachine = plainText(w.latest?.machine || w.lastMachine || '')
   return w.plans.map((p, i) => {
-    const row = watchRow({ ...w, plans: [p], latest: p.latest || null, lastMachine: p.lastMachine || fallbackMachine, failures: p.failures || 0 }, connected)
+    const row = watchRow({ ...w, plans: [p], latest: p.latest || null, failures: p.failures || 0 }, connected)
     if (w.origin !== 'personal' && !w.sync_error && !p.latest && w.latest) {
       row.state = { kind: 'neutral', label: '未匹配', hint: '没有对应此时间的记录，点击查看应用运行记录' }
     }
@@ -170,7 +165,7 @@ export function watchRow(w, connected) {
   const state = w.sync_error ? { kind: 'unknown', label: '待同步', hint: w.sync_error }
     : run ? { kind, label: states[kind] || '待确认', hint: plainText(run.reason) }
     : { kind: 'neutral', label: personal ? (disabled ? '已停用' : '等待触发') : !connected ? '未连接' : w.synced_at ? '今日未运行' : '同步中' }
-  const machine = personal ? '本机' : plainText(run?.machine || w.lastMachine || '')
+  const machine = personal ? '本机' : [...new Set(w.plans.map(p => plainText(p.machine)).filter(Boolean))].join('、')
   return { key: 'yingdao:' + w.id, source: 'yingdao', triggerLabel: triggerLabel(w), machine, name: plainText(w.name) || '未命名应用', watch: w, state, disabled, tables: w.tables,
     clock, schedule: plan && (clock || plan.frequency === '不定时') ? planTime(plan) : '—',
     time: run?.ended && runDay(run) !== runDay({ started: run.started || run.triggered }) ? run.ended : run?.started || run?.triggered,

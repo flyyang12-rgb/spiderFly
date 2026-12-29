@@ -49,10 +49,6 @@ const projectName = computed(() => {
   return path.split(/[\\/]+/).filter(Boolean).at(-1) || path
 })
 const personal = computed(() => watchItem.value?.origin === 'personal')
-const latestMachine = computed(() => {
-  if (personal.value) return '本机'
-  return plainText(watchItem.value?.latest?.machine || watchItem.value?.lastMachine || runs.value.find(r => r.machine)?.machine || '')
-})
 const today = useToday()
 const { showToast } = useWorkspaceContext()
 const { ready, openProject, debugLabel } = useLocalT3(showToast)
@@ -324,7 +320,7 @@ onBeforeUnmount(() => {
       </div>
       <dl v-if="watchItem" class="meta-card">
         <dt>调度机器</dt>
-        <dd :class="{ 'meta-empty': !latestMachine }">{{ latestMachine || '-' }}</dd>
+        <dd :class="{ 'meta-empty': !row.machine }">{{ row.machine || '—' }}</dd>
         <dt>日志来源</dt>
         <dd>{{ personal ? '当前电脑的影刀客户端' : '影刀控制台' }}<template v-if="watchItem.synced_at"> · {{ compactTime(watchItem.synced_at, { showToday: false }) }} 同步</template></dd>
         <dt>关联数据表</dt>
@@ -389,7 +385,7 @@ onBeforeUnmount(() => {
         <article v-for="{ run, summary } in runItems" :key="run.job_uuid">
           <div class="record"><span class="run-time">{{ compactTime(run.started || run.triggered,{showToday:false}) }}</span>
             <span class="run-badge" :class="run.state">{{ states[run.state] || run.label || '待确认' }}</span>
-            <span v-if="run.machine && !personal" class="run-machine" title="调度机器">{{ plainText(run.machine) }}</span>
+            <span v-if="run.machine && !personal" class="run-machine" title="实际执行机器">{{ plainText(run.machine) }}</span>
             <span v-if="run.maintenance?.label === '失败' && run.job_uuid !== watchItem.latest?.job_uuid"
               class="past-maintenance-failure">维护失败</span>
             <button class="plain" :aria-expanded="current===run.job_uuid" @click="readLogs(run)">{{ current === run.job_uuid ? '收起' : '查看日志' }}</button></div>

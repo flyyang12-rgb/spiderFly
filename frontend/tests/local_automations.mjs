@@ -101,20 +101,22 @@ try {
     assert.equal(period('单次'), '不定时')
   })
   await test('distinct times retain their own status, machine and unassigned cloud errors stay visible', () => {
-    const w = { origin:'cloud', id:1, latest:{state:'failed', machine:'kaoya@zjkq'}, failures:1, plans:[{frequency:'每日'}, {frequency:'每周'}] }
+    const w = { origin:'cloud', id:1, latest:{state:'failed', machine:'旧执行机'}, failures:1, plans:[{frequency:'每日', machine:'甲机'}, {frequency:'每周', machine:'乙机'}] }
     assert.equal(watchRows(w,true)[0].failures,1)
-    assert.equal(watchRows(w,true)[0].machine,'kaoya@zjkq')
+    assert.equal(watchRows(w,true)[0].machine,'甲机、乙机')
     w.plans[0].clock = '11:00'
-    w.plans[1] = {frequency:'每周',clock:'16:30',latest:w.latest,failures:1}
+    w.plans[1] = {frequency:'每周',clock:'16:30',machine:'乙机',latest:w.latest,failures:1}
     const [am,pm] = watchRows(w,true)
     assert.deepEqual(am.periods,['每日'])
     assert.equal(am.clock,'11:00')
     assert.equal(am.state.label,'未匹配')
-    assert.equal(am.machine,'kaoya@zjkq')
+    assert.equal(am.machine,'甲机')
     assert.equal(pm.state.label,'失败')
-    assert.equal(pm.machine,'kaoya@zjkq')
+    assert.equal(pm.machine,'乙机')
     assert.notEqual(am.key,pm.key)
-    assert.equal(watchRow({ origin:'cloud', id:2, latest:null, lastMachine:'bot@node2', plans:[{frequency:'每日',clock:'08:00'}], tables:[] }, true).machine, 'bot@node2')
+    assert.equal(watchRow({ ...w, plans:[] }, true).machine, '')
+    assert.equal(watchRow({ ...w, plans:[{frequency:'每日',clock:'08:00'}] }, true).machine, '')
+    assert.equal(watchRow({ ...w, latest:null, plans:[{frequency:'每日',clock:'08:00',machine:'新机'}] }, true).machine, '新机')
     assert.equal(watchRow({ origin:'personal', id:'p1', latest:null, plans:[{frequency:'每日',clock:'08:00'}], tables:[] }, true).machine, '本机')
   })
   await test('mixed cadences keep today’s failure count after recovery', () => {
