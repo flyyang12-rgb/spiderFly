@@ -103,7 +103,7 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.assertTrue(self.page.request.post(self.url + '/api/auth/login', data={'username': 'super_admin', 'password': self.password}).ok)
         self.page.goto(self.url)
         if self._testMethodName not in ('test_mixed_layout_and_logs', 'test_cloud_history_only_today_in_shanghai',
-                                       'test_default_log_matches_selected_plan'):
+                                       'test_default_log_matches_selected_plan', 'test_failed_history_keeps_summary_in_analysis'):
             self.page.get_by_role('button', name='我的自动化', exact=True).click()
             expect(self.page.locator('.auto-row')).to_have_count(2)
         self.addCleanup(self.drain_reviews)
@@ -606,6 +606,33 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.clock.fast_forward(16 * 3600 * 1000)
         expect(drawer.get_by_text('今日暂无运行记录')).to_be_visible()
         expect(drawer.locator('.log-msg')).to_have_count(0)
+
+    def test_failed_history_keeps_summary_in_analysis(self):
+        reason = '待处理或异常 3 单'
+        runs = [dict(job_uuid=job, state='failed', started=f'2026-12-03T{clock}+08:00',
+                     machine='执行机', reason=reason)
+                for job, clock in [('latest', '07:41:16'), ('second', '07:37:26'), ('first', '07:37:17')]]
+        cloud = dict(origin='cloud', id=8, name='退货预约', project='', tables=[], plans=[],
+                     synced_at=runs[0]['started'], latest=runs[0], failures=3)
+        self.page.route('**/api/my-automations', lambda r: r.fulfill(json=dict(connected=True, watches=[cloud])))
+        self.page.route('**/api/my-automations/personal-apps*', lambda r: r.fulfill(json=dict(watches=[])))
+        self.page.route('**/api/my-automations/8/history*', lambda r: r.fulfill(json=dict(runs=runs, more=False)))
+        self.page.route('**/api/my-automations/8/jobs/*/logs*', lambda r: r.fulfill(
+            json=dict(logs=[dict(time='07:37:27', text='原始错误日志')], more=False)))
+        self.page.reload()
+        self.page.locator('.sidebar-nav button').filter(has_text='影刀看板').click()
+        self.page.locator('.auto-title').filter(has_text='退货预约').click()
+        drawer = self.page.locator('.automation-drawer')
+        rows = drawer.locator('#today-records article')
+        expect(rows.locator('.run-badge')).to_have_text(['失败'] * 3)
+        expect(drawer.locator('.failure-reason')).to_contain_text(reason)
+        expect(drawer.locator('#today-records')).not_to_contain_text(reason)
+        older = rows.nth(1)
+        older.get_by_role('button', name='查看日志').click()
+        expect(older.locator('.log-msg')).to_have_text('原始错误日志')
+        older.get_by_role('button', name='收起').click()
+        expect(older.locator('.log')).to_have_count(0)
+        expect(older).not_to_contain_text(reason)
 
     def test_default_log_matches_selected_plan(self):
         early = dict(job_uuid='early', state='success', started='2026-12-03T06:00:00+08:00')

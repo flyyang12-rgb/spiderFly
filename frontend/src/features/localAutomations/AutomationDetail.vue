@@ -444,7 +444,7 @@ onBeforeUnmount(() => {
               <span class="run-badge" :class="run.state">{{ states[run.state] || run.label || '待确认' }}</span>
               <span v-if="personal || run.machine" class="run-machine" title="实际执行机器">{{ personal ? '本机' : plainText(run.machine) }}</span>
               <button class="plain" :aria-expanded="current===run.job_uuid" @click="readLogs(run)">{{ current === run.job_uuid ? '收起' : '查看日志' }}</button></div>
-            <p v-if="run.reason && run.job_uuid !== watchItem.latest?.job_uuid" class="run-reason">{{ run.state === 'failed' ? failureText(run) : plainText(run.reason) }}</p>
+            <p v-if="run.state !== 'failed' && run.reason && run.job_uuid !== watchItem.latest?.job_uuid" class="run-reason">{{ plainText(run.reason) }}</p>
             <div v-if="current===run.job_uuid" class="log">
               <p v-if="logError" role="alert">{{ logError }}</p>
               <div v-else class="log-box" tabindex="0">
