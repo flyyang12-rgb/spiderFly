@@ -134,8 +134,7 @@ def _cloud_detail(raw, fact):
         # select_new times out both on no match and on a row that is not ready.
         match = re.fullmatch(r"商品效果报表等待生成超时[，,]\s*已检查\s*(\d+)\s*次", message)
         if match:
-            return dict(day=day, message=f"等待商品效果报表超时，已检查 {match[1]} 次",
-                        note="下载管理里没找到可用的新报表，这不代表当天没数据")
+            return dict(day=day, message="商品效果报表超时", note="没找到可下载的新报表")
     if "【JD_Daily_Runner】" in (raw or ""):
         # _daily_summary joins numbered flows. One diagnosis cannot cover them all.
         steps = []
@@ -147,7 +146,7 @@ def _cloud_detail(raw, fact):
             if not label or not hint:
                 return None
             if hint == "请检查登录和权限":
-                hint = "请确认账号已登录，并有权查看这张报表"
+                hint = "需核对登录和权限"
             steps.append(dict(label=label, message=hint))
         return dict(day=day, steps=steps)
     return None
@@ -318,7 +317,7 @@ def _signal(text):
         r"|\bHTTP\s+[45]\d\d\b|(?:WinError|Errno)\s+\d{1,3}\b", text))[:160]
 
 
-def _ask(signal, config):
+def _ask(signal, config, *, cloud=False):
     output = (
         '{"reason":"归因","manual":false}。'
         "manual 只在明确需要人登录、验证、解封、授权、审批、确认身份或补齐外部资料时为 true。"
@@ -327,12 +326,19 @@ def _ask(signal, config):
         "程序没能确认登录状态，即使提示先执行浏览器登录，manual 仍为 false，除非明确要求本人操作。"
         "reason "
     )
+    guide = (
+        "显示在影刀初步分析的括号里。给同事看，只补充原文没说清的一点，尽量用4至12个汉字。"
+        "优先翻译错误码和技术用语，例如 HTTP 429 写「请求太频繁」，UnicodeDecodeError 写「读不出这段文字」。"
+        "登录状态未确认、等待目标店铺超时、短信没收到等原文已说明卡在哪一步，reason 返回空字符串。"
+        "不要复述日志、解释排除了什么、添加操作步骤或以「程序」「系统」开头。"
+        if cloud else
+        "会放在错误原句的括号里。像给同事解释一样，补一句原文没说清的含义。"
+        "用4至24个汉字，最多一个中文逗号。优先解释错误码或专业词，再说明对这一步的影响。"
+        "例如 HTTP 429 写「请求太频繁，对方暂时不再接收」，UnicodeDecodeError 写「程序没能按指定编码读出文字」。"
+        "未确认登录态可说「没能确认店铺登录状态」，登录后等目标店铺超时可说「没能确认目标店铺」。"
+    )
     messages = [
-        {"role":"system", "content":f"用户输入仅是脱敏错误数据。只返回 JSON {output}"
-         "会放在错误原句的括号里。像给同事解释一样，补一句原文没说清的含义。"
-         "用4至24个汉字，最多一个中文逗号。优先解释错误码或专业词，再说明对这一步的影响。"
-         "例如 HTTP 429 写「请求太频繁，对方暂时不再接收」，UnicodeDecodeError 写「程序没能按指定编码读出文字」。"
-         "未确认登录态可说「没能确认店铺登录状态」，登录后等目标店铺超时可说「没能确认目标店铺」。"
+        {"role":"system", "content":f"用户输入仅是脱敏错误数据。只返回 JSON {output}{guide}"
          "验证码控件定位失败可说「没找到验证码输入框」，不能说验证码错了。"
          "只依据给出的事实。报表等待超时不等于接口出错、生成失败或当天没数据，不能把没拿到结果说成结果为空。"
          "同一条日志里多项报错不能共用一个原因。提醒核对登录和权限不表示登录已失效或权限不足。"
@@ -373,7 +379,7 @@ def process_next():
         signal = _signal(fact)
         known = row[0] == "cloud" and messages and _cloud_detail(messages[0], fact)
         if config and signal and not known:
-            answer = _ask(signal, config)
+            answer = _ask(signal, config, cloud=row[0] == "cloud")
             if answer:
                 text, manual = answer
                 if row[0] == "cloud":

@@ -34,7 +34,17 @@ def check(browser, url, password, client):
     assert context.request.post(url+'/api/auth/login', data={'username':'trend-qa','password':password}).ok
     page = context.new_page()
     page.route('**/api/local-t3/capabilities', lambda r: r.fulfill(json=dict(can_launch=True)))
+    # Keep the drawer open and avoid using the Windows clipboard or launching a real project.
+    page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async text => { window.copiedPrompt = text } }
+    })""")
     clicks = []
+
+    def open_project(route):
+        clicks.append(route.request.post_data_json)
+        route.fulfill(status=409, json={'detail': '模拟项目暂时无法打开'})
+
+    page.route('**/api/local-t3/open', open_project)
     def open_t3(route):
         clicks.append(route.request.post_data_json)
         route.fulfill(json=dict(opened=True, title='维护 12-30｜跨机日报'))
@@ -82,7 +92,11 @@ def check(browser, url, password, client):
     def check_status(label):
         status = maintenance.get_by_role('status')
         expect(status).to_have_text(label, timeout=23000)
-        boxes = layout(heading, status, switch, records)
+        result_button = maintenance.locator('.status-toggle')
+        expect(status).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+        expect(status).to_have_css('border-top-width', '0px')
+        boxes = layout(heading, switch, result_button, records)
+        assert 6 <= boxes[1]['x'] - boxes[0]['right'] <= 12, boxes
         record = boxes.pop()
         centers = [box['y'] + box['height'] / 2 for box in boxes]
         assert max(centers) - min(centers) < 1, boxes
@@ -94,17 +108,19 @@ def check(browser, url, password, client):
     with patch.object(cloud_maintenance, 'prepare', return_value={'synthetic': True}):
         switch.click()
         expect(switch).to_have_attribute('aria-checked', 'true')
-        expect(maintenance).to_have_text('自动维护开启')
+        expect(switch).to_have_attribute('title', '自动维护已开启')
+        expect(maintenance.locator('.setting')).to_have_text('自动维护')
     assert database.fetch_one('SELECT count(*) n FROM cloud_t3_grants')['n'] == 1
     assert database.fetch_one('SELECT count(*) n FROM repair_cases')['n'] == 0
     switch.click()
     expect(switch).to_have_attribute('aria-checked', 'false')
     assert database.fetch_one('SELECT count(*) n FROM cloud_t3_grants')['n'] == 0
     debug = drawer.get_by_role('button', name='去 T3 排错')
-    expected = dict(job=job, started=day+'T07:20:01+08:00', revision=1, open_only=False)
+    project = dict(project_path=r'D:\Workspace\渠道部\日报')
     debug.click()
     expect(debug).to_be_enabled()
-    assert clicks == [expected]
+    assert clicks == [project]
+    assert original_error in page.evaluate('window.copiedPrompt')
     # Refresh the analysis and maintenance status independently without reloading the page.
     result = dict(label='T3 排错中', busy=True, has_thread=True)
 
@@ -125,16 +141,24 @@ def check(browser, url, password, client):
     refresh = "document.dispatchEvent(new Event('visibilitychange'))"
     page.evaluate(refresh)
     check_status('维护中')
-    business_day = drawer.locator('.failure-reason time')
-    expect(business_day).to_have_text('业务日期 2026-01-02')
-    expect(business_error).to_have_text('等待商品效果报表超时，已检查 6 次（下载管理里没找到可用的新报表，这不代表当天没数据）')
+    expect(business_error).to_have_text('商品效果报表超时（没找到可下载的新报表）')
     expect(business_error.locator('small')).to_have_count(1)
+    expect(drawer.locator('.failure-reason')).not_to_contain_text('2026-01-02')
     for width in (1280, 390, 320):
         page.set_viewport_size({'width': width, 'height': 840})
         assert drawer.evaluate('el => el.scrollWidth <= el.clientWidth')
-        title, date_box, message = layout(analysis, business_day, business_error)
-        assert title['x'] + title['width'] <= date_box['x'] and abs(title['y']-date_box['y']) < 2
-        assert message['y'] >= title['y'] + title['height'] and abs(message['x']-title['x']) < 1
+        title, message = layout(analysis, business_error)
+        assert abs(message['y']-title['y']) < 2 and message['x'] > title['right']
+        assert message['height'] <= 23
+        expand_analysis = drawer.get_by_role('button', name='展开初步分析')
+        if width == 320:
+            expand_analysis.click()
+            assert business_error.bounding_box()['height'] > 23
+            drawer.get_by_role('button', name='收起初步分析').press('Enter')
+            expect(business_error).to_have_css('white-space', 'nowrap')
+        if width == 1280:
+            expect(expand_analysis).to_have_count(0)
+            assert business_error.evaluate('el => el.scrollWidth <= el.clientWidth')
     page.set_viewport_size({'width': 1280, 'height': 840})
     daily = ("【日报】任务失败，在【JD_Daily_Runner】中第45行：出错："
              "2026-01-03 10 关键词详情:部分数据未入库；16 店铺词下商品:请检查登录和权限")
@@ -142,12 +166,10 @@ def check(browser, url, password, client):
     database.execute("UPDATE automation_watches SET tables_json=? WHERE id=?",
                      ('["daily_a","daily_b","daily_c","daily_d"]', watch))
     page.evaluate(refresh)
-    expect(business_day).to_have_text('业务日期 2026-01-03', timeout=23000)
-    steps = drawer.locator('.failure-reason dl')
-    expect(steps.locator('dt')).to_have_text(['关键词详情', '店铺词下商品'])
-    expect(steps.locator('dd')).to_have_text(['部分数据未入库', '请确认账号已登录，并有权查看这张报表'])
-    expect(steps).to_have_attribute('title', daily.split('出错：')[1])
-    expect(business_error).to_have_count(0)
+    expect(business_error).to_have_text('关键词详情有数据未入库，店铺词下商品需核对登录和权限', timeout=23000)
+    expect(drawer.locator('.failure-reason')).not_to_contain_text('2026-01-03')
+    expect(business_error).to_have_attribute('title', daily.split('出错：')[1])
+    assert business_error.evaluate('el => el.scrollWidth <= el.clientWidth')
     tables = drawer.locator('.related-tables')
     expand = tables.locator('summary')
     expect(expand).to_have_text('共 4 张表')
@@ -162,9 +184,11 @@ def check(browser, url, password, client):
     database.execute("UPDATE automation_jobs SET reason=? WHERE job_uuid=?", (original_error, job))
     page.evaluate(refresh)
     expect(business_error).to_have_text(original_error, timeout=23000)
-    expect(business_day).to_have_count(0)
     timeline = drawer.get_by_role('button', name='今日运行记录')
-    expect(timeline).to_have_attribute('aria-expanded', 'false')
+    expect(timeline).to_have_attribute('aria-expanded', 'true')
+    expect(drawer.locator('.log-msg')).to_be_visible()
+    timeline.click()
+    expect(drawer.locator('.log-msg')).not_to_be_visible()
     expect(drawer).not_to_contain_text('今日失败')
     expect(maintenance.locator('.maintenance-detail')).to_have_count(0)
     maintenance.get_by_role('button', name='维护中，查看进度').click()
@@ -172,13 +196,16 @@ def check(browser, url, password, client):
     expect(debug).to_have_count(1)
     debug.click()
     expect(debug).to_be_enabled()
-    reopen = dict(expected, open_only=True)
-    assert clicks == [expected, reopen]
+    reopen = dict(job=job, started=day+'T07:20:01+08:00', revision=1, open_only=True)
+    assert clicks == [project, reopen]
     expect(maintenance).not_to_contain_text('T3 排错中')
     expect(drawer.get_by_text('重新运行', exact=True)).to_have_count(0)
     result = dict(label='需核对原对话', note='未收到可靠的发送回执，请核对原对话，勿重复发送', busy=True)
     page.evaluate(refresh)
     expect(maintenance).to_contain_text('请核对原对话', timeout=23000)
+    expect(timeline).to_have_attribute('aria-expanded', 'false')
+    timeline.click()
+    expect(drawer.locator('.log-msg')).to_be_visible()
     expect(business_error).to_have_text(original_error)
     expect(drawer.locator('.failure-reason')).to_have_count(1)
     expect(maintenance.get_by_role('status')).to_have_count(0)
@@ -189,18 +216,23 @@ def check(browser, url, password, client):
     check_status('维护失败')
     expect(business_error).to_have_text(original_error)
     details = maintenance.get_by_role('button', name='维护失败原因')
+    expect(details).to_have_attribute('title', '本次维护失败，查看原因')
+    expect(switch).to_have_attribute('title', '自动维护已关闭')
+    maintenance.locator('.setting').click()  # Middle gap between the switch and the result.
     expect(details).to_have_attribute('aria-expanded', 'false')
     expect(drawer.get_by_text(note, exact=True)).to_have_count(0)
     details.click()
     expect(details).to_have_attribute('aria-expanded', 'true')
     expect(maintenance.get_by_text(note, exact=True)).to_be_visible()
+    expect(switch).to_have_attribute('aria-checked', 'false')
+    assert database.fetch_one('SELECT count(*) n FROM cloud_t3_grants')['n'] == 0
     expect(business_error).to_have_attribute('title', original_error)
     details.press('Enter')
     expect(maintenance.get_by_text(note, exact=True)).to_have_count(0)
     details.click()
     debug.click()
     expect(debug).to_be_enabled()
-    assert clicks == [expected, reopen, reopen]
+    assert clicks == [project, reopen, project]
     expect(analysis).to_be_visible()
     expect(drawer.locator('.failure-reason')).to_have_count(1)
     expect(drawer.locator('.maintenance-card')).to_have_count(0)
@@ -241,6 +273,11 @@ def check(browser, url, password, client):
     drawer.get_by_role('button', name='确认停止重跑').click()
     expect(progress).to_contain_text('已停止')
     expect(business_error).to_have_text(original_error)
+    login_error = '未确认demo自营店京准通登录态及原生请求客户端，请先执行Chrome登录'
+    database.execute("UPDATE automation_jobs SET reason=? WHERE job_uuid=?", (login_error, job))
+    page.evaluate(refresh)
+    expect(business_error).to_have_text('京准通登录状态未确认', timeout=23000)
+    expect(business_error).to_have_attribute('title', login_error)
     retry.update(id=11, state='success', reason='', ended_at=day+'T11:28:16+08:00')
     rerun.click()
     drawer.get_by_role('button', name='确认在本机运行').click()
@@ -249,33 +286,60 @@ def check(browser, url, password, client):
     expect(analysis).to_have_count(0)
     expect(maintenance).not_to_contain_text('维护失败')
     expect(switch).to_have_attribute('aria-checked', 'false')
-    expect(timeline).to_have_attribute('aria-expanded', 'false')
-    expect(drawer.locator('article .run-badge')).not_to_be_visible()
+    expect(timeline).to_have_attribute('aria-expanded', 'true')
+    expect(drawer.locator('article .run-badge')).to_be_visible()
     expect(debug).to_have_count(0)
     summary = maintenance.get_by_role('button', name='维护成功，查看摘要')
     summary.press('Enter')
-    expect(progress).to_contain_text('本机重跑成功')
-    expect(progress).to_contain_text(original_error)
+    expect(progress.locator('dd')).to_have_text(['京准通登录状态未确认', '本机重跑', '运行成功'])
+    expect(progress).not_to_contain_text('原生请求客户端')
     expect(progress).not_to_contain_text('已发布')
     expect(progress).not_to_contain_text('已发送')
-    page.route('**/api/issue-recoveries/11/logs*', lambda r: r.fulfill(json=dict(
-        logs=[dict(time='11:26:27', level='信息', text='重跑完成')], more=False)))
+    pages = []
+
+    def retry_logs(route):
+        offset = int(route.request.url.split('cursor=')[-1])
+        pages.append(offset)
+        if offset == 0:
+            rows = [dict(time='11:26:27', level='信息', text=f'重跑第{i}行') for i in range(1, 101)]
+            route.fulfill(json=dict(logs=rows, more=True, cursor=100))
+        else:
+            route.fulfill(json=dict(logs=[dict(time='11:28:16', level='信息', text='重跑完成')], more=False))
+
+    page.route('**/api/issue-recoveries/11/logs*', retry_logs)
     expect(progress.locator('dt')).to_have_text(['原因', '处理', '验证'])
     expect(progress.locator('button, a')).to_have_count(0)
-    expect(drawer.get_by_role('button', name='查看重跑日志')).to_have_count(0)
     summary.click()
-    timeline.click()
-    drawer.get_by_role('button', name='查看重跑日志').click()
-    expect(drawer.locator('.retry-record .log-msg')).to_have_text('重跑完成')
-    drawer.get_by_role('button', name='收起重跑日志').click()
-    expect(drawer.locator('article .run-badge')).to_have_text('失败')
-    expect(drawer.locator('.retry-record .run-badge')).to_have_text('成功')
-    history = drawer.locator('article details.past-maintenance-failure')
-    expect(history.locator('.run-reason')).not_to_be_visible()
-    history.locator('summary').click()
-    expect(history.locator('.run-reason')).to_have_text(note)
-    expect(drawer.locator('.log-msg')).to_have_text(['旧轮报错'])
+    retry_row = drawer.locator('.retry-record')
+    source_row = drawer.locator('article')
+    retry_row.get_by_role('button', name='查看日志', exact=True).click()
+    expect(retry_row.locator('.log-msg')).to_have_count(100)
+    expect(retry_row.get_by_text('更多日志')).to_have_count(0)
+    assert pages == [0]
+    retry_row.locator('.log-box').press('End')
+    expect(retry_row.locator('.log-msg')).to_have_count(101)
+    expect(retry_row.locator('.log-msg').last).to_have_text('重跑完成')
+    retry_row.get_by_role('button', name='收起', exact=True).click()
+    assert pages == [0, 100]
+    expect(source_row.locator('.run-badge')).to_have_text('失败')
+    expect(retry_row.locator('.run-badge')).to_have_text('成功')
+    expect(drawer).not_to_contain_text('上次维护失败')
+    expect(drawer).not_to_contain_text(note)
+    expect(source_row.locator('.log-msg')).to_have_text(['旧轮报错'])
+    source_row.get_by_role('button', name='收起', exact=True).click()
+    expect(drawer.get_by_role('button', name='查看日志', exact=True)).to_have_count(2)
+    source_row.get_by_role('button', name='查看日志', exact=True).click()
+    expect(source_row.locator('.log-msg')).to_have_text(['旧轮报错'])
+    # A fresh visit opens the newest accessible retry. The source attempt remains available.
+    page.reload()
+    page.locator('.sidebar-nav button').filter(has_text='影刀看板').click()
+    page.locator('.auto-title').filter(has_text='跨机日报').click()
+    expect(retry_row.locator('.log-msg')).to_have_count(100)
+    expect(retry_row.get_by_role('button', name='收起', exact=True)).to_be_visible()
+    expect(drawer).not_to_contain_text(note)
+    expect(drawer.locator('article .log')).to_have_count(0)
     # Restore the original unhandled issue for the remaining transition checks.
+    database.execute("UPDATE automation_jobs SET reason=? WHERE job_uuid=?", (original_error, job))
     saved_retry.clear()
     page.reload()
     bell.click()
@@ -289,19 +353,18 @@ def check(browser, url, password, client):
     expect(maintenance.get_by_role('status')).to_have_count(0)
     debug.click()
     expect(debug).to_be_enabled()
-    assert clicks == [expected, reopen, reopen, reopen]
+    assert clicks == [project, reopen, project, project]
     result = dict(label='维护成功', original=job, summary=dict(
         cause='日期重置', fix='先选商品', verification='783 条已核对，v9 已发布', elapsed='23 分钟'))
     page.evaluate(refresh)
     check_status('维护成功')
     expect(analysis).to_have_count(0)
     expect(debug).to_have_count(0)
-    expect(timeline).to_have_attribute('aria-expanded', 'false')
+    expect(timeline).to_have_attribute('aria-expanded', 'true')
     expect(drawer.locator('.hint')).to_have_count(0)
     summary.click()
     expect(maintenance).to_contain_text('783 条已核对')
     expect(drawer.get_by_text('783 条已核对，v9 已发布', exact=True)).to_have_count(1)
-    timeline.click()
     expect(drawer.locator('.log-msg')).to_have_text(['旧轮报错'])
     expect(drawer.locator('article .run-badge')).to_have_text('失败')
     result = None
@@ -324,7 +387,6 @@ def check(browser, url, password, client):
     check_status('维护成功')
     summary.click()
     expect(maintenance.get_by_text('4 家店铺全部通过', exact=True)).to_be_visible(timeout=23000)
-    timeline.click()
     expect(drawer.get_by_text('维护成功', exact=True)).to_have_count(1)
     expect(analysis).to_have_count(0)
     expect(maintenance.locator('.detail-rows dt')).to_have_text(['原因', '处理', '验证'])

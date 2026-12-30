@@ -81,18 +81,13 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null, openO
   let logs = loadedLogs || []
   let details = watchDebugDetails(row.watch, run, logs, hint)
   try {
-    if (useT3 && row.watch.can_debug_cloud && row.watch.origin !== 'personal' && run?.state === 'failed' &&
-        run.maintenance?.label !== '已停止' && (run.maintenance?.label !== '需人工处理' || run.maintenance.has_thread) &&
-        run.started && (run.job_uuid === row.watch.latest?.job_uuid || run.maintenance?.has_thread)) {
+    if (openOnly && useT3 && row.watch.can_debug_cloud && row.watch.origin !== 'personal' &&
+        run?.maintenance?.has_thread && run.started) {
       const request = { job: run.job_uuid, started: run.started, revision: row.watch.revision }
       const toast = (type, message) => showToast(type, message, '', { target: document.querySelector('dialog[open]') })
       try {
-        const result = await post('/' + row.watch.id + '/maintenance/debug', {
-          ...request, open_only: openOnly || !!run.maintenance?.has_thread,
-        })
+        await post('/' + row.watch.id + '/maintenance/debug', { ...request, open_only: true })
         if (disposed || originalKey !== selectedKey.value || day !== today.day) return
-        waitingForThread = result.opened ? null : { ...request, day }
-        if (!result.opened) toast('success', '维护已排队，对话就绪后自动打开')
       } catch (e) {
         if (e.status === 401) handleSessionExpired()
         else if (!disposed) toast('error', e.message)

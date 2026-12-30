@@ -1,29 +1,33 @@
 <script setup>
-import { computed } from 'vue'
+import { ref, watch } from 'vue'
 import { unknownFailure } from '../../lib/today.js'
 
-const props = defineProps({ reason: String, pending: Boolean, watchLayout: Boolean, detail: Object })
+const props = defineProps({ reason: String, pending: Boolean, brief: Object })
+const line = ref(null)
+const expanded = ref(false)
+const overflow = ref(false)
 
-const analysis = computed(() => {
-  if (props.detail) return props.detail
-  const message = props.reason || unknownFailure
-  const suffix = props.watchLayout && /（([^（）\n]+)）$/u.exec(message)
-  return suffix ? { message: message.slice(0, suffix.index), note: suffix[1] } : { message }
-})
+// Only make the line interactive if the whole summary does not fit.
+watch([line, () => props.reason, () => props.brief?.message, () => props.brief?.note], ([el], _, cleanup) => {
+  expanded.value = false
+  overflow.value = false
+  if (!el || !props.brief) return
+  const observer = new ResizeObserver(() => {
+    if (!expanded.value) overflow.value = el.scrollWidth > el.clientWidth + 1
+  })
+  observer.observe(el)
+  cleanup(() => observer.disconnect())
+}, { flush: 'post' })
 </script>
 
 <template>
   <p v-if="pending && (!reason || reason === unknownFailure)" class="reason-pending">正在补充原因…</p>
-  <section v-else class="failure-reason" :class="{ 'watch-analysis': watchLayout }" aria-label="初步分析">
+  <section v-else class="failure-reason" :class="{ 'watch-analysis': brief, expanded }" aria-label="初步分析">
     <span>初步分析</span>
-    <time v-if="analysis.day" :datetime="analysis.day">业务日期 {{ analysis.day }}</time>
-    <dl v-if="analysis.steps" :title="reason">
-      <template v-for="(step, index) in analysis.steps" :key="index">
-        <dt>{{ step.label }}</dt>
-        <dd>{{ step.message }}</dd>
-      </template>
-    </dl>
-    <strong v-else :title="reason || unknownFailure">{{ analysis.message }}<small v-if="analysis.note">（{{ analysis.note }}）</small></strong>
+    <strong v-if="brief" ref="line" :title="reason">{{ brief.message }}<small v-if="brief.note">（{{ brief.note }}）</small></strong>
+    <strong v-else :title="reason || unknownFailure">{{ reason || unknownFailure }}</strong>
+    <button v-if="overflow" type="button" :aria-expanded="expanded" :aria-label="expanded ? '收起初步分析' : '展开初步分析'"
+      @click="expanded = !expanded"></button>
   </section>
 </template>
 
@@ -37,25 +41,23 @@ const analysis = computed(() => {
 .failure-reason span { flex: none; color: #a83724; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .failure-reason strong { min-width: 0; font-weight: 500; overflow-wrap: anywhere; word-break: break-word; }
 .watch-analysis {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px;
-  margin-top: 16px; padding: 11px 16px 12px 14px;
+  position: relative; gap: 10px; margin-top: 16px; padding: 10px 14px;
   border: 0; border-left: 3px solid #da7559; border-radius: 3px 9px 9px 3px;
-  background: #fcf8f5; color: #24342d; line-height: 20px;
+  background: #fcf8f5; color: #24342d; line-height: 22px;
 }
 .watch-analysis span { color: #a64328; }
-.watch-analysis time { font-size: 12.5px; font-weight: 400; color: #68746c; }
-.watch-analysis strong, .watch-analysis dl {
-  grid-column: 1 / -1; font-size: 14px; font-weight: 400; line-height: 23px; text-wrap: pretty;
+.watch-analysis strong { flex: 1; font-weight: 400; }
+.watch-analysis:not(.expanded) strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.watch-analysis small { font-size: inherit; color: #516158; }
+.watch-analysis button {
+  flex: none; align-self: center; width: 14px; height: 18px; padding: 0; border: 0;
+  background: none; color: var(--muted); cursor: pointer;
 }
-.watch-analysis dl {
-  margin: 0; display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr);
-  gap: 4px 14px; overflow-wrap: anywhere;
+.watch-analysis button::before { content: ''; position: absolute; inset: 0; }
+.watch-analysis button::after {
+  content: ''; display: block; margin: auto; width: 7px; height: 7px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
 }
-.watch-analysis dt { font-weight: 500; }
-.watch-analysis dd { margin: 0; }
-.watch-analysis small {
-  display: inline-block; max-width: 100%; vertical-align: top;
-  font-size: 13px; color: #516158; text-wrap: balance;
-}
+.watch-analysis.expanded button::after { transform: rotate(45deg); }
 .reason-pending { margin-top: 12px; font-size: 13px; color: var(--muted); }
 </style>

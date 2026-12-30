@@ -29,7 +29,7 @@ TOP_FILES = ('README.md', 'requirements.txt', 'start.ps1', 'manage.ps1', 'setup.
              'upgrade-ui.ps1', 'upgrade-transport.py', '升级Agent.bat', 'remote-upgrade.ps1')
 MODULES = ('__init__', '__main__', 'api', 'client', 'desktop', 'identity', 'journal',
            'windows', 'worker', 'environment', 'updater', 'enrollment', 'project_archive', 'local_automations',
-           'ego_probe')
+           'ego_probe', 't3_repair')
 LOCAL_READERS = ('local_automation_sources', 'local_codex_account', 'local_harness_installation',
                  'local_deepseek_results', 'local_automation_schedule', 'local_automation_evidence')
 

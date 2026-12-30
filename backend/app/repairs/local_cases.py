@@ -181,9 +181,10 @@ def offer(conn, kind, run):
         reason = '该项目已有维护记录，请核对原单'
     key = uuid4().hex
     # A schedule date is not a business day. Only the business verifier can supply the latter.
+    machine = f"host:{binding['remote_host_id']}" if binding.get('remote_host_id') else 'controller'
     conn.execute("""INSERT INTO repair_cases(id,asset,department,job,batch,baseline,category,
-        machine,owner,state,note,created) VALUES (?,?,?,?,'',?,'execution','controller',?,?,?,?)""",
-        (key, asset, binding['department'], f'{kind}:{run}', baseline or '', task['owner'],
+        machine,owner,state,note,created) VALUES (?,?,?,?,'',?,'execution',?,?,?,?,?)""",
+        (key, asset, binding['department'], f'{kind}:{run}', baseline or '', machine, task['owner'],
          'human' if reason else 'queued', reason, row['ended'] or db.utc_now()))
     conn.execute("UPDATE local_t3_runs SET case_id=?,fingerprint=? WHERE kind=? AND run=?",
                  (key, signature, kind, run))

@@ -49,6 +49,7 @@ class Client:
         self.worker = None
         self.updater = updater
         self.local_tasks = None
+        self.t3_repair = None
         self.ego_probe = None
         self.shutdown = threading.Event()
         self.last_status = None
@@ -220,6 +221,14 @@ class Client:
         elif self.local_tasks is not None:
             self.local_tasks.stop()
             self.local_tasks = None
+        if response.get('t3_repair_enabled') is True and host.get('approval_status') == 'approved':
+            if self.t3_repair is None:
+                from .t3_repair import T3RepairWorker
+                self.t3_repair = T3RepairWorker(self.api)
+                self.t3_repair.start()
+        elif self.t3_repair is not None:
+            self.t3_repair.stop()
+            self.t3_repair = None
         if self.updater:
             self.updater.observe(host)
         state = host.get("state", host.get("approval_status", "unknown"))
@@ -285,6 +294,8 @@ class Client:
                     self.publish(connection="error", error=f"{type(error).__name__}: {error}")
                 self.shutdown.wait(min(10, 2 ** min(failures, 4)) if failures else 2)
         finally:
+            if self.t3_repair is not None:
+                self.t3_repair.stop()
             if self.local_tasks is not None:
                 self.local_tasks.stop()
             if self.worker:

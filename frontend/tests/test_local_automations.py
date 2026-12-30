@@ -103,7 +103,8 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.on('pageerror', lambda error: self.errors.append(str(error)))
         self.assertTrue(self.page.request.post(self.url + '/api/auth/login', data={'username': 'super_admin', 'password': self.password}).ok)
         self.page.goto(self.url)
-        if self._testMethodName != 'test_mixed_layout_and_logs':
+        if self._testMethodName not in ('test_mixed_layout_and_logs', 'test_cloud_history_only_today_in_shanghai',
+                                       'test_default_log_matches_selected_plan'):
             self.page.get_by_role('button', name='我的自动化', exact=True).click()
             expect(self.page.locator('.auto-row')).to_have_count(2)
         self.addCleanup(self.drain_reviews)
@@ -563,23 +564,75 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.route('**/api/my-automations', lambda r: r.fulfill(json=dict(connected=True, watches=[cloud])))
         runs = [old]
         self.page.route('**/api/my-automations/8/history*', lambda r: r.fulfill(json=dict(runs=runs, more=True)))
-        self.refresh()
-        self.page.get_by_text('补单', exact=True).click()
+        self.page.route('**/api/my-automations/personal-apps*', lambda r: r.fulfill(json={'watches': []}))
+        requests = []
+        def show_logs(route):
+            requests.append(route.request.url)
+            route.fulfill(json=dict(logs=[dict(time=today['started'], text='今日同步完成')], more=False))
+        self.page.route('**/api/my-automations/8/jobs/*/logs*', show_logs)
+        self.page.reload()
+        self.page.locator('.sidebar-nav button').filter(has_text='影刀看板').click()
+        row = self.page.locator('.auto-row').filter(has_text='补单')
+        row.locator('.auto-title').click()
         drawer = self.page.locator('.automation-drawer')
-        expect(drawer).to_contain_text('今日暂无运行记录')
+        expect(drawer.get_by_text('今日暂无运行记录')).to_be_visible()
         expect(drawer).not_to_contain_text('昨日错误')
-        expect(drawer).not_to_contain_text('复制异常')
         expect(drawer).not_to_contain_text('更早记录')
+        self.assertEqual(requests, [])
         self.page.keyboard.press('Escape')
         cloud['latest'] = today
         runs.insert(0, today)
         self.refresh()
-        self.page.get_by_text('补单', exact=True).click()
-        expect(drawer.locator('article')).to_have_count(1)
-        expect(drawer.locator('article')).to_contain_text('00:00:00')
-        expect(drawer).not_to_contain_text('更早记录')
+        expect(row.locator('.auto-status')).to_contain_text('成功')
+        for entry in ('.auto-title', '.auto-status'):
+            row.locator(entry).click()
+            expect(drawer.locator('article')).to_have_count(1)
+            expect(drawer.locator('article')).to_contain_text('00:00:00')
+            expect(drawer.locator('.log-msg')).to_have_text('今日同步完成')
+            expect(drawer.locator('.log-msg')).to_be_visible()
+            expect(drawer).not_to_contain_text('更早记录')
+            if entry == '.auto-title':
+                drawer.get_by_role('button', name='收起', exact=True).click()
+                cloud['synced_at'] = '2026-12-03T07:30:00+08:00'
+                self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                expect(drawer.locator('.meta-card')).to_contain_text('07:30:00')
+                expect(drawer.get_by_role('button', name='查看日志', exact=True)).to_be_visible()
+                self.page.keyboard.press('Escape')
+        self.assertEqual(len(requests), 2)
+        self.assertTrue(all('/jobs/now/' in url for url in requests))
         self.page.clock.fast_forward(16 * 3600 * 1000)
-        expect(drawer).to_contain_text('今日暂无运行记录')
+        expect(drawer.get_by_text('今日暂无运行记录')).to_be_visible()
+        expect(drawer.locator('.log-msg')).to_have_count(0)
+
+    def test_default_log_matches_selected_plan(self):
+        early = dict(job_uuid='early', state='success', started='2026-12-03T06:00:00+08:00')
+        late = dict(job_uuid='late', state='success', started='2026-12-03T07:00:00+08:00')
+        cloud = dict(origin='cloud', id=8, name='分时取数', project='', tables=[], synced_at=late['started'],
+                     latest=late, plans=[dict(clock=clock, frequency='每日', latest=latest)
+                                         for clock, latest in [('06:00', early), ('07:00', late), ('09:00', None)]])
+        self.page.route('**/api/my-automations', lambda r: r.fulfill(json=dict(connected=True, watches=[cloud])))
+        self.page.route('**/api/my-automations/personal-apps*', lambda r: r.fulfill(json={'watches': []}))
+        def history(route):
+            first = 'page=1' in route.request.url
+            route.fulfill(json=dict(runs=[late if first else early], more=first))
+        self.page.route('**/api/my-automations/8/history*', history)
+        reads = []
+        def logs(route):
+            reads.append(route.request.url)
+            route.fulfill(json=dict(logs=[dict(time=early['started'], text='六点同步完成')], more=False))
+        self.page.route('**/api/my-automations/8/jobs/*/logs*', logs)
+        self.page.reload()
+        self.page.locator('.sidebar-nav button').filter(has_text='影刀看板').click()
+        rows = self.page.locator('.auto-row')
+        drawer = self.page.locator('.automation-drawer')
+        rows.filter(has_text='06:00').locator('.auto-title').click()
+        expect(drawer.locator('article').filter(has_text='06:00:00').locator('.log-msg')).to_have_text('六点同步完成')
+        self.page.keyboard.press('Escape')
+        rows.filter(has_text='09:00').locator('.auto-title').click()
+        expect(drawer.locator('article')).to_be_visible()
+        expect(drawer.locator('article .log')).to_have_count(0)
+        self.assertEqual(len(reads), 1)
+        self.assertIn('/jobs/early/', reads[0])
 
     def test_mixed_layout_and_logs(self):
         rows = []
@@ -626,10 +679,8 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.get_by_text('商品经营明细',exact=True).click()
         drawer = self.page.locator('.automation-drawer')
         history = drawer.get_by_role('button', name='今日运行记录')
-        expect(history).to_have_attribute('aria-expanded', 'false')
+        expect(history).to_have_attribute('aria-expanded', 'true')
         expect(drawer).not_to_contain_text('今日失败')
-        history.click()
-        drawer.get_by_role('button', name='查看日志', exact=True).click()
         log = self.page.locator('.automation-drawer .log-msg')
         expect(log).to_have_text(['模拟日志输出', '执行结束'])
         self.page.get_by_text('更早日志', exact=True).click()

@@ -14,6 +14,7 @@ from . import host_presence
 from ..services import agent_updates
 from ..services import local_automation_clients, local_automation_review
 from ..services import host_dispatch as service
+from ..repairs import remote_t3
 
 router = APIRouter()
 AGENT_ROOT = Path(__file__).resolve().parents[3] / "agent"
@@ -101,6 +102,20 @@ class RemoteUpdateReport(UpgradeLease):
     success: bool = False
     agent_version: str = Field(max_length=40)
     message: str = Field(default='', max_length=1000)
+
+
+class T3RepairPoll(Payload):
+    cli_available: bool = True
+
+
+class T3RepairReport(Payload):
+    event: Literal['started', 'waiting', 'finished', 'error']
+    status: str = Field(default='', max_length=40)
+    thread_id: str = Field(default='', max_length=520)
+    run_id: str = Field(default='', max_length=520)
+    thread_link: str = Field(default='', max_length=1000)
+    assistant_text: str = Field(default='', max_length=16000)
+    error: str = Field(default='', max_length=1000)
 
 
 def write_admin(request: Request, user: dict = Depends(admin_user)) -> dict:
@@ -279,7 +294,23 @@ async def heartbeat(request: Request):
     result["ego_probe_enabled"] = host_presence.ego_enabled(result["host"])
     host_presence.heartbeat(request, host_id, payload["ego_status"] if result["ego_probe_enabled"] else None)
     result['local_automation_reader'] = result['host'].get('approval_status') == 'approved'
+    result['t3_repair_enabled'] = (
+        result['host'].get('approval_status') == 'approved' and remote_t3.is_target_host_id(host_id)
+    )
     return result
+
+
+@router.post('/api/agent/t3-repairs/poll')
+async def t3_repair_poll(request: Request):
+    host_id, body = await signed(request, 4096)
+    payload = parse(T3RepairPoll, body) if body else {}
+    return remote_t3.poll(host_id, payload)
+
+
+@router.post('/api/agent/t3-repairs/{case_id}/report')
+async def t3_repair_report(case_id: str, request: Request):
+    host_id, body = await signed(request, 65536)
+    return remote_t3.report(host_id, case_id, parse(T3RepairReport, body))
 
 
 @router.post('/api/agent/local-automations')

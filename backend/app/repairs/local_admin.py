@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 from uuid import uuid4
 
-from . import local_cases as cases, local_dispatch as dispatcher, local_notice as notice
+from . import local_cases as cases, local_dispatch as dispatcher, local_notice as notice, remote_t3
 from .policy import Strict, Provider, Identifier
 from .. import config, database as db, project_packages
 
@@ -62,16 +62,28 @@ def prepare(task_id, selection, factory=dispatcher.transport, account=notice.cli
     path, root = cases.project(task['path'])
     if from_drawer and root.parent not in config.PROJECT_ROOT.parents:
         raise ValueError('请绑定主控 Workspace 下的部门项目')
-    try:
-        workspace = dispatcher.workspace(factory(path), root, allow_empty=from_drawer)
-    except Exception:
-        raise ValueError('请在主控打开 T3 并核对部门工作台') from None
+    remote_host = None
+    if remote_t3.configured_host():
+        with db.connection() as conn:
+            try:
+                remote_host = remote_t3.require_host(conn)
+            except Exception as exc:
+                raise ValueError(getattr(exc, 'detail', None) or '请核对维护电脑配置') from None
+        workspace = root.name
+    else:
+        try:
+            workspace = dispatcher.workspace(factory(path), root, allow_empty=from_drawer)
+        except Exception:
+            raise ValueError('请在主控打开 T3 并核对部门工作台') from None
     try:
         identity, _ = notice.account(account)
     except Exception:
         raise ValueError('请核对主控飞书 CLI 机器人和本人账号') from None
-    return dict(task=task, department=root.name, workspace=workspace, baseline=baseline,
-                source=source_digest(path), account=identity, **selection.model_dump())
+    binding = dict(task=task, department=root.name, workspace=workspace, baseline=baseline,
+                   source=source_digest(path), account=identity, **selection.model_dump())
+    if remote_host:
+        binding.update(remote_host_id=remote_host['id'], remote_host_name=remote_host['name'], mode='simple')
+    return binding
 
 
 def enable(task_id, binding):

@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from .. import config, database as db
-from . import cloud_workflow, local_cases, local_dispatch, local_guard, local_notice, triage
+from . import cloud_workflow, local_cases, local_dispatch, local_guard, local_notice, remote_t3, triage
 
 _toggle = Lock()
 _RETRY = re.compile(r'等待重试|即将重试|正在重试|稍后重试|重试中|等待重跑|retrying|retry scheduled', re.I)
@@ -34,6 +34,7 @@ def init(conn):
         UPDATE repair_notices SET state='cancelled' WHERE state='pending' AND case_id IN
             (SELECT case_id FROM local_t3_runs WHERE kind='cloud' AND generation=OLD.generation);
         END""")
+    remote_t3.init(conn)
 
 
 def prepare(row, *, manual=False):
@@ -46,19 +47,28 @@ def prepare(row, *, manual=False):
         source = source_digest(path)
     except (ValueError, OSError, HTTPException):
         raise HTTPException(409, '请核对主控部门目录、项目源码和 AGENTS.md') from None
-    try:
-        target = local_dispatch.workspace(local_dispatch.transport(path), root, allow_empty=True)
-    except Exception:
-        raise HTTPException(409, '请在主控打开 T3，确认已添加该部门工作台') from None
+    remote_host = None
+    if remote_t3.configured_host():
+        with db.connection() as conn:
+            remote_host = remote_t3.require_host(conn)
+        target = root.name
+    else:
+        try:
+            target = local_dispatch.workspace(local_dispatch.transport(path), root, allow_empty=True)
+        except Exception:
+            raise HTTPException(409, '请在主控打开 T3，确认已添加该部门工作台') from None
     account = None
     if not manual:
         try:
             account, _ = local_notice.account(local_notice.cli)
         except Exception:
             raise HTTPException(409, '请检查主控飞书 CLI 本人账号和机器人登录状态') from None
-    return dict(task=dict(path=str(path), name=row['name'], owner=row['owner'], app=row['app_uuid']),
-                account=account, workspace=target, department=root.name, baseline=source, source=source,
-                provider='codex', model='gpt-6.3-astra')
+    binding = dict(task=dict(path=str(path), name=row['name'], owner=row['owner'], app=row['app_uuid']),
+                   account=account, workspace=target, department=root.name, baseline=source, source=source,
+                   provider='codex', model='gpt-6.3-astra')
+    if remote_host:
+        binding.update(remote_host_id=remote_host['id'], remote_host_name=remote_host['name'], mode='simple')
+    return binding
 
 
 def configure(owner, wid, revision, enabled, audit):
@@ -172,12 +182,15 @@ def _register(conn, grant, job, binding, reason=''):
     if not reason and local_cases.project_busy(conn, asset):
         reason = '项目已有维护记录，请核对原对话'
     key = uuid4().hex
+    is_remote = bool(binding.get('remote_host_id'))
     binding['title'] = cloud_workflow.title(conn, app, binding['task']['name'], job['ended'])
-    binding['workflow'] = cloud_workflow.initial(key)
+    if not is_remote:
+        binding['workflow'] = cloud_workflow.initial(key)
+    machine = f"host:{binding['remote_host_id']}" if is_remote else 'controller'
     conn.execute("""INSERT INTO repair_cases(id,asset,department,job,batch,baseline,category,machine,owner,state,note,created)
-        VALUES (?,?,?,?,'',?,'cloud','controller',?,?,?,?)""",
+        VALUES (?,?,?,?,'',?,'cloud',?,?,?,?,?)""",
         (key, asset, binding['department'], f"cloud:{app}:{uid}:{job['started']}", binding['source'],
-         grant['owner'], 'human' if reason else 'queued', reason, now if binding.get('manual_account') else job['ended']))
+         machine, grant['owner'], 'human' if reason else 'queued', reason, now if binding.get('manual_account') else job['ended']))
     run = conn.execute("""INSERT INTO cloud_t3_attempts(app_uuid,job_uuid,started,ended,first_seen,case_id)
         VALUES (?,?,?,?,?,?)""", (app, uid, job['started'], job['ended'], now, key)).lastrowid
     conn.execute("""INSERT INTO local_t3_runs(kind,run,task_id,generation,binding,version,case_id)
@@ -188,14 +201,14 @@ def _register(conn, grant, job, binding, reason=''):
     return key
 
 
-def _manual_target(conn, owner, wid, revision, job_id, started):
+def _manual_target(conn, owner, wid, revision, job_id, started, *, open_only=False):
     row = conn.execute("""SELECT w.*,w.id AS watch_id,a.revision AS account
         FROM automation_watches w JOIN personal_yingdao a ON a.owner=w.owner
         JOIN users u ON u.id=w.owner AND u.active=1 AND u.role='super_admin' AND u.deleted_at IS NULL
         WHERE w.id=? AND w.owner=? AND w.revision=?""", (wid, owner, revision)).fetchone()
     if not row:
         raise HTTPException(409, '关注或连接已变更，请刷新')
-    existing = conn.execute("""SELECT c.id,c.thread_id,c.state,r.binding,r.task_id,c.owner,r.version
+    existing = conn.execute("""SELECT c.id,c.thread_id,c.state,r.binding,r.task_id,c.owner,r.version,a.id AS attempt_id
         FROM cloud_t3_attempts a JOIN repair_cases c ON c.id=a.case_id
         JOIN local_t3_runs r ON r.case_id=c.id WHERE a.app_uuid=? AND a.job_uuid=? AND a.started=?""",
         (row['app_uuid'], job_id, started)).fetchone()
@@ -203,7 +216,11 @@ def _manual_target(conn, owner, wid, revision, job_id, started):
         if (existing['owner'] != owner or existing['task_id'] != wid or existing['version'] != revision
                 or json.loads(existing['binding'])['task']['path'] != row['project']):
             raise HTTPException(409, '该次运行已关联其他维护记录')
-        return row, None, existing['id']
+        if open_only or not remote_t3.configured_host() or existing['state'] not in ('failed', 'stale'):
+            return row, None, existing['id'], None
+        retry_case = existing['id']
+    else:
+        retry_case = None
     job = _latest(conn, wid)
     if (row['sync_error'] or not job or job['job_uuid'] != job_id or job['started'] != started
             or job['state'] != 'failed' or not job['ended'] or handled(conn, row, job)):
@@ -212,7 +229,7 @@ def _manual_target(conn, owner, wid, revision, job_id, started):
         raise HTTPException(409, '请核对项目目录或正在进行的维护')
     if conn.execute('SELECT 1 FROM repair_approvals WHERE watch_id=?', (wid,)).fetchone():
         raise HTTPException(409, '请先关闭原自动排查')
-    return row, job, None
+    return row, job, None, retry_case
 
 
 def debug(owner, wid, revision, job_id, started, audit, *, open_only=False):
@@ -220,16 +237,23 @@ def debug(owner, wid, revision, job_id, started, audit, *, open_only=False):
     args = owner, wid, revision, job_id, started
     with db.connection() as conn:
         conn.execute('BEGIN')
-        before, _, key = _manual_target(conn, *args)
+        before, _, key, _ = _manual_target(conn, *args, open_only=open_only)
     if not key:
         if open_only:
             raise HTTPException(409, '未找到本次维护，请刷新')
         binding = prepare(before, manual=True)
         with db.transaction() as conn:
-            row, job, key = _manual_target(conn, *args)
+            row, job, key, retry_case = _manual_target(conn, *args, open_only=open_only)
             if row['account'] != before['account'] or row['project'] != before['project']:
                 raise HTTPException(409, '账号或目录已变更，请刷新')
             if not key:
+                if retry_case is not None:
+                    conn.execute("DELETE FROM repair_notices WHERE case_id=?", (retry_case,))
+                    conn.execute("DELETE FROM cloud_t3_attempts WHERE case_id=?", (retry_case,))
+                    conn.execute("DELETE FROM local_t3_runs WHERE case_id=?", (retry_case,))
+                    if db.table_exists(conn, 'remote_t3_jobs'):
+                        conn.execute("DELETE FROM remote_t3_jobs WHERE case_id=?", (retry_case,))
+                    conn.execute("DELETE FROM repair_cases WHERE id=?", (retry_case,))
                 binding['manual_account'] = row['account']
                 key = _register(conn, dict(row, generation=uuid4().hex), job, binding)
                 audit(conn)
@@ -243,7 +267,10 @@ def debug(owner, wid, revision, job_id, started, audit, *, open_only=False):
     title = binding.get('title') or '自动修复 ' + key
     if case['thread_id']:
         try:
-            cloud_workflow.open_thread(binding, case['thread_id'])
+            if binding.get('remote_host_id'):
+                remote_t3.open_thread(key, case['thread_id'])
+            else:
+                cloud_workflow.open_thread(binding, case['thread_id'])
         except Exception:
             raise HTTPException(502, f'无法打开原对话，请在 T3 搜索「{title}」') from None
         return dict(opened=True, title=title)

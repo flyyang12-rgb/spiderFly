@@ -9,7 +9,7 @@ import re
 
 from .. import database as db
 from ..services import failure_reason, local_t3
-from . import cloud_workflow, codex, desktop, local_cases, local_guard, local_notice, local_outcome, queue, triage
+from . import cloud_workflow, codex, desktop, local_cases, local_guard, local_notice, local_outcome, queue, remote_t3, triage
 
 log = logging.getLogger(__name__)
 _ID = re.compile(r'[\w][\w:%.+-]{0,511}')
@@ -130,20 +130,29 @@ def start_one(factory=None, *, case_id=None):
         return
     key = case['id']
     binding = json.loads(case['binding'])
+    is_remote = bool(binding.get('remote_host_id'))
     try:
         from .local_admin import source_digest
         path, root = local_cases.project(binding['task']['path'])
-        if binding['baseline'] != case['baseline'] or source_digest(path) != binding['source']:
-            with db.transaction() as conn:
-                local_guard.stop(conn, case, '项目源码或执行版本与确认时不同，请核对')
-            return
-        call = factory(path)
-        target = workspace(call, root, allow_empty=binding['workspace'] == str(root))
-        if target != binding['workspace'] and binding['workspace'] != str(root):
-            raise ValueError()
-    except Exception:
+        if is_remote:
+            with db.connection() as conn:
+                remote_host = remote_t3.require_host(conn)
+                if not remote_t3.hosts._online(remote_host):
+                    return
+            call = None
+        else:
+            if binding['baseline'] != case['baseline'] or source_digest(path) != binding['source']:
+                with db.transaction() as conn:
+                    local_guard.stop(conn, case, '项目源码或执行版本与确认时不同，请核对')
+                return
+            call = factory(path)
+            target = workspace(call, root, allow_empty=binding['workspace'] == str(root))
+            if target != binding['workspace'] and binding['workspace'] != str(root):
+                raise ValueError()
+    except Exception as exc:
+        msg = exc.detail if hasattr(exc, 'detail') and isinstance(exc.detail, str) else '请核对主控项目目录、AGENTS.md 和部门工作台'
         with db.transaction() as conn:
-            local_guard.stop(conn, case, '请核对主控项目目录、AGENTS.md 和部门工作台')
+            local_guard.stop(conn, case, msg)
         return
     cloud_info = None
     diagnose = False
@@ -164,7 +173,7 @@ def start_one(factory=None, *, case_id=None):
         if evidence is None:
             return
         cloud_info, phase = evidence
-        diagnose = phase == 'diagnose'
+        diagnose = not is_remote and phase == 'diagnose'
         if diagnose and binding.get('workflow'):
             binding['workflow']['phase'] = phase
     with desktop.admission, db.transaction() as conn:
@@ -185,10 +194,24 @@ def start_one(factory=None, *, case_id=None):
             return local_guard.stop(conn, case, '缺少可安全发送的异常或日志，请人工核对')
         if diagnose and not binding.get('workflow'):
             return local_guard.stop(conn, case, '旧版维护无法只读排查，请核对本次验证记录')
-        message = prompt(binding, case, info)
+        if is_remote:
+            summary_text = (info.get('初步分析') or info.get('异常') or message_hint or '').strip()
+            excerpt_text = (info.get('原始日志') or info.get('日志摘录') or '').strip()
+            message = remote_t3.simple_prompt(
+                binding['task']['path'], summary=summary_text, excerpt=excerpt_text, task_name=binding['task']['name']
+            )
+            binding['original_summary'] = summary_text
+        else:
+            message = prompt(binding, case, info)
         if local_guard.expired(case['created'], db.utc_now(), case['kind']):
             return local_guard.expire(conn, case)
         if not queue.take(conn, case_id=key):
+            return
+        if is_remote:
+            conn.execute('UPDATE local_t3_runs SET binding=? WHERE case_id=?',
+                         (json.dumps(binding, ensure_ascii=False), key))
+            conn.execute('UPDATE repair_cases SET batch=? WHERE id=?', (batch, key))
+            remote_t3.enqueue_job(conn, key, binding['remote_host_id'], binding, message)
             return
         if diagnose:
             conn.execute('UPDATE local_t3_runs SET binding=? WHERE case_id=?',
@@ -294,8 +317,8 @@ def reconcile(case, factory=transport):
 def check_threads(*, overdue=False, factory=transport):
     with db.connection() as conn:
         inflight = conn.execute("""SELECT r.*,c.id,c.thread_id,c.run_id,c.state,c.job FROM local_t3_runs r
-            JOIN repair_cases c ON c.id=r.case_id WHERE
-            (c.state IN ('analyzing','uncertain') AND ?=0) OR (r.thread_pending=1 AND ?=1)""",
+            JOIN repair_cases c ON c.id=r.case_id WHERE c.machine='controller' AND (
+            (c.state IN ('analyzing','uncertain') AND ?=0) OR (r.thread_pending=1 AND ?=1))""",
             (overdue, overdue)).fetchall()
     for item in inflight:
         try:

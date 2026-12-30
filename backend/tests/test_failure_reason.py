@@ -80,6 +80,17 @@ class FailureReasonTests(unittest.TestCase):
                 "content": '{"reason":"' + reason + '","manual":false}'}}]}
             self.assertEqual(reasons._ask("HTTP 429", {}), (reason, False))
 
+    def test_cloud_explanation_only_adds_information(self):
+        with patch.object(reasons.ai_settings, "model_request") as request:
+            request.return_value = {"choices": [{"finish_reason": "stop", "message": {
+                "content": '{"reason":"请求太频繁","manual":false}'}}]}
+            self.assertEqual(reasons._ask("HTTP 429", {}, cloud=True), ("请求太频繁", False))
+            prompt = request.call_args.args[0][0]["content"]
+            self.assertIn("4至12个汉字", prompt)
+            self.assertNotIn("没能确认店铺登录状态", prompt)
+            request.return_value["choices"][0]["message"]["content"] = '{"reason":"","manual":true}'
+            self.assertEqual(reasons._ask("请本人扫码", {}, cloud=True), (None, True))
+
     def test_report_wait_uses_observed_step_even_with_old_ai_cache(self):
         import sqlite3
         conn = sqlite3.connect(":memory:")
@@ -95,8 +106,8 @@ class FailureReasonTests(unittest.TestCase):
         reasons.attach(conn, [item], "cloud")
         self.assertEqual(item["reason"], raw)
         self.assertEqual(item["failure_detail"]["day"], "2026-01-02")
-        self.assertEqual(item["failure_reason"], fact +
-                         "（下载管理里没找到可用的新报表，这不代表当天没数据）")
+        self.assertEqual(item["failure_detail"]["message"], "商品效果报表超时")
+        self.assertEqual(item["failure_reason"], fact + "（没找到可下载的新报表）")
         self.assertFalse(reasons.triage.cloud_action(item))
         for text in (fact, raw.replace("01-02", "02-31"), raw + "，HTTP 503", raw + "，需要本人扫码"):
             self.assertIsNone(reasons._cloud_detail(text, reasons.extract(text)))
@@ -116,7 +127,7 @@ class FailureReasonTests(unittest.TestCase):
         self.assertEqual(item["failure_reason"], fact)
         self.assertEqual(item["failure_detail"], dict(day="2026-01-02", steps=[
             dict(label="关键词详情", message="部分数据未入库"),
-            dict(label="店铺词下商品", message="请确认账号已登录，并有权查看这张报表"),
+            dict(label="店铺词下商品", message="需核对登录和权限"),
         ]))
         self.assertFalse(reasons.triage.cloud_action(item))
         for text in (fact + "；网页关闭失败", fact + "；17 新步骤：", "2026-01-02 10:30 查询超时"):

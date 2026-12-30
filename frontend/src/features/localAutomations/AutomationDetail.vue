@@ -5,6 +5,7 @@ import { useToday } from '../../workspace/useToday'
 import { useWorkspaceContext } from '../../workspace/context'
 import FailureAdvice from '../executions/FailureAdvice.vue'
 import RepairObservation from './RepairObservation.vue'
+import { watchBrief, briefText } from './watchBrief'
 import { resolutionKey, recoveryActive, failureText } from '../../lib/today'
 import { tableLabel, compactTime } from '../../lib/format'
 import { request } from '../../lib/api'
@@ -58,6 +59,10 @@ const resolveKey = computed(() => resolutionKey(props.row.today?.issueSource, pr
 const resolving = computed(() => Boolean(resolveKey.value && today.resolvingKey === resolveKey.value))
 const inMaintenance = computed(() => !!watchItem.value?.latest?.maintenance?.busy)
 const initialAnalysis = computed(() => failureText(watchItem.value?.latest, props.row.state.hint))
+const brief = computed(() => {
+  const run = watchItem.value?.latest
+  return watchBrief(initialAnalysis.value, run?.failure_detail, run?.reason)
+})
 const handled = computed(() => !!(props.row.today.recovered || props.row.today.resolved))
 const canConfigure = computed(() => watchItem.value?.can_maintain && !personal.value)
 const recovery = computed(() => props.row.today.recovery)
@@ -75,7 +80,8 @@ const showRetry = computed(() => !!recovery.value && !props.row.today.resolved &
 const statusLabel = computed(() => showRetry.value ? props.row.today.retryLabel : activeMaintenance.value?.label)
 const badge = computed(() => maintenanceBadge(statusLabel.value))
 const repairNote = computed(() => showRetry.value ? '' : maintenanceNote(initialAnalysis.value, activeMaintenance.value))
-const historyOpen = ref(!!props.initialJob)
+const historyOpen = ref(true)
+let logChosen = false
 const retryTime = computed(() => recovery.value?.started_at || recovery.value?.created_at || recovery.value?.ended_at)
 const confirmation = ref(''), backButton = ref(null), rerunButton = ref(null), stopButton = ref(null)
 const actionError = ref(''), submitted = ref(false)
@@ -136,8 +142,19 @@ async function submitAction() {
     if (key === resolveKey.value && e.status !== 401) actionError.value = e.message
   }
 }
+const rerunEnd = ref(null)
+watch(rerunEnd, (end, _, cleanup) => {
+  if (!end) return
+  const observer = new IntersectionObserver(([entry]) => {
+    if (entry.isIntersecting && end === rerunEnd.value && !closing.value && !unmounted) readRerunLogs(true)
+  }, { root: end.parentElement })
+  observer.observe(end)
+  cleanup(() => observer.disconnect())
+}, { flush: 'post' })
+
 async function readRerunLogs(append = false) {
   if (reading.value) return
+  logChosen = true
   if (!append && rerunLogs.value) { rerunLogs.value = null; return }
   const id = recovery.value.id
   if (!append) { rerunLogs.value = []; cursor.value = null }
@@ -147,7 +164,7 @@ async function readRerunLogs(append = false) {
     const data = await today.recoveryLogs(id, cursor.value || 0)
     if (!data || id !== recovery.value?.id) return
     rerunLogs.value.push(...data.logs)
-    cursor.value = data.more ? data.cursor : null
+    cursor.value = data.more && data.cursor > (cursor.value || 0) ? data.cursor : null
   } catch (e) {
     if (id === recovery.value?.id && e.status !== 401) logsError.value = e.message
   } finally {
@@ -231,11 +248,12 @@ async function history(reset = false) {
   }
 }
 async function readLogs(run, mode = 'open') {
+  logChosen = true
   logController?.abort()
   const token = ++sequence
   if (mode === 'open' && current.value === run.job_uuid) { current.value = null; checking.value = false; return }
   if (unmounted || closing.value) return
-  if (mode === 'open') { logs.value = []; logPage.value = 1; logCursor.value = 0 }
+  if (mode === 'open' || mode === 'initial') { logs.value = []; logPage.value = 1; logCursor.value = 0 }
   const controller = logController = new AbortController()
   current.value = run.job_uuid
   checking.value = true
@@ -281,8 +299,6 @@ const latestReceipt = computed(() => {
 })
 const showHistorySummary = run => !latestReceipt.value ||
   (run.maintenance?.original || run.job_uuid) !== (latestReceipt.value.original || watchItem.value.latest.job_uuid)
-const pastFailure = run => run.maintenance?.label === '失败' &&
-  (run !== latestRun.value || showRetry.value || activeMaintenance.value?.label !== '失败')
 const summaryRows = computed(() => {
   const tone = badge.value?.tone
   if (showRetry.value) {
@@ -294,17 +310,16 @@ const summaryRows = computed(() => {
         (start ? ' · ' + compactTime(start, { showToday: false }) : '')]]
     }
     if (tone === 'success') return [
-      ['原因', initialAnalysis.value], ['处理', '使用本机当前版本重新运行。'],
-      ['验证', '本机重跑成功' + (retry.ended_at ? ' · ' + compactTime(retry.ended_at, { showToday: false }) : '')],
+      ['原因', briefText(brief.value)], ['处理', '本机重跑'], ['验证', '运行成功'],
     ]
     return [[tone === 'failed' ? '失败原因' : '重跑状态',
-      retry.reason ? failureText(retry) : '本机重跑' + (states[retry.state] || '待确认')]]
+      retry.reason ? briefText(watchBrief(failureText(retry), null, retry.reason)) : '本机重跑' + (states[retry.state] || '待确认')]]
   }
   if (tone === 'success') {
     if (!canConfigure.value && !latestReceipt.value?.summary) return [['验证', '本次异常已处理。']]
     const receipt = latestReceipt.value?.summary
     if (!receipt) return [['处理', failure.value || (busy.value ? '正在读取维护摘要…' : '暂无维护摘要')]]
-    return [['原因', receipt.cause], ['处理', receipt.fix], ['验证', receipt.verification]]
+    return [['原因', briefText(watchBrief(receipt.cause))], ['处理', receipt.fix], ['验证', receipt.verification]]
       .filter(([, value]) => value)
   }
   if (tone === 'failed') return [['失败原因', repairNote.value || '未记录其他失败原因']]
@@ -313,8 +328,18 @@ const summaryRows = computed(() => {
   }[statusLabel.value] || '正在处理']]
   return []
 })
-watch([() => recovery.value?.id, () => badge.value?.tone, () => !!props.row.today.resolved], () => {
-  if (!current.value || current.value === watchItem.value?.latest?.job_uuid) historyOpen.value = false
+// Open one log per drawer. A refresh must not undo a manual collapse or switch.
+const requestedJob = computed(() => props.initialJob || (props.row.multiple ? props.row.today.job : ''))
+watch([runs, historyOpen], ([list, open]) => {
+  if (!open || logChosen || !watchItem.value || unmounted || closing.value) return
+  if (!props.initialJob && recovery.value && today.canLocalRerun && !offline.value) {
+    readRerunLogs()
+    return
+  }
+  const target = requestedJob.value
+    ? list.find(run => run.job_uuid === requestedJob.value)
+    : !props.row.multiple && list[0]
+  if (target) readLogs(target, props.initialJob ? 'open' : 'initial')
 })
 watch([() => watchItem.value?.synced_at, () => watchItem.value?.latest], async ([sync, run], [lastSync, previous]) => {
   const changed = attempt(run) !== attempt(previous)
@@ -337,7 +362,7 @@ watch([() => watchItem.value?.synced_at, () => watchItem.value?.latest], async (
   }
   if (follow && run && !current.value && attempt(run) === attempt(watchItem.value?.latest)) {
     const latest = runs.value.find(item => attempt(item) === attempt(run))
-    if (latest) readLogs(latest)
+    if (latest) readLogs(latest, 'initial')
   }
 })
 onMounted(async () => {
@@ -345,17 +370,15 @@ onMounted(async () => {
   drawer.value.focus({ preventScroll: true })
   await history()
   if (unmounted || closing.value || !drawer.value) return
-  // Only an explicit log link opens history. Still fetch the current receipt for the status button.
-  const wantedJob = props.initialJob || (badge.value?.tone === 'success' && !showRetry.value ? props.row.today?.job : '')
-  let initial = wantedJob ? runs.value.find(run => run.job_uuid === wantedJob) : null
-  for (let extra = 0; wantedJob && !initial && more.value && !failure.value && extra < 5; extra++) {
+  // A notification or a particular plan can point past the first page.
+  const wantedJob = requestedJob.value
+  if (!wantedJob) return
+  const found = () => runs.value.some(run => run.job_uuid === wantedJob)
+  for (let extra = 0; !found() && more.value && !failure.value && extra < 5; extra++) {
     await history()
     if (unmounted || closing.value || !drawer.value) return
-    initial = runs.value.find(run => run.job_uuid === wantedJob)
   }
-  if (!props.initialJob || !historyOpen.value) return
-  if (!initial && !failure.value) failure.value = '这次运行已更新或不在当前记录中，请查看最新状态'
-  if (drawer.value && !unmounted && !closing.value && initial && !current.value) readLogs(initial)
+  if (props.initialJob && !found() && !failure.value) failure.value = '这次运行已更新或不在当前记录中，请查看最新状态'
 })
 onBeforeUnmount(() => {
   unmounted = true
@@ -413,11 +436,11 @@ onBeforeUnmount(() => {
         <p v-if="watchItem.plan_error">{{ watchItem.plan_error }}</p>
       </details>
       <IssueResolutionBanner :entry="row.today" :name="row.name" />
-      <FailureAdvice v-if="watchItem && row.today.issue" watch-layout :reason="initialAnalysis"
-        :detail="watchItem.latest?.failure_detail" :pending="watchItem.latest?.failure_pending" />
+      <FailureAdvice v-if="watchItem && row.today.issue" :reason="initialAnalysis"
+        :brief="brief" :pending="watchItem.latest?.failure_pending" />
       <p v-else-if="!badge && row.state.hint && (!row.time || row.today.time) && (!watchItem || !row.today.issueRunKey || row.state.kind !== 'failed')"
         class="hint" :class="{danger:row.today.issue}">{{ row.state.hint }}</p>
-      <RepairObservation v-if="canConfigure || showRetry || badge"
+      <RepairObservation v-if="canConfigure || showRetry || badge" watch-layout
         :endpoint="canConfigure ? base + '/' + watchItem.id + '/maintenance' : undefined"
         :key="attempt(watchItem.latest) + ':' + (recovery?.id || '')" :note="!badge || badge.tone === 'running' ? repairNote : ''"
         :enabled="watchItem.maintenance_enabled" :revision="watchItem.revision" :label="statusLabel"
@@ -431,7 +454,7 @@ onBeforeUnmount(() => {
               </template>
             </dl>
             <button v-if="inMaintenance && badge && activeMaintenance?.has_thread && showFailure && !debugRun"
-              class="plain progress-debug" :disabled="copying" @click="openFailure">{{ failureLabel }}</button>
+              class="plain progress-debug" :disabled="copying" @click="emit('open', props.row, watchItem.latest, null, true)">{{ failureLabel }}</button>
           </div>
         </template>
       </RepairObservation>
@@ -448,7 +471,7 @@ onBeforeUnmount(() => {
               <span class="run-badge" :class="running ? 'running' : recovery.state">{{ states[recovery.state] || '待确认' }}</span>
               <span class="run-machine">本机重跑</span>
               <button v-if="today.canLocalRerun" class="plain" :disabled="offline || reading"
-                :aria-expanded="!!rerunLogs" @click="readRerunLogs()">{{ rerunLogs ? '收起重跑日志' : '查看重跑日志' }}</button>
+                :aria-expanded="!!rerunLogs" @click="readRerunLogs()">{{ rerunLogs ? '收起' : '查看日志' }}</button>
               <span v-else class="run-machine">请在主控电脑查看日志</span>
             </div>
             <div v-if="rerunLogs && today.canLocalRerun" class="log">
@@ -461,9 +484,10 @@ onBeforeUnmount(() => {
                   </div>
                 </template>
                 <div v-else class="log-muted">{{ reading ? '正在读取…' : '暂无详细日志' }}</div>
+                <div v-if="cursor && historyOpen && !reading && !logsError && !offline" :key="cursor" ref="rerunEnd" aria-hidden="true"></div>
               </div>
               <p v-if="logsError" role="alert">{{ logsError }}</p>
-              <button v-if="cursor || logsError" class="plain" :disabled="reading || offline" @click="readRerunLogs(true)">{{ logsError ? '重新读取' : '更多日志' }}</button>
+              <button v-if="logsError" class="plain" :disabled="reading || offline" @click="readRerunLogs(true)">重新读取</button>
             </div>
           </div>
           <p v-if="failure" class="drawer-msg" role="alert">{{ failure }}</p>
@@ -474,10 +498,6 @@ onBeforeUnmount(() => {
               <span v-if="run.machine && !personal" class="run-machine" title="实际执行机器">{{ plainText(run.machine) }}</span>
               <button class="plain" :aria-expanded="current===run.job_uuid" @click="readLogs(run)">{{ current === run.job_uuid ? '收起' : '查看日志' }}</button></div>
             <p v-if="run.reason && run.job_uuid !== watchItem.latest?.job_uuid" class="run-reason">{{ run.state === 'failed' ? failureText(run) : plainText(run.reason) }}</p>
-            <details v-if="pastFailure(run)" class="past-maintenance-failure">
-              <summary>上次维护失败</summary>
-              <p class="run-reason">{{ plainText(run.maintenance.note) || '未记录失败原因' }}</p>
-            </details>
             <div v-if="current===run.job_uuid" class="log">
               <p v-if="logError" role="alert">{{ logError }}</p>
               <div v-else class="log-box" tabindex="0">
@@ -590,6 +610,7 @@ footer .danger:not(.unfollow):hover:not(:disabled){background:var(--coral-soft);
 .related-tables details div{user-select:all}
 .drawer-body{padding:20px 24px 24px;min-height:0;overflow:auto;overflow-wrap:anywhere}
 h2{font-size:var(--workspace-item-title);margin:0;overflow-wrap:anywhere}
+.maintenance-switch + .section-heading{margin-top:7px}
 .section-heading{margin:16px 0 0;border-top:1px solid var(--border-soft);font-size:14.5px;font-weight:600;line-height:1.45;color:#1c3327}
 .section-heading button{display:flex;align-items:center;justify-content:space-between;width:100%;border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:14px 0;text-align:left}
 .section-heading button::after{content:'';width:7px;height:7px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);margin-right:4px}
@@ -608,8 +629,6 @@ article{border-top:1px solid var(--border-soft);padding:12px 0;font-size:14px}
 .retry-record{padding:0 0 12px;font-size:14px}
 .run-time{font-variant-numeric:tabular-nums;color:var(--ink)}
 .run-machine{color:var(--muted);font-size:13px}
-.past-maintenance-failure{margin-top:6px;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
-.past-maintenance-failure summary{cursor:pointer;width:fit-content}
 .run-reason{margin:6px 0 0;font-size:13px;line-height:1.55;color:var(--muted);white-space:pre-wrap}
 .log{margin-top:10px;padding:0;background:none}
 .log > button{margin:6px 10px 0 0}

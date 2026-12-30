@@ -26,7 +26,7 @@ from ..ego_profiles import decode_ego_profiles, encode_ego_profiles
 from . import failure_reason
 
 PROTOCOL_VERSION = 1
-CURRENT_AGENT_VERSION = "0.5.5"
+CURRENT_AGENT_VERSION = "0.5.6"
 PROJECT_AGENT_VERSION = (0, 5, 3)
 MINIMUM_AGENT_VERSION = "0.3.0"
 ENVIRONMENT_AGENT_VERSION = "0.4.0"
