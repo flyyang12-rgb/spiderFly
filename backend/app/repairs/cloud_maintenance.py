@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from .. import config, database as db
+from .. import database as db
 from . import cloud_workflow, local_cases, local_dispatch, local_guard, local_notice, remote_t3, triage
 
 _toggle = Lock()
@@ -41,8 +41,7 @@ def prepare(row, *, manual=False):
     from .local_admin import source_digest
     try:
         path, root = local_cases.project(row['project'])
-        workspace = next((p for p in config.PROJECT_ROOT.parents if p.name.casefold() == 'workspace'), None)
-        if not workspace or root.parent != workspace:
+        if root.parent != local_cases.controller_workspace():
             raise ValueError()
         source = source_digest(path)
     except (ValueError, OSError, HTTPException):
@@ -67,7 +66,7 @@ def prepare(row, *, manual=False):
                    account=account, workspace=target, department=root.name, baseline=source, source=source,
                    provider='codex', model='gpt-6.3-astra')
     if remote_host:
-        binding.update(remote_host_id=remote_host['id'], remote_host_name=remote_host['name'], mode='simple')
+        binding['remote_host_id'] = remote_host['id']
     return binding
 
 

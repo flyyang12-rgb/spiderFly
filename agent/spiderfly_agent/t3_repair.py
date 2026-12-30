@@ -215,7 +215,7 @@ class T3RepairWorker:
                 thread_id = found.get('threadId') or ''
                 if not thread_id:
                     return
-            snapshot = _read_thread(thread_id, messages=20)
+            snapshot = _read_thread(thread_id)
             meta = snapshot.get('thread') or {}
             status = str(meta.get('status') or '')
             link = str(meta.get('link') or '')
@@ -255,7 +255,7 @@ class T3RepairWorker:
             pass
 
     def tick(self) -> None:
-        response = self.api.request('POST', '/api/agent/t3-repairs/poll', {'cli_available': find_cli() is not None})
+        response = self.api.request('POST', '/api/agent/t3-repairs/poll')
         dispatch = response.get('dispatch')
         if isinstance(dispatch, dict) and dispatch.get('case_id'):
             self._handle_dispatch(dispatch)

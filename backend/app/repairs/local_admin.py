@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from . import local_cases as cases, local_dispatch as dispatcher, local_notice as notice, remote_t3
 from .policy import Strict, Provider, Identifier
-from .. import config, database as db, project_packages
+from .. import database as db, project_packages
 
 
 class Model(Strict):
@@ -60,7 +60,7 @@ def prepare(task_id, selection, factory=dispatcher.transport, account=notice.cli
     if not task['path']:
         raise ValueError('请在任务说明中填写一个项目目录')
     path, root = cases.project(task['path'])
-    if from_drawer and root.parent not in config.PROJECT_ROOT.parents:
+    if from_drawer and root.parent != cases.controller_workspace():
         raise ValueError('请绑定主控 Workspace 下的部门项目')
     remote_host = None
     if remote_t3.configured_host():
@@ -82,7 +82,7 @@ def prepare(task_id, selection, factory=dispatcher.transport, account=notice.cli
     binding = dict(task=task, department=root.name, workspace=workspace, baseline=baseline,
                    source=source_digest(path), account=identity, **selection.model_dump())
     if remote_host:
-        binding.update(remote_host_id=remote_host['id'], remote_host_name=remote_host['name'], mode='simple')
+        binding['remote_host_id'] = remote_host['id']
     return binding
 
 

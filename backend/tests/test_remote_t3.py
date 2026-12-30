@@ -1,6 +1,5 @@
 """Remote T3 maintenance tests: simple 3-line prompt dispatched to Agent host and reported back."""
 import json
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -8,10 +7,10 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from app import config, database as db
+from app import database as db
 from app.repairs import cloud_maintenance, local_dispatch, local_notice, remote_t3
-from app.services import host_dispatch, watch_sync
-from tests import test_cloud_maintenance, test_hosts
+from app.services import host_dispatch
+from tests import test_cloud_maintenance
 
 AGENT_ROOT = Path(__file__).resolve().parents[2] / 'agent'
 if str(AGENT_ROOT) not in sys.path:
@@ -193,12 +192,13 @@ class RemoteT3MaintenanceTests(unittest.TestCase):
 
         fake_api = FakeApi()
         with patch.object(t3_repair, 'Api', return_value=fake_api), \
-             patch.object(t3_repair, 'find_cli', return_value=Path('C:/t3.cmd')), \
+             patch.object(t3_repair, 'find_cli', side_effect=AssertionError('poll must not look up the CLI')), \
              patch.object(t3_repair, 'run_t3', side_effect=fake_run_t3), \
              patch.object(t3_repair, 'ensure_department_project', return_value=Path('C:/projects/市场部')):
             worker = t3_repair.T3RepairWorker(fake_api)
             worker.tick()
             worker.tick()
+            self.assertEqual(fake_api.polls, 2)
 
         self.assertEqual(len(reports), 2)
         self.assertEqual(reports[0][1]['event'], 'started')

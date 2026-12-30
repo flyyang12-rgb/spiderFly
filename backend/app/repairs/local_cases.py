@@ -7,7 +7,7 @@ import os
 import re
 from uuid import uuid4
 
-from .. import database as db, project_packages
+from .. import config, database as db, project_packages
 from ..services import local_t3
 
 
@@ -28,6 +28,12 @@ def init(conn):
 def path_in(description):
     paths = re.findall(r'(?m)^[^\S\n]*项目目录(?:[^\S\n]*[:：][^\S\n]*|[^\S\n]+)([^\r\n]+)', description)
     return paths[0].strip() if len(paths) == 1 else ''
+
+
+def controller_workspace():
+    # A standalone controller sits beside Workspace. Keep the original nested layout too.
+    root = config.PROJECT_ROOT
+    return next((p for p in root.parents if p.name.casefold() == 'workspace'), root.parent / 'Workspace')
 
 
 def project(raw):

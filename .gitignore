@@ -4,6 +4,7 @@
 .spiderfly-env-*
 .venv/
 data/
+/本机备份/
 frontend/node_modules/
 /work/notify-check-*/
 共享工作区/

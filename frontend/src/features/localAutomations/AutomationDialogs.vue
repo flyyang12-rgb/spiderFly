@@ -24,19 +24,6 @@ function open(key, job = '') {
   selectedKey.value = key
 }
 const selected = computed(() => rows.value.find(r => r.key === selectedKey.value))
-let waitingForThread = null
-watch(selectedKey, () => { waitingForThread = null })
-watch(selected, row => {
-  const run = row?.watch?.latest
-  if (!waitingForThread || !run) return
-  if (waitingForThread.job !== run.job_uuid || waitingForThread.started !== run.started ||
-      waitingForThread.revision !== row.watch.revision || waitingForThread.day !== today.day) {
-    waitingForThread = null
-  } else if (run.maintenance?.has_thread && !copying.value) {
-    waitingForThread = null
-    openFailure(row, run, null, true)
-  }
-})
 watch(selected, value => { if (!value) selectedKey.value = '' })
 watch(watches, rows => {
   if (editing.value?.origin === 'personal' && !rows.some(item => item.id === editing.value.id)) {
@@ -147,7 +134,7 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null, openO
   } finally { copying.value = false }
 }
 
-defineExpose({ open, edit, settings: () => { modal.value = 'settings' }, copying, openFailure })
+defineExpose({ open, edit, settings: () => { modal.value = 'settings' } })
 </script>
 
 <template>

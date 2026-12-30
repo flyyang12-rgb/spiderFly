@@ -303,8 +303,9 @@ async def heartbeat(request: Request):
 @router.post('/api/agent/t3-repairs/poll')
 async def t3_repair_poll(request: Request):
     host_id, body = await signed(request, 4096)
-    payload = parse(T3RepairPoll, body) if body else {}
-    return remote_t3.poll(host_id, payload)
+    if body:  # Agent 0.5.6 includes cli_available. Keep validating its request body.
+        parse(T3RepairPoll, body)
+    return remote_t3.poll(host_id)
 
 
 @router.post('/api/agent/t3-repairs/{case_id}/report')

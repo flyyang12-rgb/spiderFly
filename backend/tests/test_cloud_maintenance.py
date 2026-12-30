@@ -173,6 +173,12 @@ class CloudMaintenanceTests(unittest.TestCase):
         self.assertFalse(db.fetch_all('SELECT * FROM cloud_t3_grants'))
         self.assertEqual(len(db.fetch_all("SELECT * FROM audit_logs WHERE action='cloud_debug'")), 1)
 
+    def test_controller_beside_workspace_only_accepts_its_own_departments(self):
+        with patch.object(config, 'PROJECT_ROOT', self.path.parents[2] / 'other' / 'spider fly'):
+            self.assertEqual(self.toggle().status_code, 409)
+        with patch.object(config, 'PROJECT_ROOT', self.path.parents[2] / 'spider fly'):
+            self.enable()
+
     def test_manual_rejects_stale_mismatched_or_untrusted_input(self):
         self.sync()
         for payload in [dict(revision=2),dict(started=self.at(12)),dict(job=str(uuid4()))]:

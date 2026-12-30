@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 from .. import database as db
-from ..services import failure_reason, local_t3
+from ..services import failure_reason, host_dispatch, local_t3
 from . import cloud_workflow, codex, desktop, local_cases, local_guard, local_notice, local_outcome, queue, remote_t3, triage
 
 log = logging.getLogger(__name__)
@@ -137,9 +137,8 @@ def start_one(factory=None, *, case_id=None):
         if is_remote:
             with db.connection() as conn:
                 remote_host = remote_t3.require_host(conn)
-                if not remote_t3.hosts._online(remote_host):
+                if not host_dispatch._online(remote_host):
                     return
-            call = None
         else:
             if binding['baseline'] != case['baseline'] or source_digest(path) != binding['source']:
                 with db.transaction() as conn:

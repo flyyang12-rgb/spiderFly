@@ -28,6 +28,8 @@ class SetupWizardTests(unittest.TestCase):
         fixture = test_connect.ConnectTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
+        # The simulated installer writes a result JSON into TEMP.
+        fixture.env.update(TEMP=str(fixture.root), TMP=str(fixture.root))
         fixture.use_real_preparation()
         (fixture.data/'config.json').unlink()
         fixture.env['FAKE_PIP_FAIL_MODE'] = 'install'

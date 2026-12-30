@@ -25,8 +25,7 @@ os.environ['SPIDERFLY_WORK_DIR'] = str(STAGE / 'work')
 sys.path.insert(0, str(ROOT / 'backend'))
 from app import config, database, security, maintenance, ai_settings
 from app.main import app
-from app.api import local_automations as local_api
-from app.services import host_dispatch, local_automation_sources as sources, local_automations as actions
+from app.services import host_dispatch, local_automations as actions
 from app.services import local_codex_account as account, local_automation_review as review
 from tests import test_local_automations as fixtures
 from tests.test_local_automations import writable

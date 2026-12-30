@@ -137,6 +137,15 @@ class Controller(TestCase):
         self.activity_url = '/api/tasks/28/activity'
         return self.enterContext(TestClient(api, client=('127.0.0.1',1234)))
 
+    def test_drawer_accepts_workspace_beside_controller(self):
+        client = self.drawer()
+        state = client.get(self.activity_url).json()['maintenance']
+        body = dict(enabled=True, revision=state['revision'])
+        with patch.object(config, 'PROJECT_ROOT', self.path.parents[3] / 'spider fly'):
+            reply = client.post(self.setting_url, json=body)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertTrue(reply.json()['enabled'])
+
     def test_drawer_switch_is_local_audited_and_only_captures_future_runs(self):
         client = self.drawer()
         original = db.fetch_one('SELECT * FROM tasks WHERE id=28')

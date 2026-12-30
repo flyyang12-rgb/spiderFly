@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from .. import database as db
-from ..services import failure_reason, host_dispatch as hosts, yingdao_read
+from ..services import failure_reason, yingdao_read
 from . import cloud_proof, local_cases, local_notice, triage
 
 PROMPT_HEADER = '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。'
@@ -84,13 +84,6 @@ def require_host(conn) -> dict:
     return host
 
 
-def require_online_host(conn) -> dict:
-    host = require_host(conn)
-    if not hosts._online(host):
-        raise HTTPException(409, f'维护电脑（{host["name"]}）当前离线，请确认电脑 B 在线')
-    return host
-
-
 def is_target_host_id(host_id: int) -> bool:
     if not configured_host():
         return False
@@ -142,7 +135,7 @@ def enqueue_job(conn, case_id: str, host_id: int, binding: dict, prompt_text: st
     )
 
 
-def poll(host_id: int, payload: dict | None = None) -> dict:
+def poll(host_id: int) -> dict:
     with db.transaction() as conn:
         host = target_host(conn)
         if not host or host['id'] != host_id or not db.table_exists(conn, 'remote_t3_jobs'):
@@ -266,7 +259,6 @@ def report(host_id: int, case_id: str, payload: dict) -> dict:
     assistant_text = (payload.get('assistant_text') or '')[:8000]
     error_text = (payload.get('error') or '').strip()[:500]
     now = db.utc_now()
-    changelog_args = None
     refresh_baseline = None
 
     with db.transaction() as conn:
@@ -414,7 +406,6 @@ def report(host_id: int, case_id: str, payload: dict) -> dict:
                    SELECT id, owner, 'succeeded', ? FROM repair_cases WHERE id=?""",
                 (note_json, case_id),
             )
-        changelog_args = (binding, case_id, info)
         if row['kind'] == 'cloud' and not binding.get('manual_account'):
             refresh_baseline = (row['task_id'], row['generation'], binding['task']['path'])
 
@@ -433,15 +424,13 @@ def report(host_id: int, case_id: str, payload: dict) -> dict:
                 )
         except Exception:
             pass
-    if changelog_args:
-        b, key, fields = changelog_args
-        b_copy = dict(b, workflow={'cause': fields['错误原因'], 'fix': fields['修改内容'], 'verification': fields['处理结果']})
-        cloud_proof.changelog(b_copy, key, '电脑B维护')
+    workflow = {'cause': info['错误原因'], 'fix': info['修改内容'], 'verification': info['处理结果']}
+    cloud_proof.changelog(dict(binding, workflow=workflow), case_id, '电脑B维护')
     return {'ok': True, 'state': 'succeeded'}
 
 
 def open_thread(case_id: str, thread_id: str) -> None:
-    row = db.fetch_one("SELECT thread_link, thread_id FROM remote_t3_jobs WHERE case_id=?", (case_id,))
+    row = db.fetch_one("SELECT thread_link FROM remote_t3_jobs WHERE case_id=?", (case_id,))
     link = (row['thread_link'] if row else '') or ''
     match = _LINK_RE.search(link)
     if not match:
