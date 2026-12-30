@@ -8,7 +8,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from app import database as db, config
-from app.repairs import cloud_workflow, triage, local_admin, local_cases, local_dispatch, local_guard, local_notice, local_outcome
+from app.repairs import cloud_proof, desktop, cloud_workflow, triage, local_admin, local_cases, local_dispatch, local_guard, local_notice, local_outcome
 from app.services import failure_reason, watch_sync
 from tests import test_repair_observation as fixtures
 
@@ -39,9 +39,23 @@ class CloudMaintenanceTests(unittest.TestCase):
         self.job = dict(job_uuid=str(uuid4()), started=self.at(80), triggered=self.at(85),
                         ended=self.at(40), state='failed', machine='A', reason='导出文件缺少数据')
         self.f.cloud.jobs.side_effect = lambda _: [dict(self.job)]
-        self.f.cloud.logs.return_value = []
+        self.f.cloud.logs.return_value = [dict(time=self.at(55), level='info', text='导出文件缺少数据')]
+        self.robot = db.DATA_DIR / 'xbot_robot' / self.app
+        self.robot.mkdir(parents=True)
+        (self.robot/'flow').write_bytes(b'original')
+        mapping = db.DATA_DIR/'maintenance-packages'
+        mapping.mkdir()
+        (mapping/(self.app+'.json')).write_text(json.dumps(dict(
+            app=self.app, project=str(self.path), package=str(self.robot), desktop_identity='a'*64)))
+        (db.DATA_DIR/'maintenance-receipts').mkdir(exist_ok=True)
+        self.identity = self.enterContext(patch.object(cloud_proof.local_triggers, '_identity', return_value='a'*64))
+        self.changed = True
+        self.produce = True
+        self.proof_overrides = {}
+        self.enterContext(patch.object(cloud_workflow, 'time'))
         self.starts, self.sent, self.turns = [], [], []
         self.thread, self.environment = str(uuid4()), str(uuid4())
+        self.interjection = False
         self.pending = False
         self.reply = {}
         self.lost_send = False
@@ -87,6 +101,9 @@ class CloudMaintenanceTests(unittest.TestCase):
             if args[3] != '0':
                 messages = [dict(role='user',runId=run,text=self.turns[-1]),
                             dict(role='assistant',runId=run,text='SPIDERFLY_RESULT ' + json.dumps(self.reply))]
+            if self.interjection:
+                meta.update(runCount=len(self.turns)+1, latestRunId='human')
+                messages.append(dict(role='assistant',runId='human',text='已收到补充说明'))
             result = dict(thread=meta, messages=messages)
         return SimpleNamespace(returncode=0,stdout=json.dumps(result))
 
@@ -122,9 +139,35 @@ class CloudMaintenanceTests(unittest.TestCase):
     def start(self):
         local_dispatch.start_one(factory=lambda path:self.call)
 
+    def proof(self):
+        row = db.fetch_one('SELECT * FROM local_t3_runs ORDER BY rowid DESC LIMIT 1')
+        binding = json.loads(row['binding'])
+        step = binding['workflow']
+        if 'before' not in step:
+            return
+        phase = step['phase']
+        if phase == 'repair' and self.changed:
+            (self.robot/'flow').write_bytes(b'repaired')
+        digest = cloud_proof.package(binding['task'])['digest']
+        if phase == 'repair':
+            db.execute("UPDATE local_t3_runs SET binding=json_set(binding,'$.workflow.dispatched',?)",
+                       (self.at(5),))
+        proof = dict(case=row['case_id'], original=self.case()['job'], app=self.app, request=step['request'],
+                     phase=phase, thread=self.thread, run=f'turn-{len(self.turns)}', latest=f'turn-{len(self.turns)}',
+                     batch=self.now.date().isoformat(), host='controller', successful_run='synthetic',
+                     started=self.at(3), ended=self.at(1), verified=True, business_receipt='independent',
+                     source=local_admin.source_digest(self.path), tested_digest=digest,
+                     online_digest=digest if phase == 'publish' else step['before']['digest'],
+                     notification='missing' if phase == 'repair' else 'confirmed',
+                     group_receipt=step.get('receipt', self.reply.get('receipt','')),
+                     versionId=self.reply.get('versionId')) | self.proof_overrides
+        (db.DATA_DIR/'maintenance-receipts'/(step['request']+'.json')).write_text(json.dumps(proof))
+
     def finish(self, **response):
         line = next(s for s in self.turns[-1].splitlines() if s.startswith('SPIDERFLY_RESULT '))
         self.reply = json.loads(line.removeprefix('SPIDERFLY_RESULT ')) | response
+        if self.produce and self.reply['status'] == 'ok':
+            self.proof()
         local_dispatch.check_threads(factory=lambda path:self.call)
 
     def debug(self, **kwargs):
@@ -145,7 +188,8 @@ class CloudMaintenanceTests(unittest.TestCase):
         self.versions.side_effect = None
         self.versions.return_value = dict(items=[item])
         self.finish(versionId=version,version=9)
-        self.versions.assert_called_once_with('console','app','versions','--app-id',self.app,'--page-size','10')
+        self.assertEqual(self.versions.call_count, 3 if changes else 1)
+        self.versions.assert_called_with('console','app','versions','--app-id',self.app,'--page-size','10')
 
     def test_manual_reuses_thread_and_returns_summary_without_cloud_rerun(self):
         self.sync()
@@ -214,8 +258,8 @@ class CloudMaintenanceTests(unittest.TestCase):
         self.assertRegex(args[-3], r'^维护 \d\d-\d\d｜'+name+'$')
         self.assertTrue(self.debug().json()['opened'])
         self.assertEqual(len(self.starts),1)
-        self.verify_and_notify()
         self.code.write_text('v2')
+        self.verify_and_notify()
         self.release()
         self.assertEqual(self.case()['state'],'succeeded')
         self.assertEqual(local_notice.deliver(self.lark),'sent')
@@ -304,7 +348,7 @@ class CloudMaintenanceTests(unittest.TestCase):
         cloud_workflow.finish(stale,json.loads(stale['binding']),self.call,self.thread,
                               stale['run_id'],'completed',messages)
         self.assertEqual(len(self.turns),2)
-        self.finish(receipt='code=0')
+        self.finish(receipt='om_test')
         self.assertEqual(len(self.turns),3)
         self.release()
         self.assertEqual(self.case()['state'],'succeeded')
@@ -425,6 +469,7 @@ class CloudMaintenanceTests(unittest.TestCase):
         self.analysis('ai', '网页字段解析异常')
         self.start()
         self.assertFalse(self.starts)
+        self.assertFalse(desktop.reserved())
         self.assertFalse(self.watch()['latest']['maintenance']['busy'])
 
     def test_changed_analysis_during_controller_read_cannot_launch(self):
@@ -792,11 +837,13 @@ class CloudMaintenanceTests(unittest.TestCase):
         original = self.history()[0]
         self.assertEqual(original['maintenance']['label'], '失败')
         self.assertTrue(original['maintenance']['has_thread'])
+        self.assertTrue(desktop.reserved())
         self.assertIn('60 分钟', original['maintenance']['note'])
         self.assertEqual(original['reason'], self.job['reason'])
         self.assertTrue(self.watch()['latest']['maintenance']['busy'])
         local_dispatch.check_threads(overdue=True, factory=lambda path:self.call)
         self.assertEqual(self.case()['state'],'failed')
+        self.assertFalse(desktop.reserved())
         self.assertFalse(self.watch()['latest']['maintenance']['busy'])
         self.assertEqual(local_notice.deliver(self.lark),'sent')
         self.assertIn('red',str(self.sent))
@@ -806,6 +853,7 @@ class CloudMaintenanceTests(unittest.TestCase):
 
     def review_report(self):
         self.queued()
+        db.execute('UPDATE repair_cases SET created=?', (self.at(40),))
         # Existing pre-upgrade cases still consume independent CloudReport files.
         db.execute("UPDATE local_t3_runs SET binding=json_remove(binding,'$.workflow','$.title')")
         self.start()
@@ -873,3 +921,218 @@ class CloudMaintenanceTests(unittest.TestCase):
         later, original = self.history()
         self.assertNotIn('maintenance', later)
         self.assertEqual(original['maintenance'], expected)
+
+    def test_independent_proof_after_interjection(self):
+        self.queued()
+        self.start()
+        self.interjection = True
+        self.proof_overrides = dict(latest='human')
+        self.finish(cause='报表为空', fix='调整', verification='数量一致')
+        self.assertEqual(len(self.turns), 2)
+        self.assertTrue(desktop.reserved())
+        self.interjection = False
+        self.proof_overrides = {}
+        self.finish(receipt='om_received')
+        self.release()
+        self.assertFalse(desktop.reserved())
+        self.assertEqual(self.case()['state'], 'succeeded')
+
+    def test_stale_proof_after_interjection(self):
+        self.queued()
+        self.start()
+        self.interjection = True
+        self.finish(cause='报表为空', fix='调整', verification='数量一致')
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertEqual(len(self.turns), 1)
+
+    def test_recovery_without_release_or_synthetic_version(self):
+        self.queued()
+        self.changed = False
+        self.start()
+        self.finish(cause='同步慢', verification='数据一致', code_changed=False)
+        self.finish(receipt='om_recovered')
+        self.assertEqual(self.case()['state'], 'succeeded')
+        self.assertIsNone(self.case()['published'])
+        self.assertEqual(len(self.turns), 2)
+        for message in self.turns:
+            self.assertIn('异常开始北京时间', message)
+            self.assertIn('异常结束北京时间', message)
+            self.assertIn('业务日期提示', message)
+        self.assertIn('重跑恢复，未发版', self.history()[0]['maintenance']['summary']['verification'])
+        binding = json.loads(db.fetch_one('SELECT binding FROM local_t3_runs')['binding'])
+        cloud_proof.changelog(binding, self.case()['id'], '未发版')
+        log = (self.path/'docs'/'CHANGELOG.md').read_text(encoding='utf8')
+        self.assertEqual(log.count(self.case()['id']), 1)
+        self.assertIn('未发版', log)
+        self.assertFalse(self.versions.called)
+        self.assertFalse(desktop.reserved())
+
+    def test_missing_independent_proof_even_without_changes(self):
+        self.queued()
+        self.changed = self.produce = False
+        self.start()
+        self.finish(cause='同步慢', verification='数据一致', code_changed=False)
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertEqual(len(self.turns), 1)
+
+    def test_drift_during_release_cannot_become_baseline(self):
+        self.queued()
+        self.start()
+        self.verify_and_notify()
+        self.code.write_text('unverified')
+        self.finish(versionId=str(uuid4()), version=9)
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertFalse(self.versions.called)
+        self.assertFalse((self.path/'docs'/'CHANGELOG.md').exists())
+        grant = json.loads(db.fetch_one('SELECT binding FROM cloud_t3_grants')['binding'])
+        self.assertEqual(grant['source'], self.case()['baseline'])
+
+    def test_claim_of_no_change_conflicts_with_flow(self):
+        self.queued()
+        self.start()
+        self.finish(cause='同步慢', fix='无修改', verification='数据一致', code_changed=False)
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertEqual(len(self.turns), 1)
+
+    def test_unrelated_success_during_repair(self):
+        self.queued()
+        self.start()
+        self.job.update(state='success', started=self.at(20), ended=self.at(10), machine='B')
+        self.sync()
+        self.finish(cause='同步慢', fix='调整', verification='数据一致')
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertEqual(len(self.turns), 1)
+
+    def test_empty_logs_read_only(self):
+        self.queued()
+        self.f.cloud.logs.return_value = []
+        self.start()
+        self.assertIn('本轮只读排查', self.turns[0])
+        self.assertFalse(desktop.reserved())
+
+    def test_missing_package_mapping_read_only(self):
+        self.queued()
+        (db.DATA_DIR/'maintenance-packages'/(self.app+'.json')).unlink()
+        self.start()
+        self.assertIn('本轮只读排查', self.turns[0])
+        self.assertFalse(desktop.reserved())
+
+    def test_webhook_code_is_not_a_message_receipt(self):
+        self.queued()
+        self.start()
+        self.finish(cause='同步慢', fix='调整', verification='数据一致')
+        self.finish(receipt='code=0')
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertEqual(len(self.turns), 2)
+
+    def test_desktop_admission_and_registration_clock(self):
+        self.queued()
+        self.assertGreater(self.case()['created'], self.job['ended'])
+        with desktop.controller_round:
+            self.start()
+        self.assertFalse(self.starts)
+        with db.transaction() as conn:
+            token = desktop.claim(conn, 'controller', 'python', 'another')
+        self.start()
+        self.assertFalse(self.starts)
+        db.execute('DELETE FROM repair_desktops WHERE token=?', (token,))
+        self.start()
+        self.assertTrue(desktop.reserved())
+        self.assertEqual(len(self.starts), 1)
+
+    def test_source_guide_and_scratch_do_not_change_digest(self):
+        self.queued()
+        for directory in ('work', 'DOCS', '.venv'):
+            (self.path/directory).mkdir()
+            (self.path/directory/'temp.py').write_text('v2')
+        (self.path/'AGENTS.md').write_text('guide updated')
+        self.assertEqual(local_admin.source_digest(self.path), self.case()['baseline'])
+        (self.path/'AGENTS.md').unlink()
+        self.start()
+        self.assertFalse(self.starts)
+
+    def test_empty_repair_fields(self):
+        for field in ('cause', 'verification', 'fix'):
+            data = dict(request='unique', phase='repair', status='ok', cause='原因', verification='核验',
+                        fix='修改', code_changed=True)
+            data[field] = '   '
+            message = dict(role='assistant', runId='one', text='SPIDERFLY_RESULT ' + json.dumps(data))
+            with self.assertRaises(ValueError):
+                cloud_workflow.parse([message], 'one', data)
+
+    def test_changelog_failure_does_not_change_success(self):
+        self.queued()
+        self.start()
+        self.verify_and_notify()
+        (self.path/'docs').write_bytes(b'blocked')
+        with self.assertLogs(cloud_proof.__name__, level='WARNING'):
+            self.release()
+        self.assertEqual(self.case()['state'], 'succeeded')
+        self.assertEqual(self.case()['published'], 'v9')
+        self.assertEqual((self.path/'docs').read_bytes(), b'blocked')
+
+    def test_duplicate_batch_reserved_before_send(self):
+        self.queued()
+        self.start()
+        row = self.case()
+        db.execute('INSERT INTO repair_effects VALUES(?,?,?,?,?,?)',
+                   (row['asset'], self.now.date().isoformat(), 'notify', 'business', row['id'], None))
+        self.finish(cause='超时', fix='调整', verification='核对一致')
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertEqual(len(self.turns), 1)
+
+    def test_no_change_different_online_package_stops_before_notify(self):
+        self.queued()
+        self.changed = False
+        self.start()
+        self.proof_overrides = dict(online_digest='b'*64)
+        self.finish(cause='超时', verification='核对一致')
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertEqual(len(self.turns), 1)
+
+    def test_identity_changed_stops_before_notify(self):
+        self.queued()
+        self.start()
+        self.identity.side_effect = [None, cloud_proof.yingdao_read.Unavailable()]
+        self.finish(cause='超时', fix='调整', verification='核对一致')
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertEqual(len(self.turns), 1)
+
+    def test_log_read_failure_read_only(self):
+        self.queued()
+        self.f.cloud.logs.side_effect = cloud_proof.yingdao_read.Unavailable()
+        self.start()
+        self.assertIn('本轮只读排查', self.turns[0])
+        self.assertFalse(desktop.reserved())
+
+    def test_publish_read_retry_only(self):
+        self.queued()
+        self.start()
+        self.verify_and_notify()
+        version = str(uuid4())
+        item = dict(versionId=version, version=9, versionStatus='Publish', isOnlineVersion=True,
+                    appId=self.app, updateTime=db.utc_now())
+        self.versions.side_effect = [cloud_proof.yingdao_read.Unavailable(), dict(items=[]), dict(items=[item])]
+        self.finish(versionId=version, version=9)
+        self.assertEqual(self.versions.call_count, 3)
+        self.assertEqual(len(self.turns), 3)
+        self.assertEqual(self.case()['state'], 'succeeded')
+
+    def test_automatic_discovery_still_skips_old_failures(self):
+        self.enable()
+        db.execute('UPDATE cloud_t3_grants SET since=?', (self.at(8000),))
+        self.job.update(started=self.at(4010), triggered=self.at(4011), ended=self.at(4000))
+        self.sync()
+        self.assertIsNone(self.case())
+        self.assertFalse(self.starts)
+
+    def test_changelog_rejects_hardlink(self):
+        self.queued()
+        self.start()
+        self.verify_and_notify()
+        (self.path/'docs').mkdir()
+        (self.path/'docs'/'CHANGELOG.md').hardlink_to(self.code)
+        with self.assertLogs(cloud_proof.__name__, level='WARNING'):
+            self.release()
+        self.assertEqual(self.case()['state'], 'succeeded')
+        self.assertEqual(self.code.read_text(), 'v1')

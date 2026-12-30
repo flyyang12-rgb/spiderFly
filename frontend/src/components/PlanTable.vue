@@ -38,6 +38,7 @@ function turnPage(target) {
             <th scope="col">今日运行</th>
             <th scope="col">关联数据表</th>
             <th scope="col">{{ machineLabel }}</th>
+            <th scope="col">启用状态</th>
             <th scope="col">操作</th>
           </tr>
         </thead>
@@ -63,9 +64,13 @@ function turnPage(target) {
 .plans-table :is(th,td) { min-width:0; height:auto; padding:0; border:0; background:none; font:inherit; color:inherit }
 .plans-table tbody tr:hover td { background:none }
 .plans-table :is(.auto-title,.auto-status,.sort) { border:0; background:none; padding:0; color:inherit; cursor:pointer; text-align:left }
+.plans-table {
+  --plan-gap:12px;
+  --plan-columns: minmax(138px,12%) minmax(0,1.7fr) minmax(132px,12%) minmax(0,1fr) 10% 90px 162px;
+}
 .auto-line {
-  display:grid; align-items:center; padding:0 var(--board-gutter); gap:14px;
-  grid-template-columns:12% minmax(0,1.65fr) minmax(132px,13%) minmax(0,1fr) minmax(104px,11%) 162px;
+  display:grid; align-items:center; padding:0 var(--board-gutter); gap:var(--plan-gap);
+  grid-template-columns:var(--plan-columns);
 }
 .auto-labels { font-size:var(--workspace-caption); font-weight:500; min-height:46px; color:#485c51; background:#f0f4f1 }
 .auto-labels th:last-child { text-align:right }
@@ -81,7 +86,7 @@ function turnPage(target) {
 .auto-title:hover span { color:var(--brand-strong) }
 .auto-status { display:inline-grid; grid-template-columns:auto auto; align-items:center; justify-items:start; gap:2px 10px; text-align:left; justify-self:start }
 .auto-status .status-time { font-size:14px; font-weight:600; color:var(--ink); white-space:nowrap }
-.auto-status small { grid-column:1 / -1; font-size:12px; color:var(--muted) }
+.auto-row .enabled-cell { display:flex; align-items:center }
 .auto-row.abnormal { background:#fff7f5; box-shadow:inset 3px 0 #dc5149 }
 
 .auto-empty { display:flex; align-items:center; justify-content:center; min-height:170px; font-size:14px; color:var(--muted); gap:8px }
@@ -92,7 +97,10 @@ function turnPage(target) {
   .auto-row .trigger-cell, .auto-status .status-time { font-size:15px }
 }
 @container (max-width:1100px) {
-  .auto-line { grid-template-columns:126px minmax(0,1.4fr) 128px minmax(0,1fr) 100px 154px; gap:10px }
+  .plans-table {
+    --plan-columns:126px minmax(0,1.5fr) 128px minmax(0,1fr) 96px 88px 154px;
+    --plan-gap:8px;
+  }
   .auto-status { gap:2px 5px }
 }
 @container (width < 900px) {
@@ -100,12 +108,13 @@ function turnPage(target) {
   .auto-labels th:not(:first-child) { display:none }
   .auto-line {
     grid-template-columns:minmax(0,1fr) 154px 122px 156px; gap:6px 12px; padding-block:12px;
-    grid-template-areas:"name trigger host actions" "program status status actions";
+    grid-template-areas:"name trigger host enabled" "program status status actions";
   }
   .auto-row:first-child { border:0 }
   .auto-row .task-name-cell { grid-area:name }
   .auto-row .trigger-cell { grid-area:trigger; font-size:13px }
   .auto-row .host-cell { grid-area:host; font-size:13px }
+  .auto-row .enabled-cell { grid-area:enabled; justify-content:flex-end }
   .auto-row .plan-time { grid-area:status }
   .auto-row .program-cell { grid-area:program }
   .auto-row .actions-cell { grid-area:actions }
@@ -113,7 +122,7 @@ function turnPage(target) {
 @container (max-width:740px) {
   .auto-line {
     grid-template-columns:minmax(0,1fr) 46px minmax(100px,38%); gap:6px 10px;
-    grid-template-areas:"name name name" "program program program" "trigger trigger host" "status actions actions";
+    grid-template-areas:"name name enabled" "program program program" "trigger trigger host" "status actions actions";
   }
   .auto-row .host-cell { text-align:right }
   .auto-row .auto-title { gap:6px }

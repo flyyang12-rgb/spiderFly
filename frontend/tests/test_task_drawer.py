@@ -169,11 +169,11 @@ def check_switch_layout(browser, url, password, task):
     page = context.new_page()
     page.set_default_timeout(5000)
     page.goto(url)
-    page.get_by_role('button',name='任务中心',exact=True).click()
+    page.locator('.sidebar-nav button').filter(has_text='Python 任务').click()
     row = page.locator(f'[data-object-key="task:{task}"]')
-    row.get_by_role('button',name='更多',exact=True).click()
-    switch = page.locator('.plan-expanded').get_by_role('switch')
-    next_time = page.locator('.plan-expanded .next-run')
+    switch = row.get_by_role('switch')
+    expanded = page.locator('.plan-expanded')
+    expect(expanded).to_have_count(0)
     expect(switch).to_have_text('已启用')
     page.evaluate('document.fonts.ready')
 
@@ -184,27 +184,38 @@ def check_switch_layout(browser, url, password, task):
     for width in (1704, 1536, 1366, 1280, 1100, 900, 390, 320):
         page.set_viewport_size({'width':width, 'height':920})
         switch.scroll_into_view_if_needed()
+        expect(switch).to_be_visible()
+        assert switch.evaluate("""el => {
+            const name = el.closest('tr').querySelector('.auto-title').getBoundingClientRect()
+            const box = el.getBoundingClientRect()
+            return box.left >= name.right && Math.abs(box.top + box.height/2 - name.top - name.height/2) < 2
+        }"""), width
         before = bounds()
         assert page.locator('.plan-scroll').evaluate('el => el.scrollWidth <= el.clientWidth + 1'), width
         assert row.locator('.center-object-actions').evaluate('el => el.scrollWidth <= el.clientWidth + 1'), width
         if width >= 1280:
             widths = row.locator('th, td').evaluate_all('cells => cells.map(c => c.getBoundingClientRect().width)')
             assert widths[-1] <= sum(widths) * .21, (width, widths)
-        expect(switch.locator('i')).to_have_css('width', '24px')
+        expect(switch.locator('i')).to_have_css('width', '36px')
         switch.click()
         expect(switch).to_have_text('已停用')
-        expect(next_time).to_have_text('—')
+        expect(switch).to_have_attribute('aria-checked', 'false')
+        expect(expanded).to_have_count(0)
         after = bounds()
-        expect(switch.locator('i')).to_have_css('width', '24px')
+        expect(switch.locator('i')).to_have_css('width', '36px')
         switch.click()
         expect(switch).to_have_text('已启用')
-        expect(next_time).not_to_have_text('—')
+        expect(switch).to_have_attribute('aria-checked', 'true')
+        expect(expanded).to_have_count(0)
         assert before == after == bounds(), (width, before, after, bounds())
-        expect(page.locator('.plan-expanded')).to_be_visible()
+        row.get_by_role('button', name='更多', exact=True).click()
+        expect(expanded).to_be_visible()
+        expect(expanded.get_by_role('switch')).to_have_count(0)
+        expect(expanded.locator('.next-run')).to_have_count(0)
+        expect(switch).to_be_visible()
         assert page.locator('.plan-scroll').evaluate('el => el.scrollWidth <= el.clientWidth + 1'), width
         row.get_by_role('button', name='收起', exact=True).click()
-        expect(page.locator('.plan-expanded')).to_have_count(0)
-        row.get_by_role('button',name='更多',exact=True).click()
+        expect(expanded).to_have_count(0)
     context.close()
 
 

@@ -65,3 +65,10 @@ def finish(conn, token, external_id, *, terminal, cleaned):
         return False
     return bool(conn.execute("DELETE FROM repair_desktops WHERE token=? AND external_id=?",
                              (token, external_id)).rowcount)
+
+
+
+def release_cloud(conn, key):
+    conn.execute("""DELETE FROM repair_desktops WHERE machine='controller' AND holder='repair'
+        AND operation=? AND token=(SELECT c.lease FROM repair_cases c JOIN local_t3_runs r
+        ON r.case_id=c.id WHERE c.id=? AND r.kind='cloud')""", (key, key))

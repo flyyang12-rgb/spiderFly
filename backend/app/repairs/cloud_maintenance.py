@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from ..services import yingdao_read
 from .. import database as db
 from . import cloud_workflow, local_cases, local_dispatch, local_guard, local_notice, remote_t3, triage
 
@@ -185,11 +186,15 @@ def _register(conn, grant, job, binding, reason=''):
     binding['title'] = cloud_workflow.title(conn, app, binding['task']['name'], job['ended'])
     if not is_remote:
         binding['workflow'] = cloud_workflow.initial(key)
+    binding['timing'] = {label: datetime.fromisoformat(job[field]).astimezone(yingdao_read.CN).isoformat()
+                         for label, field in (('异常开始北京时间', 'started'), ('异常结束北京时间', 'ended'))}
+    binding['timing']['业务日期提示'] = (binding['timing']['异常开始北京时间'][:10] +
+                                   ' 为原运行开始日，按原批次和项目规则核对实际业务日，禁止直接使用今天')
     machine = f"host:{binding['remote_host_id']}" if is_remote else 'controller'
     conn.execute("""INSERT INTO repair_cases(id,asset,department,job,batch,baseline,category,machine,owner,state,note,created)
         VALUES (?,?,?,?,'',?,'cloud',?,?,?,?,?)""",
         (key, asset, binding['department'], f"cloud:{app}:{uid}:{job['started']}", binding['source'],
-         machine, grant['owner'], 'human' if reason else 'queued', reason, now if binding.get('manual_account') else job['ended']))
+         machine, grant['owner'], 'human' if reason else 'queued', reason, now))
     run = conn.execute("""INSERT INTO cloud_t3_attempts(app_uuid,job_uuid,started,ended,first_seen,case_id)
         VALUES (?,?,?,?,?,?)""", (app, uid, job['started'], job['ended'], now, key)).lastrowid
     conn.execute("""INSERT INTO local_t3_runs(kind,run,task_id,generation,binding,version,case_id)
@@ -278,7 +283,7 @@ def debug(owner, wid, revision, job_id, started, audit, *, open_only=False):
     raise HTTPException(409, case['note'] or '未取得对话，请核对维护记录')
 
 
-def check(conn, case):
+def check(conn, case, facts=None):
     grant = _grant(conn, case['task_id'], case)
     if not grant or grant['generation'] != case['generation']:
         return '已关闭自动维护或绑定已变更'
@@ -287,8 +292,11 @@ def check(conn, case):
     task = json.loads(case['binding'])['task']
     if task['app'] != grant['app_uuid'] or task['path'] != grant['project'] or task['owner'] != grant['owner']:
         return '账号或项目已变化'
-    if case['state'] in ('analyzing', 'uncertain') and job and job['state'] == 'success':
-        # A later success is only evidence for the verifier, never success by itself.
+    if (not grant['sync_error'] and attempt and job and job['state'] == 'success'
+            and case['state'] in ('analyzing', 'uncertain') and facts and facts.get('cloud_machine')
+            and (job['job_uuid'], job['started'], job['ended'], job['machine']) ==
+                (facts['successful_run'], facts['started'], facts['ended'], facts['cloud_machine'])
+            and not handled(conn, grant, attempt)):
         return ''
     if (grant['sync_error'] or not job or job['state'] != 'failed' or not attempt
             or any(job[k] != attempt[k] for k in ('job_uuid','started','ended')) or handled(conn, grant, job)):
@@ -349,7 +357,7 @@ def evidence(case, summary):
     from ..services.yingdao_read import Unavailable
     try:
         lines, _ = watch_sync.attempt_logs(client.logs(job['job_uuid'], 1), job)
-    except Unavailable:
+    except (Unavailable, OSError, HTTPException):
         lines = []
     timed = [l for l in lines if watch_sync._log_time(l.get('time'), job['started'][:10])]
     selected = [l for l in timed if l['is_error']] or timed
@@ -357,6 +365,8 @@ def evidence(case, summary):
     excerpt = '\n'.join(triage.clean(f"{watch_sync._log_time(l['time'], job['started'][:10]):%H:%M:%S} "
                                      f"{l.get('level') or ''} {text}") for l in reversed(selected[:6])
                         if (text := triage.clean(l['text']))).strip()
+    if not excerpt:
+        phase = 'diagnose'
     return {'初步分析': summary, '原始日志': excerpt[-1500:] or triage.clean(current['reason'] or '')}, phase
 
 

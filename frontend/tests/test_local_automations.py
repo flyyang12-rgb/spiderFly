@@ -520,7 +520,8 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         self.page.keyboard.press('Escape')
         desktop['watches'][0]['latest']=dict(job_uuid='old',state='failed',started='2026-11-01T08:00:00+08:00')
         self.refresh()
-        expect(item.locator('.run-badge')).to_have_text('已停用')
+        expect(item.locator('.enabled-cell')).to_have_text('已停用')
+        expect(item.locator('.run-badge')).to_have_text('今日未运行')
         expect(item).not_to_contain_text('失败')
         expect(item.locator('time')).to_have_attribute('datetime','08:00')
         expect(item.locator('time')).to_have_attribute('title','最近运行 2026-11-01 08:00')
@@ -640,6 +641,8 @@ class LocalAutomationBrowserTests(unittest.TestCase):
             rows.append(dict(id=n+1,origin='personal' if n in (2,4) else 'cloud',app_uuid='example', project='D:\\项目\\'+name, name=name,latest=run,
                              synced_at=run['started'],tables=[['订单明细','退款明细'],['商品经营日报'],[],['月度对账结果'],['商品库存快照']][n],
                              plans=[dict(name=name,frequency=['每日','每日','不定时','每月','每周'][n])],failures=1 if n in [0,1] else 0))
+        rows[2]['plans'][0]['enabled'] = False
+        rows[4]['plans'][0]['enabled'] = True
         self.page.route('**/api/my-automations',lambda r:r.fulfill(json={'connected':True,'watches':rows}))
         self.page.route('**/api/my-automations/2/history*',lambda r:r.fulfill(json={'runs':[rows[1]['latest']],'more':False}))
         copying = False
@@ -661,6 +664,11 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         expect(self.page.locator('.auto-row')).to_have_count(5)
         expect(self.page.locator('.auto-fail')).to_contain_text('1')
         expect(self.page.locator('.auto-row').filter(has_text='商品经营明细').locator('.auto-status')).to_contain_text('失败')
+        disabled = self.page.locator('.auto-row').filter(has_text='上架状态同步')
+        expect(disabled.locator('.enabled-cell')).to_have_text('已停用')
+        expect(disabled.locator('.run-badge')).to_have_text('成功')
+        expect(disabled.get_by_text('已停用', exact=True)).to_have_count(1)
+        expect(self.page.locator('.auto-row').get_by_role('switch')).to_have_count(0)
         expect(self.page.locator('.trigger-cell').filter(has=self.page.locator('time'))).to_have_count(5)
         for width in (1440, 1195, 980, 390, 320):
             self.page.set_viewport_size({'width':width,'height':900})

@@ -3,6 +3,10 @@
 .setup-panel + .auto-table { margin-top:14px }
 .auto-machine { display:block; color:var(--muted); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .auto-operation { display:flex; justify-content:flex-end }
+.my-automations .plan-unknown { color:var(--muted) }
+.my-automations .trigger-state { display:inline-flex; align-items:center; gap:7px; color:var(--muted); font-size:14px; font-weight:500; white-space:nowrap }
+.my-automations .trigger-state::before { content:''; width:7px; height:7px; border-radius:50%; background:currentColor }
+.my-automations .trigger-state.enabled { color:var(--brand-strong) }
 .auto-operation .row-action { width:100px; padding-inline:8px; border:1px solid #cfe3d5; color:var(--brand-strong); background:white }
 .auto-operation .bind-project { color:var(--muted); border-color:var(--border) }
 .abnormal .auto-operation .row-action { color:#b63029; border-color:#efc8c4 }

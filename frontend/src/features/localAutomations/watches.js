@@ -171,6 +171,9 @@ export function watchRow(w, connected) {
   const clock = plan ? planClock(plan) : ''
   const run = w.latest
   const disabled = personal && w.plans.length > 0 && w.plans.every(p => p.enabled === false)
+  // Cloud schedule/list only returns enabled plans. An empty list leaves the status unknown.
+  const planEnabled = !plan || w.plan_error || (!personal && !connected) ? null
+    : personal ? plan.enabled ?? null : plan.enabled !== false
   const kind = run?.state || 'unknown'
   const badge = !personal && run?.state === 'failed' && maintenanceBadge(run.maintenance?.label)
   const state = w.sync_error ? { kind: 'unknown', label: '待同步', hint: w.sync_error }
@@ -181,7 +184,7 @@ export function watchRow(w, connected) {
     : { kind: 'neutral', label: personal ? (disabled ? '已停用' : '等待触发') : !connected ? '未连接' : w.synced_at ? '今日未运行' : '同步中' }
   const machine = personal ? '本机' : [...new Set(w.plans.map(p => plainText(p.machine)).filter(Boolean))].join('、')
   return { key: 'yingdao:' + w.id, source: 'yingdao', triggerLabel: triggerLabel(w), machine, name: plainText(w.name) || '未命名应用', watch: w, state, disabled, tables: w.tables,
-    clock, schedule: plan && (clock || plan.frequency === '不定时') ? planTime(plan) : '—',
+    clock, planEnabled, schedule: plan && (clock || plan.frequency === '不定时') ? planTime(plan) : '—',
     time: run?.ended && runDay(run) !== runDay({ started: run.started || run.triggered }) ? run.ended : run?.started || run?.triggered,
     link: { url: projectUrl(w.project) }, failures: w.failures,
     periods: w.plans.length ? [...new Set(w.plans.map(p => p.frequency))] : w.plan_error ? [] : ['不定时'] }

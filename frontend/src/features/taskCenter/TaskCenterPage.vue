@@ -8,6 +8,7 @@ import { useToday } from '../../workspace/useToday'
 import { entryTime, taskListTime } from '../../lib/today'
 import { nextRunText, taskOwnerKey, taskListName, triggerDetail, triggerLabel } from '../../lib/format'
 import TaskResponsibility from './TaskResponsibility.vue'
+import TaskEnabledSwitch from './TaskEnabledSwitch.vue'
 import HarnessIcon from '../localAutomations/HarnessIcon.vue'
 import PlanToolbar from '../../components/PlanToolbar.vue'
 import PlanTable from '../../components/PlanTable.vue'
@@ -172,7 +173,7 @@ watch(me, (user, previous) => {
       <template #default="{ rows: pageRows }">
         <template v-for="row in pageRows" :key="row.id">
           <tr class="auto-line auto-row" :class="{abnormal:info(row).issue}" :data-object-key="'task:' + row.id">
-            <td class="trigger-cell" :title="scheduleText(row) + ' · 下次执行 ' + nextRunText(row)">{{ scheduleText(row) }}</td>
+            <td class="trigger-cell" :title="scheduleText(row)">{{ scheduleText(row) }}</td>
             <th scope="row" class="task-name-cell">
               <button type="button" class="auto-title plan-name task-detail-link"
                 :title="row.name + ' · 查看任务详情'" aria-haspopup="dialog"
@@ -182,12 +183,13 @@ watch(me, (user, previous) => {
             </th>
             <td class="plan-time">
               <button class="auto-status" @click="openDetail(row,true)" :title="info(row).resolved ? ('已标记已处理' + (info(row).resolved.note ? '：' + info(row).resolved.note : '')) : (info(row).hint || (entryTime(info(row)) + ' 查看今日运行记录').trim())">
-                <PlanRunBadge :entry="info(row)" :disabled="!row.enabled" :ready="today.ready" />
+                <PlanRunBadge :entry="info(row)" :ready="today.ready" />
                 <time v-if="taskListTime(row, info(row))" class="status-time">{{ entryTime(info(row)) }}</time>
               </button>
             </td>
             <td class="program-cell"><PlanTableNames :tables="info(row).tables" @open="openDetail(row)" /></td>
             <td class="host-cell"><TaskHostStatus :task="row" /></td>
+            <td class="enabled-cell"><TaskEnabledSwitch :task="row" /></td>
             <td class="actions-cell"><div class="center-object-actions">
               <button v-if="taskIsActive(row)" type="button" class="row-action accent" @click="showActiveRun(row)">{{ row.active_remote_run_id && !isAdmin ? '查看详情' : '查看运行' }}</button>
               <button v-else-if="info(row).issue" class="row-action accent" @click="openDetail(row,true)">{{ info(row).run.kind === 'remote' && !isAdmin ? '查看详情' : '查看日志' }}</button>
@@ -198,7 +200,7 @@ watch(me, (user, previous) => {
               <button class="row-action quiet" type="button" :aria-expanded="expandedRow === row.id" @click="expandedRow = expandedRow === row.id ? '' : row.id">{{ expandedRow === row.id ? '收起' : '更多' }}</button>
             </div></td>
           </tr>
-          <tr v-if="expandedRow === row.id" class="plan-expanded"><td colspan="6">
+          <tr v-if="expandedRow === row.id" class="plan-expanded"><td colspan="7">
             <TaskResponsibility :task="row" />
           </td></tr>
         </template>

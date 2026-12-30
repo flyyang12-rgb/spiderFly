@@ -123,6 +123,15 @@ try {
     assert.ok(prompt.length <= 12000 && !/[\uD800-\uDFFF]/u.test(prompt))
   })
   const { splitTables, projectUrl, watchRows, period, plainText, planLabel } = await server.ssrLoadModule('/src/features/localAutomations/watches.js')
+  await test('影刀列表按计划展示启停，未获取的状态留空', () => {
+    const watch = { id: 1, origin: 'cloud', plans: [{frequency:'每日',clock:'07:30'}] }
+    assert.equal(watchRow(watch, true).planEnabled, true)
+    assert.equal(watchRow(watch, false).planEnabled, null)
+    assert.equal(watchRow({ ...watch, plans: [] }, true).planEnabled, null)
+    assert.equal(watchRow({ ...watch, plan_error: '读取失败' }, true).planEnabled, null)
+    const personal = { ...watch, origin:'personal', plans:[{enabled:true}, {enabled:false}] }
+    assert.deepEqual(watchRows(personal, false).map(r => r.planEnabled), [true, false])
+  })
   await test('project paths are encoded without injecting a prompt and table names deduplicate', () => {
     const path = 'D:/项目/订单 & 退款'
     const url = new URL(projectUrl(path))

@@ -20,15 +20,18 @@ def source_digest(path):
     """Detect local source drift without packaging data, reading .env or following junctions."""
     from os import walk
     from pathlib import Path
+    def fail(error):
+        raise error
+
     digest = sha256()
     total = 0
-    for folder, dirs, files in walk(path):
+    for folder, dirs, files in walk(path, onerror=fail):
         folder = Path(folder)
-        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d not in
-                         ('node_modules', 'venv', '__pycache__', 'data', 'logs')
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.') and d.casefold() not in
+                         ('node_modules', 'venv', '__pycache__', 'data', 'logs', 'work', 'docs')
                          and (folder / d).resolve() == folder / d)
         for filename in sorted(files):
-            if not filename.lower().endswith(('.py', '.js', '.ts')) and filename != 'AGENTS.md':
+            if not filename.lower().endswith(('.py', '.js', '.ts')):
                 continue
             file = folder / filename
             total += file.stat().st_size
@@ -164,15 +167,18 @@ def configure(task_id, enabled, revision, actor, audit):
 
 
 def close(key):
+    from . import desktop
     with db.transaction() as conn:
         if conn.execute("""UPDATE local_t3_runs SET thread_pending=0 WHERE case_id=? AND thread_pending=1""",
                         (key,)).rowcount:
+            desktop.release_cloud(conn, key)
             return  # Confirming the original thread stopped does not change its failed result.
         changed = conn.execute("""UPDATE repair_cases SET state='stale',note='人工核对结束，未签发成功回执'
             WHERE id=? AND state IN ('review','uncertain','queued')
             AND EXISTS (SELECT 1 FROM local_t3_runs WHERE case_id=?)""", (key, key)).rowcount
         if not changed:
             raise ValueError('原记录已变化或仍有活动运行')
+        desktop.release_cloud(conn, key)
         notice.cancel_attention(conn, key)
 
 

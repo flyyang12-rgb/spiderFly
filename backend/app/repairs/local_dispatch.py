@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+from hashlib import sha256
+from contextlib import contextmanager
 import json
 import logging
 from pathlib import Path
 import re
 
 from .. import database as db
-from ..services import failure_reason, host_dispatch, local_t3
-from . import cloud_workflow, codex, desktop, local_cases, local_guard, local_notice, local_outcome, queue, remote_t3, triage
+from ..services import failure_reason, host_dispatch, local_t3, yingdao_read
+from . import cloud_proof, cloud_workflow, codex, desktop, local_cases, local_guard, local_notice, local_outcome, queue, remote_t3, triage
 
 log = logging.getLogger(__name__)
 _ID = re.compile(r'[\w][\w:%.+-]{0,511}')
@@ -105,6 +107,19 @@ def _set(key, state, note, thread=None, run=None, *, alert=False):
                     WHERE case_id=repair_cases.id AND thread_pending=1)""", (thread, run, key))
 
 
+@contextmanager
+def _admit(exclusive):
+    if exclusive and not desktop.controller_round.acquire(blocking=False):
+        yield None
+        return
+    try:
+        with desktop.admission, db.transaction() as conn:
+            yield conn
+    finally:
+        if exclusive:
+            desktop.controller_round.release()
+
+
 def start_one(factory=None, *, case_id=None):
     factory = factory or transport
     # Single controller. The transaction below still arbitrates simultaneous callers.
@@ -172,10 +187,24 @@ def start_one(factory=None, *, case_id=None):
         if evidence is None:
             return
         cloud_info, phase = evidence
-        diagnose = not is_remote and phase == 'diagnose'
-        if diagnose and binding.get('workflow'):
-            binding['workflow']['phase'] = phase
-    with desktop.admission, db.transaction() as conn:
+        if not is_remote:
+            diagnose = phase == 'diagnose'
+            if not diagnose and binding.get('workflow'):
+                try:
+                    before = cloud_proof.package(binding['task'])
+                    if binding.get('package', before) != before:
+                        raise ValueError()
+                    binding['workflow']['before'] = before
+                except (ValueError, OSError, yingdao_read.Unavailable):
+                    diagnose = True
+                    phase = 'diagnose'
+                    cloud_info['限制'] = '无法确认实际影刀应用包，只读排查'
+            if diagnose and binding.get('workflow'):
+                binding['workflow']['phase'] = phase
+    exclusive = bool(not is_remote and cloud_info is not None and binding.get('workflow') and not diagnose)
+    with _admit(exclusive) as conn:
+        if conn is None:
+            return
         reason = local_cases.check(conn, case)
         if reason:
             return local_guard.stop(conn, case, reason)
@@ -206,13 +235,20 @@ def start_one(factory=None, *, case_id=None):
             return local_guard.expire(conn, case)
         if not queue.take(conn, case_id=key):
             return
+        if exclusive:
+            token = desktop.claim(conn, 'controller', 'repair', key)
+            if not token:
+                conn.execute("UPDATE repair_cases SET state='queued' WHERE id=?", (key,))
+                return
+            conn.execute('UPDATE repair_cases SET lease=? WHERE id=?', (token, key))
         if is_remote:
             conn.execute('UPDATE local_t3_runs SET binding=? WHERE case_id=?',
                          (json.dumps(binding, ensure_ascii=False), key))
             conn.execute('UPDATE repair_cases SET batch=? WHERE id=?', (batch, key))
             remote_t3.enqueue_job(conn, key, binding['remote_host_id'], binding, message)
             return
-        if diagnose:
+        if cloud_info is not None and binding.get('workflow'):
+            binding['workflow'].update(dispatched=db.utc_now(), prompt_hash=sha256(message.encode()).hexdigest())
             conn.execute('UPDATE local_t3_runs SET binding=? WHERE case_id=?',
                          (json.dumps(binding, ensure_ascii=False), key))
         conn.execute('UPDATE repair_cases SET batch=? WHERE id=?', (batch, key))
@@ -248,44 +284,45 @@ def reconcile(case, factory=transport):
         if not _ID.fullmatch(thread):
             raise ValueError()
         lost = step and (not case['thread_id'] or not case['run_id'])
-        snapshot = _read(call, ['show','--messages','12' if lost else '0',thread])
+        snapshot = _read(call, ['show','--messages','100' if step else '0',thread])
         meta = snapshot['thread']
-        if lost:
-            run = meta['latestRunId']
-            # Titles are for people. Recover a lost ack only from our exact step in this turn.
-            if not any(m.get('runId') == run and m.get('role') == 'user'
-                       and step['request'] in m.get('text', '') for m in snapshot.get('messages', [])):
-                raise ValueError()
-        if not _ID.fullmatch(run):
+        latest = meta['latestRunId']
+        if (not _ID.fullmatch(latest) or meta['threadId'] != thread
+                or not _matches_project(call, binding, meta['projectId'], thread) or meta['title'] != title
+                or meta['providerInstanceId'] != binding['provider'] or meta['model'] != binding['model']
+                or (not step and (meta['runCount'] != 1 or latest != run)) or meta.get('movedTo')):
             raise ValueError()
-        if (meta['threadId'] != thread or not _matches_project(call, binding, meta['projectId'], thread) or meta['title'] != title
-                or meta['latestRunId'] != run or meta['providerInstanceId'] != binding['provider']
-                or meta['model'] != binding['model'] or meta['runCount'] != (step['turn'] if step else 1)
-                or meta.get('movedTo')):
+        messages = snapshot.get('messages', [])
+        if lost:
+            matches = [m.get('runId') for m in messages if m.get('role') == 'user'
+                       and sha256(m['text'].encode()).hexdigest() == step.get('prompt_hash')]
+            if len(matches) != 1:
+                raise ValueError()
+            run = matches[0]
+        if not _ID.fullmatch(run):
             raise ValueError()
         if meta['pendingRequestCount'] or meta.get('waitingForInput') or meta['status'] == 'waiting':
             _set(key, 'uncertain', '原对话等待回答或审批', thread, run, alert=True)
             return
         if meta.get('pendingBackgroundTasks'):
             raise ValueError()
-        if meta['status'] in ('queued','preparing','starting','running') and meta.get('activeRunId') == run:
+        if meta['status'] in ('queued','preparing','starting','running') and meta.get('activeRunId') == latest:
             if case['state'] == 'uncertain' or not case['thread_id'] or not case['run_id']:
                 _set(key, 'analyzing', '', thread, run)
             return
         if meta.get('activeRunId') or meta['status'] not in ('completed','failed','cancelled','interrupted','rolled_back'):
             raise ValueError()
         if step and not case['thread_pending']:
-            if meta['status'] == 'completed':
-                snapshot = _read(call, ['show','--messages','1',thread])
-                latest = snapshot['thread']
-                if (latest['latestRunId'] != run or latest['status'] != 'completed' or latest.get('activeRunId')
-                        or latest.get('pendingRequestCount') or latest.get('waitingForInput')
-                        or latest.get('pendingBackgroundTasks') or latest.get('movedTo')):
-                    raise ValueError()
-            return cloud_workflow.finish(case, binding, call, thread, run, meta['status'], snapshot.get('messages'))
+            replies = [m for m in messages if m.get('runId') == run and m.get('role') == 'assistant']
+            if latest != run:
+                # Extra turns cannot replace the authorized run, even if they quote its request.
+                if not any(m.get('runId') == run and m.get('role') == 'user'
+                           and sha256(m['text'].encode()).hexdigest() == step.get('prompt_hash') for m in messages):
+                    replies = []
+            return cloud_workflow.finish(case, binding, call, thread, run, meta['status'], replies, latest)
     except Exception:
         if case['state'] == 'analyzing':
-            _set(key, 'uncertain', '请检查原对话、权限或等待回答的问题，不会自动重发')
+            _set(key, 'uncertain', '未能唯一确认原对话、授权步骤或后台任务状态，请核对原对话，勿重复发送')
         return
     with db.transaction() as conn:
         # A late result releases the original project's editing guard, never reopens a failed case.
@@ -295,6 +332,7 @@ def reconcile(case, factory=transport):
             local_guard.expire(conn, dict(current, kind=case['kind']))
         if conn.execute("UPDATE local_t3_runs SET thread_pending=0 WHERE case_id=? AND thread_pending=1",
                         (key,)).rowcount:
+            desktop.release_cloud(conn, key)
             conn.execute("UPDATE repair_cases SET thread_id=?,run_id=? WHERE id=?", (thread, run, key))
             return
         if not current or current['state'] not in ('analyzing','uncertain'):

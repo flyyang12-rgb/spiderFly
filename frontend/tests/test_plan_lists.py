@@ -10,7 +10,7 @@ import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
 from test_runtime import app, case, database
-from test_task_drawer import prepare
+from test_task_drawer import prepare, check_switch_layout
 
 
 def check(browser, url, password):
@@ -25,15 +25,18 @@ def check(browser, url, password):
                 tomorrow = datetime.now(timezone(timedelta(hours=8))) + timedelta(days=1)
                 conn.execute("""UPDATE tasks SET created_by=(SELECT id FROM users WHERE username='trend-qa'),
                     next_run_at=? WHERE id=?""", (tomorrow.replace(hour=7, minute=1, second=0).isoformat(), task))
-            if i <= 2:
+            if i in (4, 5):
+                conn.execute("UPDATE tasks SET enabled=0 WHERE id=?", (task,))
+            if i in (1, 2, 4):
                 conn.execute("""INSERT INTO executions(task_id,status,trigger_source,created_at,started_at,ended_at)
-                    VALUES (?,?,'schedule',?,?,?)""", (task, 'success' if i == 1 else 'failed', now, now, now))
+                    VALUES (?,?,'schedule',?,?,?)""", (task, 'failed' if i == 2 else 'success', now, now, now))
     watches = [dict(id=i, origin='cloud', name=f'应用 {i:02d}', tables=[f'table_{i:02d}', f'extra_{i:02d}'],
                     plans=[dict(frequency='每日', clock=f'07:{i:02d}', enabled=True)], synced_at=now)
                for i in range(1, 22)]
     for watch, state in zip(watches, ('success', 'failed')):
         watch.update(latest=dict(job_uuid=state, started=now, state=state), failures=int(state == 'failed'))
     watches[3]['sync_error'] = '模拟同步延迟'
+    watches[3]['plan_error'] = '模拟计划读取失败'
     watches[4]['latest'] = dict(job_uuid='stopped', started=now, state='stopped')
     watches[5]['latest'] = dict(job_uuid='retry', started=now, state='failed')
     watches[6]['latest'] = dict(job_uuid='recovered', started=now, state='failed')
@@ -49,6 +52,19 @@ def check(browser, url, password):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.route('**/api/my-automations', lambda r: r.fulfill(json=dict(watches=watches, connected=True)))
+    watches[0].update(can_maintain=True, maintenance_enabled=False, revision=1)
+    operations = iter([True, False])
+
+    def maintenance(route):
+        enabled = next(operations)
+        assert route.request.method == 'POST'
+        assert route.request.post_data_json == {'revision': 1, 'enabled': enabled}
+        watches[0]['maintenance_enabled'] = enabled
+        watches[0]['latest']['maintenance'] = dict(label='待核验', title='自动修复 qa', busy=True) if enabled else None
+        route.fulfill(json={'enabled': enabled})
+
+    page.route('**/api/my-automations/1/maintenance', maintenance)
+    page.route('**/api/my-automations/1/maintenance/manual-check', lambda r: r.fulfill(json={'available':True}))
     page.route('**/api/issue-recoveries?*', lambda r: r.fulfill(json=dict(items=[
         dict(source='yingdao_cloud', run_key='6:retry', state='pending', created_at=now),
         dict(source='yingdao_cloud', run_key='7:recovered', state='success', ended_at=now),
@@ -102,7 +118,12 @@ def check(browser, url, password):
         expect(bar).to_contain_text('共 21 条')
         expect(rows.first.locator('.auto-title')).to_have_css('cursor', 'pointer')
         expect(rows.first.locator('.run-badge')).to_have_text('成功')
+        expect(page.locator('.plans-table')).not_to_contain_text('下次执行')
+        expect(page.locator('.plans-table [title*="下次执行"]')).to_have_count(0)
         python_tasks = label == 'Python 任务'
+        expect(rows.locator('.enabled-cell')).to_have_count(8)
+        expect(rows.first.locator('.enabled-cell')).to_have_text('已启用')
+        expect(rows.get_by_role('switch')).to_have_count(8 if python_tasks else 0)
         expect(rows.first.locator('.run-badge')).to_have_css('background-color', 'rgb(231, 247, 237)')
         expect(rows.first.locator('.run-badge svg')).to_be_visible()
         expect(rows.nth(1).locator('.run-badge.failed')).to_have_text('失败')
@@ -117,10 +138,15 @@ def check(browser, url, password):
         expect(rows.nth(2).locator('.run-badge.waiting')).to_have_text('待运行')
         if python_tasks:
             expect(page.get_by_role('button', name='更多筛选')).to_have_text('筛选')
+            expect(rows.nth(3).get_by_role('switch')).to_have_attribute('aria-checked', 'false')
+            expect(rows.nth(3).locator('.run-badge')).to_have_text('成功')
+            expect(rows.nth(4).get_by_role('switch')).to_have_text('已停用')
+            expect(rows.nth(4).locator('.run-badge')).to_have_text('今日未运行')
         else:
             expect(page.get_by_role('button', name='自动化设置')).to_have_text('设置')
             expect(rows.nth(2).get_by_role('button', name='绑定项目')).to_be_visible()
             expect(rows.nth(3).locator('.run-badge.unknown')).to_have_text('待同步')
+            expect(rows.nth(3).locator('.enabled-cell')).to_have_text('—')
             expect(rows.nth(4).locator('.run-badge.stopped')).to_have_text('已停止')
             expect(rows.nth(5).locator('.run-badge.running')).to_have_text('维护中')
             expect(rows.nth(6).locator('.run-badge.success')).to_have_text('维护成功')
@@ -135,6 +161,19 @@ def check(browser, url, password):
             assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + watches[0]['project']
             draft = r'D:\Workspace\公共\Project_002_(微)不定时_市场部_企微收发缺补单'
             rows.first.locator('.auto-title').click()
+            pilot = page.locator('.maintenance-switch')
+            switch = pilot.get_by_role('switch', name='自动维护')
+            expect(switch).to_have_attribute('aria-checked', 'false')
+            expect(pilot).not_to_contain_text('观察')
+            await_on = page.expect_response('**/api/my-automations/1/maintenance')
+            with await_on:
+                switch.click()
+            expect(switch).to_have_attribute('aria-checked', 'true')
+            expect(pilot.get_by_role('status')).to_have_text('维护中')
+            expect(pilot).not_to_contain_text('待核验')
+            expect(pilot.get_by_role('button', name='复制 T3 对话标题')).to_have_count(0)
+            switch.click()
+            expect(switch).to_have_attribute('aria-checked', 'false')
             page.get_by_role('button', name='编辑关注').click()
             page.locator('#watch-path').fill(draft)
             trial = page.get_by_role('link', name='试打开')
@@ -149,6 +188,8 @@ def check(browser, url, password):
         page.evaluate('document.fonts.ready')
         for width, height in [(1704, 920), (1366, 768), (1280, 720), (1024, 768), (390, 844), (320, 700)]:
             page.set_viewport_size({'width': width, 'height': height})
+            if python_tasks and width in (1366, 390):
+                page.screenshot(path=case / f'task-switch-{width}.png', animations='disabled')
             fonts = page.evaluate("""() => {
                 const fields = ['.center-tabs button', '.auto-periods button', '.center-query input',
                     '.auto-labels .sort', '.trigger-cell', '.auto-title span', '.auto-status .run-badge',
@@ -248,18 +289,19 @@ def check(browser, url, password):
     with page.expect_request('**/api/users'):
         rows.first.get_by_role('button', name='更多', exact=True).click()
     expanded = page.locator('.plan-expanded')
-    expect(expanded).to_contain_text('下次执行')
-    date_format = '%m-%d' if tomorrow.year == datetime.now(tomorrow.tzinfo).year else '%Y-%m-%d'
-    expect(expanded.locator('.next-run')).to_have_text(tomorrow.strftime(date_format) + ' 07:01')
-    expect(expanded.locator('.next-run')).to_have_attribute('title', tomorrow.strftime('%Y/%m/%d') + ' 07:01:00')
+    expect(expanded).not_to_contain_text('下次执行')
+    expect(expanded.locator('.next-run')).to_have_count(0)
     assert all(label not in expanded.inner_text() for label in ('删除', '打开项目', '创建人', '执行程序'))
-    expect(expanded.get_by_role('switch')).to_have_count(1)
+    expect(expanded.get_by_role('switch')).to_have_count(0)
+    expect(rows.first.get_by_role('switch').locator('i')).to_have_css('width', '36px')
+    expect(rows.first.get_by_role('switch').locator('i')).to_have_css('height', '20px')
+    page.screenshot(path=case / 'task-expanded.png', animations='disabled')
     expect(rows.first.locator('.auto-title')).to_have_text('每日_市场部_示例商品评价采集入库_01')
     assert '每日_' in rows.first.locator('.auto-title').get_attribute('title')
     transfer = expanded.get_by_role('button', name='转交负责人，当前为QA', exact=True)
     expect(transfer).to_have_text('QA')
     assert '转交' not in expanded.inner_text() and expanded.inner_text().count('QA') == 1
-    expect(expanded.locator('.plan-state + .ego-fact + .next-fact + .owner-fact')).to_have_count(1)
+    expect(expanded.locator('.ego-fact + .owner-fact')).to_have_count(1)
     menu = expanded.get_by_role('dialog', name='转交')
     confirm = menu.get_by_role('button', name='确认转交')
     transfer.click()
@@ -278,19 +320,17 @@ def check(browser, url, password):
     page.keyboard.press('Escape')
     expect(menu).to_have_count(0)
     page.unroute('**/api/users')
-    positions = '''e => [e, ...e.querySelectorAll('.plan-state,.owner-name,.transfer,.next-run')].map(item => {
+    positions = '''e => [e, ...e.querySelectorAll('.ego-fact,.owner-name,.transfer')].map(item => {
         const r = item.getBoundingClientRect(); return [r.x,r.y,r.width,r.height]
     })'''
     for width in (1704, 390, 320, 1024):
         page.set_viewport_size({'width': width, 'height': 920})
         assert expanded.evaluate("""el => {
-            const state = el.querySelector('.plan-state').getBoundingClientRect()
-            const next = el.querySelector('.next-fact').getBoundingClientRect()
             const owner = el.querySelector('.owner-fact').getBoundingClientRect()
             const ego = el.querySelector('.ego-fact').getBoundingClientRect()
             return innerWidth <= 390
-                ? ego.top > state.bottom && next.top > ego.bottom && owner.top > next.bottom && owner.left === state.left
-                : state.right < ego.left && ego.right < next.left && owner.left > next.right && owner.left - next.right < 60
+                ? owner.top > ego.bottom && owner.left === ego.left
+                : ego.right < owner.left && owner.left - ego.right < 60
         }""")
         assert expanded.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
         transfer.scroll_into_view_if_needed()
@@ -382,8 +422,8 @@ def check(browser, url, password):
     search.fill('代建检查')
     expect(rows).to_have_count(1)
     rows.first.get_by_text('更多', exact=True).click()
-    expect(expanded.locator('.next-fact .next-run')).to_have_text('-')
-    expect(expanded.locator('.next-fact + .owner-fact .owner-name')).to_have_text('测试成员')
+    expect(expanded.locator('.next-run')).to_have_count(0)
+    expect(expanded.locator('.ego-fact + .owner-fact .owner-name')).to_have_text('测试成员')
     rows.first.get_by_text('编辑', exact=True).click()
     editor.get_by_text('删除任务', exact=True).click()
     def is_delete(response):
@@ -443,7 +483,7 @@ def check(browser, url, password):
 if __name__ == '__main__':
     print(case, flush=True)
     password = secrets.token_urlsafe(24)
-    prepare(password)
+    task = prepare(password)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         server = uvicorn.Server(uvicorn.Config(app, lifespan='off', log_level='error'))
@@ -457,6 +497,7 @@ if __name__ == '__main__':
             assert server.started
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(channel='msedge', headless=True)
+                check_switch_layout(browser, f'http://127.0.0.1:{sock.getsockname()[1]}', password, task)
                 check(browser, f'http://127.0.0.1:{sock.getsockname()[1]}', password)
                 browser.close()
             print('PASS schedule lists')

@@ -107,15 +107,20 @@ function showCreated() {
           </th>
           <td class="plan-time">
             <button class="auto-status" :title="row.today.resolved ? ('已标记已处理' + (row.today.resolved.note ? '：' + row.today.resolved.note : '')) : row.today.recovered ? row.today.label : (row.today.hint || '查看运行记录')" @click="dialogs.open(row.key)">
-              <PlanRunBadge :entry="row.today" :disabled="row.disabled" />
+              <PlanRunBadge :entry="row.today" />
               <time v-if="row.today.time" class="status-time">{{ entryTime(row.today) }}</time>
-              <small v-if="row.disabled && row.today.time">已停用</small>
             </button>
           </td>
           <td class="program-cell">
             <PlanTableNames :tables="row.tables" @open="dialogs.open(row.key)" />
           </td>
           <td class="host-cell"><span class="auto-machine" :title="row.machine || row.triggerLabel">{{ row.machine || '—' }}</span></td>
+          <td class="enabled-cell">
+            <span v-if="row.planEnabled == null" class="plan-unknown" title="未获取到计划启用状态">—</span>
+            <span v-else class="trigger-state" :class="{ enabled: row.planEnabled }" title="启停由影刀管理">
+              {{ row.planEnabled ? '已启用' : '已停用' }}
+            </span>
+          </td>
           <td class="actions-cell">
             <div class="auto-operation">
               <button v-if="row.watch && row.today.issue" type="button" class="row-action" @click="dialogs.open(row.key, row.today.job || '')">

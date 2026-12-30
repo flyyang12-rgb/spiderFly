@@ -118,7 +118,7 @@ def expired(created, now, kind=None):
 
 
 def expire(conn, case, *, pending=None):
-    """End the case. An outstanding thread protects only the source, never the queue."""
+    """End the case. Keep the desktop reserved until the outstanding thread is terminal."""
     state, key = case['state'], case['id']
     if pending is None:
         pending = state in ('analyzing', 'uncertain')
@@ -128,7 +128,7 @@ def expire(conn, case, *, pending=None):
                     (reason + '，' + action, key, state)).rowcount:
         conn.execute("UPDATE local_t3_runs SET finished=?,thread_pending=? WHERE case_id=?",
                      (db.utc_now(), int(pending), key))
-        local_notice.alert(conn, key, reason, '本次维护已结束，队列已放行', action, failed=True)
+        local_notice.alert(conn, key, reason, '本次维护已结束，请核对桌面占用', action, failed=True)
 
 
 def sweep():
