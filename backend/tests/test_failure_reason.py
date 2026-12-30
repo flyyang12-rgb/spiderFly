@@ -108,7 +108,7 @@ class FailureReasonTests(unittest.TestCase):
         self.assertEqual(item["failure_detail"]["day"], "2026-01-02")
         self.assertEqual(item["failure_detail"]["message"], "商品效果报表超时")
         self.assertEqual(item["failure_reason"], fact + "（没找到可下载的新报表）")
-        self.assertFalse(reasons.triage.cloud_action(item))
+        self.assertFalse(item["failure_manual"])
         for text in (fact, raw.replace("01-02", "02-31"), raw + "，HTTP 503", raw + "，需要本人扫码"):
             self.assertIsNone(reasons._cloud_detail(text, reasons.extract(text)))
 
@@ -129,7 +129,7 @@ class FailureReasonTests(unittest.TestCase):
             dict(label="关键词详情", message="部分数据未入库"),
             dict(label="店铺词下商品", message="需核对登录和权限"),
         ]))
-        self.assertFalse(reasons.triage.cloud_action(item))
+        self.assertFalse(item["failure_manual"])
         for text in (fact + "；网页关闭失败", fact + "；17 新步骤：", "2026-01-02 10:30 查询超时"):
             self.assertIsNone(reasons._cloud_detail(prefix + text, text))
         self.assertIsNone(reasons._cloud_detail(fact, fact))

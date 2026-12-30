@@ -26,7 +26,7 @@ from ..ego_profiles import decode_ego_profiles, encode_ego_profiles
 from . import failure_reason
 
 PROTOCOL_VERSION = 1
-CURRENT_AGENT_VERSION = "0.5.7"
+CURRENT_AGENT_VERSION = "0.5.8"
 PROJECT_AGENT_VERSION = (0, 5, 3)
 MINIMUM_AGENT_VERSION = "0.3.0"
 ENVIRONMENT_AGENT_VERSION = "0.4.0"
@@ -703,7 +703,9 @@ def heartbeat(host_id: int, payload: dict) -> dict:
             elif reported == active_id and run["status"] == "uncertain" and not payload["recovery_required"]:
                 conn.execute("UPDATE remote_runs SET status=? WHERE id=?", ("stopping" if run["stop_requested"] else "running", active_id))
         host = host_row(conn, host_id)
+        from ..repairs import remote_t3
         if (active_id is None and reported is None and not payload["recovery_required"]
+                and not remote_t3.busy(conn, host_id)
                 and host["approval_status"] == "approved"
                 and host["dispatch_enabled"] and host["agent_dispatch_enabled"] and host["interactive_session"]
                 and not _upgrading(host)):
@@ -811,7 +813,8 @@ def upgrade_pause(host_id: int, token: str) -> dict:
         remote = conn.execute('SELECT id,status,expires_at FROM agent_update_jobs WHERE token=?', (token,)).fetchone()
         if remote and (remote['id'] != host['remote_upgrade_id'] or remote['status'] != 'installing' or remote['expires_at'] <= time.time()):
             raise HTTPException(409, '远程升级授权已失效')
-        if host['active_run_id'] is not None:
+        from ..repairs import remote_t3
+        if host['active_run_id'] is not None or remote_t3.busy(conn, host_id):
             raise HTTPException(409, '任务或回传尚未结束，请稍后再升级')
         if _upgrading(host) and host['upgrade_token'] != token:
             raise HTTPException(409, '已有升级操作正在进行')

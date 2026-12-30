@@ -99,10 +99,10 @@ def _enable(conn, task_id, binding):
     if task != binding['task'] or baseline != binding['baseline'] or cases.busy(conn, task_id):
         raise ValueError('绑定或占用状态已变化')
     if conn.execute("""SELECT 1 FROM repair_notices n JOIN local_t3_runs r ON r.case_id=n.case_id
-        WHERE r.kind!='cloud' AND r.task_id=? AND n.state IN ('pending','sending')""", (task_id,)).fetchone():
+        WHERE r.kind IN ('local','remote') AND r.task_id=? AND n.state IN ('pending','sending')""", (task_id,)).fetchone():
         raise ValueError('请先核对上一张个人维护卡的投递状态')
     if conn.execute("""SELECT 1 FROM local_t3_runs r JOIN repair_cases c ON r.case_id=c.id
-        WHERE r.kind!='cloud' AND r.task_id=? AND (c.state='review' OR r.thread_pending=1)""", (task_id,)).fetchone():
+        WHERE r.kind IN ('local','remote') AND r.task_id=? AND (c.state='review' OR r.thread_pending=1)""", (task_id,)).fetchone():
         raise ValueError('请先核对原对话和已有候选')
     conn.execute("""INSERT OR REPLACE INTO local_t3_grants VALUES(?,?,?)""",
                  (task_id, uuid4().hex, json.dumps(binding, ensure_ascii=False)))
@@ -117,10 +117,10 @@ def _pause(conn, task_id):
     conn.execute("""UPDATE repair_notices SET state='cancelled'
         WHERE state='pending' AND case_id IN (
             SELECT r.case_id FROM local_t3_runs r JOIN local_t3_grants g ON g.generation=r.generation
-            WHERE r.kind!='cloud' AND r.task_id=?)""", (task_id,))
+            WHERE r.kind IN ('local','remote') AND r.task_id=?)""", (task_id,))
     conn.execute('DELETE FROM local_t3_grants WHERE task_id=?', (task_id,))
     conn.execute("""UPDATE repair_cases SET state='stale',note='主控已暂停新派单'
-        WHERE state='queued' AND id IN (SELECT case_id FROM local_t3_runs WHERE kind!='cloud' AND task_id=?)""", (task_id,))
+        WHERE state='queued' AND id IN (SELECT case_id FROM local_t3_runs WHERE kind IN ('local','remote') AND task_id=?)""", (task_id,))
 
 
 def setting(conn, task_id):
@@ -167,18 +167,15 @@ def configure(task_id, enabled, revision, actor, audit):
 
 
 def close(key):
-    from . import desktop
     with db.transaction() as conn:
         if conn.execute("""UPDATE local_t3_runs SET thread_pending=0 WHERE case_id=? AND thread_pending=1""",
                         (key,)).rowcount:
-            desktop.release_cloud(conn, key)
             return  # Confirming the original thread stopped does not change its failed result.
         changed = conn.execute("""UPDATE repair_cases SET state='stale',note='人工核对结束，未签发成功回执'
             WHERE id=? AND state IN ('review','uncertain','queued')
             AND EXISTS (SELECT 1 FROM local_t3_runs WHERE case_id=?)""", (key, key)).rowcount
         if not changed:
             raise ValueError('原记录已变化或仍有活动运行')
-        desktop.release_cloud(conn, key)
         notice.cancel_attention(conn, key)
 
 

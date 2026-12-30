@@ -236,17 +236,6 @@ def init_db() -> None:
                 notice_id TEXT NOT NULL, day TEXT NOT NULL, read_at TEXT NOT NULL,
                 PRIMARY KEY(owner, notice_id)
             );
-            CREATE TABLE IF NOT EXISTS repair_observers (
-                watch_id INTEGER PRIMARY KEY REFERENCES automation_watches(id) ON DELETE CASCADE,
-                watch_revision INTEGER NOT NULL, account_revision TEXT NOT NULL,
-                enabled_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS repair_observations (
-                watch_id INTEGER NOT NULL, job_uuid TEXT NOT NULL,
-                raw_state TEXT NOT NULL, decision TEXT NOT NULL, observed_at TEXT NOT NULL,
-                PRIMARY KEY(watch_id,job_uuid),
-                FOREIGN KEY(watch_id,job_uuid) REFERENCES automation_jobs(watch_id,job_uuid) ON DELETE CASCADE
-            );
             CREATE TABLE IF NOT EXISTS personal_trigger_desktops (
                 peer TEXT PRIMARY KEY,
                 device TEXT NOT NULL UNIQUE,
@@ -290,6 +279,16 @@ def init_db() -> None:
                 ended_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cloud_rerun_intents (
+                owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                run_key TEXT NOT NULL,
+                connection_revision TEXT NOT NULL,
+                app_uuid TEXT NOT NULL,
+                client_uuid TEXT NOT NULL,
+                request_uuid TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(owner, run_key)
             );
             CREATE INDEX IF NOT EXISTS issue_recoveries_lookup
                 ON issue_recoveries(owner, day, source, run_key, id DESC);
@@ -436,6 +435,9 @@ def init_db() -> None:
             """
         )
 
+        if "machine" not in _column_names(conn, "issue_recoveries"):
+            conn.execute("ALTER TABLE issue_recoveries ADD COLUMN machine TEXT NOT NULL DEFAULT ''")
+
         user_columns = _column_names(conn, "users")
         if "deleted_at" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN deleted_at TEXT")
@@ -519,10 +521,10 @@ def init_db() -> None:
                 conn.execute(statement)
 
         from .services.cron_runs import ensure_schema as ensure_cron_schema
-        from .repairs import dispatch, local_cases, cloud_maintenance
-        dispatch.init(conn)
+        from .repairs import local_cases, queue, remote_t3
+        queue.init(conn)
         local_cases.init(conn)
-        cloud_maintenance.init(conn)
+        remote_t3.init(conn)
         from .native_process import ensure_schema as ensure_settlement_schema
         ensure_cron_schema(conn)
         ensure_settlement_schema(conn)

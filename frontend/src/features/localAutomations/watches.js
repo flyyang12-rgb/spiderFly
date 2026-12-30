@@ -1,4 +1,4 @@
-import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
+import { computed, ref, shallowRef, onMounted, onUnmounted, watch } from 'vue'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection.js'
 import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
@@ -62,20 +62,6 @@ export function maintenanceNote(reason, repair) {
     action = '请人工处理'
   }
   return reason.includes(action) ? '' : action
-}
-
-// A verified retry and the original failure can both be in today's history.
-// Put their one shared card below the open log, otherwise below the newest matching run.
-export function maintenanceRows(runs, current) {
-  const cards = new Map()
-  for (const run of runs) {
-    const result = run.maintenance
-    if (result?.label !== '维护成功' || !result.summary) continue
-    const key = result.original || run.job_uuid
-    if (!cards.has(key) || run.job_uuid === current) cards.set(key, run)
-  }
-  const visible = new Set(cards.values())
-  return runs.map(run => ({ run, summary: visible.has(run) ? run.maintenance.summary : null }))
 }
 
 function logDay(time, day) {
@@ -175,11 +161,7 @@ export function watchRow(w, connected) {
   const planEnabled = !plan || w.plan_error || (!personal && !connected) ? null
     : personal ? plan.enabled ?? null : plan.enabled !== false
   const kind = run?.state || 'unknown'
-  const badge = !personal && run?.state === 'failed' && maintenanceBadge(run.maintenance?.label)
   const state = w.sync_error ? { kind: 'unknown', label: '待同步', hint: w.sync_error }
-    : !personal && (run?.maintenance_succeeded || badge?.tone === 'success')
-      ? { kind: 'success', label: '维护成功', hint: '查看维护摘要' }
-    : badge ? { kind, label: badge.text, maintaining: badge.tone === 'running', hint: plainText(run.reason) }
     : run ? { kind, label: states[kind] || '待确认', hint: plainText(run.reason) }
     : { kind: 'neutral', label: personal ? (disabled ? '已停用' : '等待触发') : !connected ? '未连接' : w.synced_at ? '今日未运行' : '同步中' }
   const machine = personal ? '本机' : [...new Set(w.plans.map(p => plainText(p.machine)).filter(Boolean))].join('、')
@@ -196,13 +178,36 @@ export function isLogError(line) {
   return /error|fatal|失败(?!\s*0)|(?<!无)异常|错误/i.test(line?.text || '')
 }
 
+// Keep the per-item cause even when the last error only reports totals.
+const debugHint = /待处理|待核对|请核对|未确认|未找到|缺少|超时|失败|异常|错误|error|warn|警告/i
+const privateLog = /cookie|authorization|bearer |token|password|secret|api[_-]?key|密钥|密码|手机号|账号[:：=]|https?:\/\/|[\w.+-]+@|[a-z0-9_-]{28,}|\d{11,}|SPIDERFLY_\w+|[a-z]:[\\/]|(?:验证码|短信|otp|动态码|校验码).{0,20}\d{4,8}(?!\d|毫秒|ms)|\d{4,8}.{0,16}(?:验证码|动态码|校验码|otp)|^\s*\d{4,8}\s*$/i
+
+function debugText(value) {
+  return plainText(value).split(/\r?\n/).filter(line => !privateLog.test(line)).join(' ').trim()
+}
+
 export function watchDebugDetails(w, run, logs, hint = '') {
   const analysis = run?.state === 'failed'
-    ? run.failure_reason || (run === w?.latest ? hint : '') || run.reason
+    ? debugText(run.failure_reason || (run === w?.latest ? hint : '') || run.reason)
     : ''
-  const lines = logs.filter(isLogError)
-  const excerpt = (lines.length ? lines : logs).slice(-6).map(l => [l.time, l.level, l.text].filter(Boolean).join(' ')).join('\n')
-  return { name: w.name, analysis, excerpt }
+  const seen = new Set([analysis])
+  const errors = [], clues = [], other = []
+  for (let i = logs.length - 1; i >= 0; i--) {
+    const line = logs[i]
+    const text = Array.from(debugText(line.text)).slice(0, 220).join('')
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    const level = debugText(line.level).slice(0, 16)
+    const clock = String(line.time || '').match(/\d\d?:\d\d:\d\d/)?.[0]
+    const row = { i, text: [clock, level, text].filter(Boolean).join(' ') }
+    if (isLogError(line)) errors.push(row)
+    else if (debugHint.test(level + ' ' + text)) clues.push(row)
+    else other.push(row)
+    if (errors.length === 6) break
+  }
+  const selected = errors.length || clues.length ? [...errors, ...clues] : other
+  const excerpt = selected.slice(0, 6).sort((a, b) => a.i - b.i).map(row => row.text).join('\n')
+  return { name: w.name, analysis, excerpt, shadowbot: true }
 }
 
 // LAN HTTP does not always expose navigator.clipboard.
@@ -224,6 +229,8 @@ export function useWatches(expired, me, day) {
   const watches = computed(() => [...desktop.value, ...cloud.value.map(w => cloudToday(w, day.value))])
   watch(offline, value => { if (!value) load() })
   const connected = ref(false), error = ref(''), loaded = ref(false)
+  const planRequest = shallowRef(null)
+  const refreshingPlans = computed(() => !!planRequest.value)
   const poll = useVisibleTimer(() => load())
   let generation = 0, disposed = false, checkUntil = 0
   function setupDownloaded() {
@@ -234,6 +241,27 @@ export function useWatches(expired, me, day) {
   }
   function returned() {
     if (configuring.value && !document.hidden && !readingDesktop.value) load()
+  }
+  async function refreshPlans(showToast) {
+    if (disposed || planRequest.value || !me.value?.id || offline.value) return
+    if (!connected.value || !cloud.value.length) return load()
+    // Keep the regular list and personal trigger reads running during a long cloud scan.
+    const controller = new AbortController()
+    planRequest.value = controller
+    try {
+      const result = await request(base + '/refresh-plans', {
+        method: 'POST', body: '{}', signal: controller.signal,
+      })
+      if (!controller.signal.aborted && result.refreshed) showToast('success', '影刀云计划已更新')
+    } catch (e) {
+      if (controller.signal.aborted) return
+      if (e.status === 401) { expired(); return }
+      if (e.status === 404) showToast('info', '主控尚未加载云计划刷新功能，当前显示上次同步的计划')
+      else showToast('error', e.message)
+    } finally {
+      if (planRequest.value === controller) planRequest.value = null
+    }
+    if (!controller.signal.aborted) await load()
   }
   async function load() {
     if (disposed || !me.value?.id) return
@@ -285,6 +313,8 @@ export function useWatches(expired, me, day) {
   }
   watch(() => me.value?.id, id => {
     generation++
+    planRequest.value?.abort()
+    planRequest.value = null
     poll.stop()
     cloud.value = []
     desktop.value = []
@@ -294,7 +324,7 @@ export function useWatches(expired, me, day) {
     if (id) load()
   }, { flush: 'sync' })
   onMounted(() => { window.addEventListener('focus', returned); load() })
-  onUnmounted(() => { disposed = true; poll.stop(); window.removeEventListener('focus', returned) })
+  onUnmounted(() => { disposed = true; planRequest.value?.abort(); poll.stop(); window.removeEventListener('focus', returned) })
   return { watches, connected, personalError, personalDesktop, readingDesktop, error, loaded, load,
-    setupMode, configuring, setupDownloaded }
+    setupMode, configuring, setupDownloaded, refreshPlans, refreshingPlans }
 }

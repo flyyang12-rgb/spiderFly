@@ -1,5 +1,11 @@
 # Agent 协议 v1（首个实施增量）
 
+### Agent 0.5.8 跨机维护
+
+仅处理 Python 任务。沿用获批宿主机的签名通道。`POST /api/agent/t3-repairs/poll` 的 `ready` 表示本机可以接单。主控核对绑定、版本、两侧调度开关、心跳、交互桌面、升级及普通任务占用。返回的 `dispatch` 至多一项，`track` 用于回查。Agent 只接收标有 `kind=python` 的记录。
+
+`POST /api/agent/t3-repairs/{case_id}/report` 按请求、对话和运行编号核对。忙碌且未发起时用 `busy` 重新排队。Python 排查完成后仍需独立核验。执行事件和审批规则保持原样。
+
 ### Agent 0.5.5 可选心跳字段
 
 主控返回 `ego_probe_enabled=true` 后，Agent 仅在空闲时检查本机 Ego。后续签名心跳可携带 `ego_status`，取值为 `ready`、`missing`、`stopped` 或 `unreachable`。无新鲜结果时省略，主控清除旧结果。旧主控未声明支持时不发送该字段。检测结果不参与领取、租约或终态判断。

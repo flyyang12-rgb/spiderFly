@@ -11,12 +11,11 @@ from ..services import interval_schedules
 from . import local_cases, local_notice, local_outcome, triage
 
 LIMIT = timedelta(minutes=15)
-CLOUD_LIMIT = timedelta(hours=1)
 BAN_CODES = {'ACCOUNT_BANNED', 'ACCOUNT_PERMANENTLY_BANNED'}
 
 
 def stop(conn, case, note):
-    if expired(case['created'], db.utc_now(), case['kind']):
+    if expired(case['created'], db.utc_now()):
         return expire(conn, case)
     changed = conn.execute("UPDATE repair_cases SET state='human',note=? WHERE id=? AND state='queued'",
                            (note, case['id'])).rowcount
@@ -69,12 +68,9 @@ def _result(case, row):
 
 def screen(case):
     """Check every queued run, including those waiting for the department or an AI summary."""
-    if expired(case['created'], db.utc_now(), case['kind']):
+    if expired(case['created'], db.utc_now()):
         with db.transaction() as conn:
             return expire(conn, case)
-    if case['kind'] == 'cloud':
-        from . import cloud_maintenance
-        return cloud_maintenance.screen(case)
     with db.connection() as conn:
         row = local_cases._original(conn, case['kind'], case['run'])
     try:
@@ -113,8 +109,8 @@ def screen(case):
             return stop(conn, case, '业务日期无效，请人工核对')
 
 
-def expired(created, now, kind=None):
-    return datetime.fromisoformat(now) - datetime.fromisoformat(created) >= (CLOUD_LIMIT if kind == 'cloud' else LIMIT)
+def expired(created, now):
+    return datetime.fromisoformat(now) - datetime.fromisoformat(created) >= LIMIT
 
 
 def expire(conn, case, *, pending=None):
@@ -122,7 +118,7 @@ def expire(conn, case, *, pending=None):
     state, key = case['state'], case['id']
     if pending is None:
         pending = state in ('analyzing', 'uncertain')
-    reason = '60 分钟内未完成维护' if 'kind' in case.keys() and case['kind'] == 'cloud' else '15 分钟内未完成维护'
+    reason = '15 分钟内未完成维护'
     action = '请先核对原对话' if pending else '请核对本次运行和验收记录'
     if conn.execute("UPDATE repair_cases SET state='failed',note=? WHERE id=? AND state=?",
                     (reason + '，' + action, key, state)).rowcount:
@@ -137,7 +133,7 @@ def sweep():
     with db.transaction() as conn:
         rows = conn.execute("""SELECT c.id,c.state,r.kind FROM repair_cases c JOIN local_t3_runs r ON c.id=r.case_id
             WHERE c.state IN ('queued','analyzing','uncertain','review')
-            AND julianday(c.created)<=julianday(CASE WHEN r.kind='cloud' THEN ? ELSE ? END)""",
-            ((now-CLOUD_LIMIT).isoformat(), (now-LIMIT).isoformat())).fetchall()
+            AND r.kind IN ('local','remote') AND julianday(c.created)<=julianday(?)""",
+            ((now-LIMIT).isoformat(),)).fetchall()
         for case in rows:
             expire(conn, case)

@@ -15,11 +15,17 @@ from app.services import failure_reason
 
 def check_prompt(text, project, analysis=None):
     lines = text.splitlines()
+    assert '关调度' not in text and '恢复原模式' not in text
+    shadowbot = len(lines) > 2 and lines[2].startswith('应用：')
     assert lines[0] == '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。'
     assert text.count('AGENTS.md') == 1
     assert lines[1] == '目录：' + project
     assert '任务：' not in text
-    if analysis:
+    if shadowbot:
+        assert lines.pop(2) == '应用：报表测试'
+    if analysis and shadowbot:
+        assert lines[2:4] == ['异常：' + analysis, '日志：'] and '模拟日志行' in lines[4]
+    elif analysis:
         assert lines[2:] == ['异常：' + analysis], lines[2:]
     else:
         assert lines[2] == '日志：' and len(lines) > 3
@@ -158,6 +164,7 @@ def check(browser, url, password):
         expect(page.locator('.automation-drawer .toast strong')).to_have_text(success)
         assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + project
         debug = page.get_by_role('button', name='去 T3 排错', exact=True)
+        expect(page.locator('.automation-drawer .log-msg')).to_have_text('模拟日志行')
         before = len(reads)
         debug.click()
         expect(page.locator('.automation-drawer .toast')).to_contain_text('T3 打开失败（指令已复制）：模拟目录错误')
@@ -223,10 +230,11 @@ def check(browser, url, password):
         details = page.locator('.automation-drawer')
         expect(details.get_by_role('button', name='今日运行记录')).to_have_attribute('aria-expanded', 'true')
         expect(details.locator('article .log-msg')).to_have_text('模拟日志行')
-        details.get_by_role('button', name='维护成功，查看摘要').click()
-        summary = details.get_by_role('region', name='本机重跑进展')
-        expect(summary.locator('dt')).to_have_text(['原因', '处理', '验证'])
-        expect(summary.locator('dd')).to_have_text([watch_fact, '本机重跑', '运行成功'])
+        expect(details.locator('.retry-summary, #retry-progress')).to_have_count(0)
+        expect(details.locator('#today-records .retry-record .run-badge')).to_have_text('成功')
+        expect(details.locator('#today-records .retry-record .run-machine')).to_have_text('本机重跑')
+        expect(details.locator('#today-records .retry-record .log-access')).to_have_text('请在主控电脑查看日志')
+        expect(details.locator('article .run-badge')).to_have_text('失败')
         expect(page.locator('.failure-reason')).to_have_count(0)
         shot('06-recovered')
         page.keyboard.press('Escape')
@@ -310,7 +318,7 @@ def check(browser, url, password):
         page.reload()
         page.locator('.sidebar-nav button').filter(has_text='影刀看板').click()
         page.locator('.auto-title').filter(has_text='报表测试').click()
-        footer.get_by_role('button', name='标记已处理').click()
+        footer.get_by_role('button', name='标记已处理', exact=True).click()
         expect(drawer.get_by_text('今日已处理', exact=True)).to_be_visible()
         open_project = footer.get_by_role('link', name='打开项目')
         expect(open_project).to_be_visible()

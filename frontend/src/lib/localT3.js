@@ -26,17 +26,21 @@ export function buildT3OpenPrompt(projectPath) {
   return '先读 AGENTS.md\n目录：' + projectPath
 }
 
-function formatDebugDetails({ analysis, reason, excerpt }) {
+function formatDebugDetails({ analysis, reason, excerpt, shadowbot }) {
   const summary = plainText(analysis ?? reason).replace(/[\r\n]+/g, ' ')
-  if (hasValidAnalysis(summary)) return '异常：' + summary
   const log = plainText(excerpt)
+  if (hasValidAnalysis(summary)) {
+    return '异常：' + summary + (shadowbot && log ? '\n日志：\n' + log : '')
+  }
   return log ? '日志：\n' + log : '异常：' + unknownFailure
 }
 
 export function buildT3DebugPrompt(projectPath, details) {
+  const shadowbot = details?.shadowbot
   const prompt = [
     '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。',
     projectPath ? '目录：' + projectPath : '任务：' + plainText(details?.name).replace(/[\r\n]+/g, ' '),
+    ...(shadowbot && projectPath && details.name ? ['应用：' + plainText(details.name).replace(/[\r\n]+/g, ' ')] : []),
     formatDebugDetails(typeof details === 'string' ? { analysis: details } : details),
   ].join('\n')
   if (prompt.length <= 12000) return prompt

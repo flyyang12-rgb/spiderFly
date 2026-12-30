@@ -4,6 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from hashlib import sha256
 import json
+import os
+import sys
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
@@ -17,8 +19,8 @@ from fastapi.testclient import TestClient
 from app import config, database as db, maintenance, project_packages, remote_maintenance, security
 from app.api import local_t3, tasks
 from app.repairs import local_admin as admin, local_cases as cases, local_dispatch as worker
-from app.repairs import local_guard as guard, local_notice as notice, local_outcome as outcome
-from app.services import failure_reason, host_dispatch, run_history
+from app.repairs import codex, desktop, queue, local_guard as guard, local_notice as notice, local_outcome as outcome
+from app.services import execution_queue, failure_reason, host_dispatch, run_history
 
 BASE, NEW = 'a' * 64, 'b' * 64
 DAY = '2026-12-27'
@@ -57,6 +59,50 @@ class Controller(TestCase):
         self.lose = False
         self.target = 'market'
         self.enable()
+
+    def test_transport_handles_stdin_and_does_not_forward_controller_config(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe = Path(sys.executable)
+            with self.assertRaises(ValueError):
+                codex.worker_transport(exe, root)
+            (root / 'AGENTS.md').write_text('合成项目', encoding='utf-8')
+            transport = codex.worker_transport(exe, root)
+            script = ("import os,sys; assert 'SPIDERFLY_TEST' not in os.environ; "
+                      "assert os.path.isfile('AGENTS.md'); sys.stdout.buffer.write(sys.stdin.buffer.read())")
+            with patch.dict(os.environ, SPIDERFLY_TEST='do-not-pass'):
+                result = transport(['-c', script], '合成数据 & %test%')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, '合成数据 & %test%')
+
+    def test_new_database_skips_pilot_tables_and_honors_existing_reservations(self):
+        with db.transaction() as conn:
+            for table in ('repair_events', 'repair_desktops', 'repair_observers', 'repair_observations',
+                          'cloud_t3_grants', 'cloud_t3_attempts', 'repair_approvals', 'repair_checks'):
+                self.assertFalse(db.table_exists(conn, table), table)
+            conn.execute("CREATE TABLE repair_desktops(machine TEXT PRIMARY KEY)")
+            conn.execute("INSERT INTO repair_desktops VALUES ('controller')")
+        db.init_db()
+        self.assertTrue(desktop.reserved())
+        with patch('app.native_process.recover_settlements') as cleanup, patch('asyncio.sleep'):
+            asyncio.run(execution_queue._queue_turn())
+            cleanup.assert_not_called()
+
+    def test_claim_requires_matching_case_and_free_asset_and_department(self):
+        with db.transaction() as conn:
+            for key, asset, department in [('a','asset1','one'), ('b','asset2','one'),
+                                            ('c','asset1','two'), ('d','asset3','two')]:
+                conn.execute("""INSERT INTO repair_cases
+                    (id,asset,department,job,batch,baseline,category,machine,owner,state,created)
+                    VALUES(?,?,?,?,?,?,'execution','controller',8,'queued',?)""",
+                    (key, asset, department, key, DAY, BASE, self.now))
+            self.assertFalse(queue.take(conn, case_id='unknown'))
+            self.assertTrue(queue.take(conn, case_id='a'))
+            for key in ('a', 'b', 'c'):
+                self.assertFalse(queue.take(conn, case_id=key))
+            self.assertTrue(queue.take(conn, case_id='d'))
+            conn.execute("UPDATE repair_cases SET state='succeeded' WHERE id='a'")
+            self.assertTrue(queue.take(conn, case_id='b'))
 
     def enable(self):
         self.binding = admin.prepare(28, admin.Model(provider='codex', model='demo'), self.factory, self.lark)

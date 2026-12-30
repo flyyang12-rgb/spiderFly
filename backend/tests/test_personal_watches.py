@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from threading import Event
+from threading import Event, Lock, Thread
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -103,6 +103,132 @@ class Watches(unittest.TestCase):
         sync.connect(1, 'test', 'test')
         row = db.fetch_one('SELECT w.*, a.revision AS key_revision FROM automation_watches w JOIN personal_yingdao a USING(owner)')
         return row, sync.connection(1)[1]
+
+    def test_cloud_failure_is_read_only_even_for_local_admin(self):
+        self.me['role'] = 'super_admin'
+        row, client = self._cloud_watch()
+        stamp = datetime.now(yd.CN).isoformat()
+        job = dict(job_uuid=self.job, started=stamp, triggered=stamp, ended=stamp,
+                   state='failed', reason='报表下载超时', machine='test')
+        with patch.object(client, 'jobs', return_value=[job]):
+            sync.sync_one(row)
+        watch = self.client.get(self.base).json()['watches'][0]
+        self.assertEqual(watch['latest']['state'], 'failed')
+        self.assertFalse({'can_maintain', 'maintenance_enabled', 'can_observe', 'can_debug_cloud'} & watch.keys())
+        self.assertNotIn('maintenance', watch['latest'])
+        self.assertNotIn('maintenance', self.client.get(self.base+'/1/history').json()['runs'][0])
+        for action in ('maintenance', 'maintenance/debug', 'maintenance/manual-check', 'repair-observation'):
+            response = self.post('/1/'+action, dict(enabled=True, revision=1))
+            self.assertIn(response.status_code, (404,405))
+        self.assertFalse(db.fetch_all('SELECT 1 FROM repair_cases'))
+        self.assertFalse(db.fetch_all('SELECT 1 FROM local_t3_runs'))
+        with db.connection() as conn:
+            for table in ('cloud_t3_grants', 'cloud_t3_attempts', 'repair_observers', 'repair_approvals'):
+                self.assertFalse(db.table_exists(conn, table))
+
+    def test_five_minutes_between_plan_scans_includes_detail_fetch_time(self):
+        row, client = self._cloud_watch()
+        with patch.object(client, 'apps', return_value={}), patch.object(client, 'query', return_value={'data': []}) as query, \
+             patch.object(yd.time, 'monotonic', return_value=1000) as clock:
+            sync.sync_plans(1, [row])
+            clock.return_value = 1075
+            self.assertEqual(sync._plan_delay([1]), 225)
+            clock.return_value = 1299
+            sync.sync_plans(1, [row])
+            query.assert_called_once()
+            clock.return_value = 1300
+            sync.sync_plans(1, [row])
+            self.assertEqual(query.call_count, 2)
+
+    def test_refresh_plans_bypasses_cache_but_list_reads_do_not(self):
+        row, client = self._cloud_watch()
+        schedule = dict(scheduleUuid='s', enabled=True)
+        detail = dict(robotList=[dict(robotUuid=self.app)], robotClientList=[dict(robotClientName='新机器')],
+                      cronInterface=dict(type='day', hour=17, minute=35))
+        with patch.object(client, 'apps', return_value={}), patch.object(client, 'query', side_effect=[
+                {'data':[]}, {'data':[schedule]}, {'data':detail}, {'data':[schedule]}, {'data':dict(detail, enabled=False)}
+        ]) as query:
+            sync.sync_plans(1, [row])
+            self.assertFalse(self.client.get(self.base).json()['watches'][0]['plans'])
+            query.assert_called_once()
+            self.assertEqual(self.post('/refresh-plans', {}).json(), {'refreshed':True})
+            plan, = self.client.get(self.base).json()['watches'][0]['plans']
+            self.assertEqual((plan['clock'], plan['machine']), ('17:35', '新机器'))
+            self.assertEqual(query.call_count, 3)
+            self.assertEqual(query.call_args_list[1].args[0], yd.DISPATCH + 'schedule/list')
+            self.assertTrue(query.call_args_list[1].args[1]['enabled'])
+            self.assertTrue(self.post('/refresh-plans', {}).json()['refreshed'])
+            self.assertEqual(sync.watch_rows(1)[0]['plans'], [])
+            self.assertIsNone(sync.watch_rows(1)[0]['synced_at'])
+
+    def test_plan_refresh_failed_detail_keeps_snapshot_and_manual_retry_is_immediate(self):
+        row, client = self._cloud_watch()
+        original = dict(scheduleUuid='s', robotList=[dict(robotUuid=self.app)], robotClientList=[],
+                        cronInterface=dict(type='day', hour=7, minute=9))
+        with patch.object(client, 'apps', return_value={}), patch.object(client, 'query', side_effect=[
+            {'data':[original]}, {'data':[dict(scheduleUuid='s')]}, yd.Unavailable('never-echo'), {'data':[]}
+        ]) as query:
+            sync.sync_plans(1, [row])
+            failure = self.post('/refresh-plans', {})
+            self.assertEqual(failure.status_code, 503)
+            self.assertNotIn('never-echo', failure.text)
+            sync.sync_plans(1, [row])
+            self.assertEqual(query.call_count, 3)
+            watch, = sync.watch_rows(1)
+            self.assertTrue(watch['plan_error'])
+            self.assertEqual(watch['plans'][0]['clock'], '07:09')
+            self.assertTrue(self.post('/refresh-plans', {}).json()['refreshed'])
+            watch, = sync.watch_rows(1)
+            self.assertFalse(watch['plans'] or watch['plan_error'])
+            self.assertNotIn('plan_retry', client._cache)
+
+    def test_plan_refresh_is_private_and_reconnect_rejects_late_result(self):
+        row, client = self._cloud_watch()
+        self.assertEqual(self.client.post(self.base+'/refresh-plans', json={}, headers={'Origin':'http://other'}).status_code, 403)
+        with patch.object(client, 'plans') as plans:
+            self.me['id'] = 2
+            self.assertEqual(self.post('/refresh-plans', {'owner':1}).status_code, 422)
+            self.assertFalse(self.post('/refresh-plans', {}).json()['refreshed'])
+            self.post('/watches', self.form)
+            self.assertFalse(self.post('/refresh-plans', {}).json()['refreshed'])
+            plans.assert_not_called()
+            self.me['id'] = 1
+            def reconnect(*args, **kwargs):
+                sync.connect(1, 'new', 'test')
+                return {self.app:{'old':{'clock':'09:30'}}}
+            plans.side_effect = reconnect
+            self.assertEqual(self.post('/refresh-plans', {}).status_code, 503)
+            for owner in (1, 2):
+                watch, = sync.watch_rows(owner)
+                self.assertFalse(watch['plans'] or watch['plan_error'])
+
+    def test_concurrent_manual_refreshes_share_one_scan(self):
+        row, client = self._cloud_watch()
+        entered, waiting = Event(), Event()
+        mutex = Lock()
+        class ObservedLock:
+            def __enter__(self):
+                if mutex.locked():
+                    waiting.set()
+                mutex.acquire()
+            def __exit__(self, *args):
+                mutex.release()
+        def scan(stop, *, force):
+            entered.set()
+            self.assertTrue(force and waiting.wait(3))
+            return {}
+        results = []
+        def refresh():
+            results.append(sync.sync_plans(1, [row], manual=True))
+        with patch.object(client, 'plan_lock', ObservedLock()), patch.object(client, 'plans', side_effect=scan) as plans:
+            first, second = Thread(target=refresh), Thread(target=refresh)
+            first.start()
+            self.assertTrue(entered.wait(3))
+            second.start()
+            for thread in (first, second):
+                thread.join(5)
+            self.assertEqual(results, [True, True])
+            plans.assert_called_once()
 
     def test_cloud_rename_without_runs_survives_old_history(self):
         row, client = self._cloud_watch()
@@ -509,6 +635,18 @@ class Watches(unittest.TestCase):
         self.assertIsNone(watch['latest'])
         self.assertEqual([(p['clock'], p['machine']) for p in watch['plans']],
                          [('10:05', '甲、乙'), ('11:00', '丙'), ('16:00', '丙')])
+
+    def test_plan_name_alone_is_not_a_dispatch_target(self):
+        row, client = self._cloud_watch()
+        schedule, robot = str(uuid4()), str(uuid4())
+        item = dict(scheduleUuid=schedule, robotList=[dict(robotUuid=self.app)],
+                    robotClientList=[dict(robotClientName='计划机器')], cronInterface=dict(type='day', hour=9, minute=10))
+        detail = dict(robotClientList=[dict(robotClientName='计划机器', uuid=robot)], enabled=True)
+        with patch.object(client, 'apps', return_value={}), patch.object(
+                client, 'query', side_effect=[dict(data=[item]), dict(data=detail)]):
+            sync.sync_plans(1, [row])
+        plan = sync.watch_rows(1)[0]['plans'][0]
+        self.assertEqual((plan['schedule_id'], plan['client_id'], plan['machine']), (schedule, robot, '计划机器'))
 
     def test_cloud_schedule_detail_clocks(self):
         rules = [

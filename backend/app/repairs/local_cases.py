@@ -53,7 +53,7 @@ def identity(task):
 
 def capture(conn, kind, run, task_id):
     """Only *new* executions inherit an approval. No filesystem or external calls."""
-    if not db.table_exists(conn, 'local_t3_grants'):
+    if kind not in ('local', 'remote') or not db.table_exists(conn, 'local_t3_grants'):
         return
     conn.execute("""INSERT INTO local_t3_runs(kind,run,task_id,generation,binding,version)
         SELECT ?,?,t.id,g.generation,g.binding,t.version FROM local_t3_grants g
@@ -63,7 +63,7 @@ def capture(conn, kind, run, task_id):
 def busy(conn, task_id, execution=None):
     return db.table_exists(conn, 'local_t3_runs') and bool(conn.execute("""
         SELECT 1 FROM local_t3_runs r JOIN repair_cases c ON r.case_id=c.id
-        WHERE r.kind!='cloud' AND r.task_id=? AND (? IS NULL OR (r.kind='local' AND r.run=?))
+        WHERE r.kind IN ('local','remote') AND r.task_id=? AND (? IS NULL OR (r.kind='local' AND r.run=?))
         AND c.state IN ('queued','analyzing','uncertain','verifying') LIMIT 1""",
         (task_id, execution, execution)).fetchone())
 
@@ -95,9 +95,8 @@ def digest(conn, row):
 def check(conn, frozen):
     """Recheck at admission and immediately before sending. Never follow a rebind."""
     kind, run = frozen['kind'], frozen['run']
-    if kind == 'cloud':
-        from . import cloud_maintenance
-        return cloud_maintenance.check(conn, frozen)
+    if kind not in ('local', 'remote'):
+        return '不支持的任务类型'
     task = conn.execute("""SELECT t.* FROM tasks t JOIN local_t3_grants g ON g.task_id=t.id
         WHERE t.id=? AND g.generation=? AND t.enabled=1 AND t.archived=0""",
         (frozen['task_id'], frozen['generation'])).fetchone()
@@ -147,20 +146,19 @@ def check(conn, frozen):
 
 
 def project_asset(path):
-    # Keep existing keys stable when a Python task and a cloud watch share the same source.
     canonical = os.path.normcase(os.path.normpath(path))
     return 'python-' + hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def project_busy(conn, asset):
     return conn.execute("""SELECT 1 FROM local_t3_runs r JOIN repair_cases c ON r.case_id=c.id
-        WHERE c.asset=? AND (r.thread_pending=1 OR c.state IN ('analyzing','review','uncertain','verifying','queued'))""",
+        WHERE c.asset=? AND r.kind IN ('local','remote') AND (r.thread_pending=1 OR c.state IN ('analyzing','review','uncertain','verifying','queued'))""",
         (asset,)).fetchone()
 
 
 def offer(conn, kind, run):
     """True means this run belongs to T3, including a manual stop. Never fall through to old AI."""
-    if not db.table_exists(conn, 'local_t3_runs'):
+    if kind not in ('local', 'remote') or not db.table_exists(conn, 'local_t3_runs'):
         return False
     frozen = conn.execute("SELECT * FROM local_t3_runs WHERE kind=? AND run=?", (kind, run)).fetchone()
     if not frozen:
@@ -214,7 +212,4 @@ def status(conn, kind, run):
     status = dict(label=labels.get(state, '待核对维护状态'),
                 note=row['note'] if state in ('human','uncertain','banned','review','failed','stale') else '',
                 title=(row['title'] or '自动修复 ' + row['id']) if show_title else '')
-    if kind == 'cloud':
-        status['has_thread'] = bool(row['thread_id'])
-        status['busy'] = bool(row['thread_pending'] or state in ('queued','analyzing','uncertain','review'))
     return status

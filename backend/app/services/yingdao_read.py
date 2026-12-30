@@ -10,6 +10,7 @@ import requests
 CN = timezone(timedelta(hours=8))
 BASE = 'https://api.yingdao.com/oapi/'
 DISPATCH = 'dispatch/v2/'
+PLAN_INTERVAL = 5 * 60
 _rate_lock = threading.Lock()
 _next = {}
 
@@ -115,6 +116,14 @@ def rows(data, *names):
     raise Unavailable('影刀返回的列表格式无法识别')
 
 
+def assigned_client(plan):
+    targets = plan.get('robotClientList')
+    if (plan.get('clientScope') not in (None, 'assign') or not isinstance(targets, list)
+            or len(targets) != 1 or not isinstance(targets[0], dict)):
+        return ''
+    return identifier(targets[0].get('uuid') or targets[0].get('robotClientUuid'))
+
+
 def app_pair(item):
     key = next((identifier(item.get(k)) for k in ('robotUuid', 'appUuid', 'uuid', 'appId')
                 if identifier(item.get(k))), '')
@@ -135,6 +144,8 @@ class Client:
         self._keys = {'accessKeyId': key, 'accessKeySecret': secret}
         self._token, self._expires = '', 0
         self._lock = threading.Lock()
+        # Serialize schedule reads and publication per connection, independently of jobs.
+        self.plan_lock = threading.Lock()
         self._cache = {}
 
     def clean(self, text, limit=600):
@@ -209,8 +220,9 @@ class Client:
             self._cache.update(apps=result, apps_until=time.monotonic() + 300)
         return self._cache['apps']
 
-    def plans(self, stop):
-        if self._cache.get('plans_until', 0) < time.monotonic():
+    def plans(self, stop, *, force=False):
+        started = time.monotonic()
+        if force or self._cache.get('plans_until', 0) <= started:
             result = {}
             for item in self._pages(DISPATCH + 'schedule/list', {'enabled': True}, stop):
                 if stop.is_set():
@@ -219,9 +231,21 @@ class Client:
                 if not uid or item.get('enabled') is False:
                     continue
                 plan = item
-                if not item.get('robotList') or not item.get('cronInterface') or 'robotClientList' not in item:
-                    detail = self.query(DISPATCH + 'schedule/detail', {'scheduleUuid': uid})['data']
-                    plan = {**item, **detail}
+                targets = item.get('robotClientList')
+                incomplete = not item.get('robotList') or not item.get('cronInterface') or targets is None
+                # A name alone is sufficient for read-only display. If the caller cannot
+                # read extra robot details, keep showing the plan without enabling reruns.
+                needs_client = (identifier(uid) and item.get('clientScope') in (None, 'assign')
+                                and isinstance(targets, list) and len(targets) == 1 and not assigned_client(item))
+                if incomplete or needs_client:
+                    try:
+                        detail = self.query(DISPATCH + 'schedule/detail', {'scheduleUuid': uid})['data']
+                        plan = {**item, **detail}
+                    except Unavailable:
+                        if incomplete:
+                            raise
+                    if plan.get('enabled') is False:
+                        continue  # Disabled after the list was read.
                 # robotList identifies applications. robotClientList is the schedule's dispatch target.
                 targets = (self.clean(target.get('robotClientName'), 100)
                            for target in plan.get('robotClientList') or [] if isinstance(target, dict))
@@ -234,8 +258,10 @@ class Client:
                             'name': safe(plan.get('scheduleName') or item.get('scheduleName'), 180),
                             'frequency': cadence(rule), 'rule': safe(rule.get('cronExpress') or rule.get('cronExpression'), 128),
                             'clock': _fixed_clock(rule), 'machine': machine,
+                            'schedule_id': identifier(uid),
+                            'client_id': assigned_client(plan),
                         }
-            self._cache.update(plans=result, plans_until=time.monotonic() + 1800)
+            self._cache.update(plans=result, plans_until=started + PLAN_INTERVAL)
         return self._cache['plans']
 
     def jobs(self, app):

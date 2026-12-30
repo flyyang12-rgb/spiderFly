@@ -152,6 +152,8 @@ export function auditActionLabel(action) {
     undo_resolve_issue: '撤销异常已处理',
     rerun_local_yingdao: '发起本机影刀重跑',
     stop_local_yingdao: '停止本机影刀重跑',
+    rerun_cloud_yingdao: '发起调度机影刀重跑',
+    stop_cloud_yingdao: '停止调度机影刀重跑',
     login: '登录系统',
     login_failed: '登录失败',
     logout: '退出登录',

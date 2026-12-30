@@ -178,7 +178,7 @@ test('同一云运行号换机再次失败时，旧标记和旧重跑不能覆�
 test('影刀待启动和重跑中均只计进行中，优先于手动标记', () => {
   for (const state of ['pending','running']) {
     const entry = automationEntry(failedWatch('job-a'), day, marked, new Map([[issueKey, {state}]]))
-    assert.equal(entry.label,'维护中')
+    assert.equal(entry.label,'重跑中')
     assert.equal(entry.state,state)
     assert.equal(entry.resolved,null)
     const summary = todaySummary([entry],now)
@@ -192,7 +192,7 @@ test('跨时刻本机重跑成功仅恢复指定云计划，其他时刻和新�
   const recoveries = new Map([[issueKey, recovery]])
   const entry = job => automationEntry(failedWatch(job), day, marked, recoveries)
   const first = entry('job-a'), second = entry('job-b')
-  assert.equal(first.label,'维护成功')
+  assert.equal(first.label,'已重跑成功')
   assert.equal(first.recovered,recovery)
   assert.equal(first.time,recovery.ended_at)
   assert.equal(first.job,'job-a')
@@ -212,7 +212,7 @@ test('重跑失败、停止或状态未知保留异常和日志入口，也可�
     const recovery = {state, reason:'本次重跑原因'}
     const attempts = new Map([[issueKey,recovery]])
     const failed = automationEntry(failedWatch('job-a'), day, null, attempts)
-    assert.equal(failed.label, state === 'failed' ? '维护失败' : '失败')
+    assert.equal(failed.label, state === 'failed' ? '重跑失败' : '失败')
     assert.equal(failed.issue,true)
     assert.equal(failed.recovery,recovery)
     assert.equal(failed.hint,recovery.reason)
@@ -224,13 +224,28 @@ test('重跑失败、停止或状态未知保留异常和日志入口，也可�
   }
 })
 
-test('个人触发器重跑以应用和原运行编号关联，正常记录不显示重跑', () => {
+test('个人触发器重跑以应用和原运行编号关联，成功记录也可重跑', () => {
   const attempts = new Map([[resolutionKey('yingdao_personal','app:job-a'), {state:'success'}]])
   const item = failedWatch('job-a','personal')
   assert.equal(automationEntry(item,day,null,attempts).success,true)
   assert.equal(automationEntry(failedWatch('job-a'),day,null,attempts).issue,true)
   item.state = {kind:'success',label:'成功'}
-  assert.equal(automationEntry(item,day,null,attempts).recovery,null)
+  assert.equal(automationEntry(item,day,null,attempts).label,'已重跑成功')
+  assert.equal(automationEntry(item,day,null,null).label,'成功')
+})
+
+test('调度机重跑成功记录时仅计一次，保留原始结果', () => {
+  const source = {...failedWatch('job-a'), state:{kind:'success',label:'成功'}}
+  for (const state of ['pending','running','failed','success','stopped']) {
+    const retry = {state,runner:'cloud_yingdao',machine:'计划机器'}
+    const entry = automationEntry(source,day,null,new Map([[issueKey,retry]]))
+    const summary = todaySummary([entry],now)
+    assert.equal(entry.rawLabel,'成功')
+    assert.equal(entry.issue,state === 'failed')
+    assert.equal(summary.completed.length,Number(['success','stopped'].includes(state)))
+    assert.equal(summary.inProgress.length,Number(['pending','running'].includes(state)))
+    assert.equal(summary.issues.length,Number(state === 'failed'))
+  }
 })
 
 test('真实错误剥离，等待时列表没有状态文字', () => {

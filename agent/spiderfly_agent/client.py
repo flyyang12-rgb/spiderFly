@@ -224,7 +224,11 @@ class Client:
         if response.get('t3_repair_enabled') is True and host.get('approval_status') == 'approved':
             if self.t3_repair is None:
                 from .t3_repair import T3RepairWorker
-                self.t3_repair = T3RepairWorker(self.api)
+                self.t3_repair = T3RepairWorker(
+                    self.api,
+                    ready=lambda: (self.dispatch and not self.pending_dispatch_off and not self.shutdown.is_set()
+                                   and not self.worker and self.session_check() and not self.journal.active()),
+                )
                 self.t3_repair.start()
         elif self.t3_repair is not None:
             self.t3_repair.stop()

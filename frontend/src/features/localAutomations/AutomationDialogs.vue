@@ -1,5 +1,5 @@
 <script setup>
-import { buildT3DebugPrompt, hasValidAnalysis, useLocalT3 } from '../../lib/localT3'
+import { buildT3DebugPrompt, useLocalT3 } from '../../lib/localT3'
 import { computed, defineAsyncComponent, onUnmounted, ref, watch } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
 import UiDialog from '../../components/UiDialog.vue'
@@ -57,7 +57,7 @@ async function remove(w) {
     else showToast('error', e.message)
   }
 }
-async function openFailure(row, run = row.watch.latest, loadedLogs = null, openOnly = false) {
+async function openFailure(row, run = row.watch.latest, loadedLogs = null) {
   if (copying.value) return
   const day = today.day
   const projectPath = row.watch.project
@@ -66,23 +66,14 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null, openO
   copying.value = true
   const hint = row.today?.recovery ? '' : row.today?.hint
   let logs = loadedLogs || []
-  let details = watchDebugDetails(row.watch, run, logs, hint)
   try {
-    if (openOnly && useT3 && row.watch.can_debug_cloud && row.watch.origin !== 'personal' &&
-        run?.maintenance?.has_thread && run.started) {
-      const request = { job: run.job_uuid, started: run.started, revision: row.watch.revision }
-      const toast = (type, message) => showToast(type, message, '', { target: document.querySelector('dialog[open]') })
+    if (!loadedLogs?.length && run?.id && run === row.today?.recovery) {
       try {
-        await post('/' + row.watch.id + '/maintenance/debug', { ...request, open_only: true })
-        if (disposed || originalKey !== selectedKey.value || day !== today.day) return
+        logs = (await today.recoveryLogs(run.id))?.logs || []
       } catch (e) {
-        if (e.status === 401) handleSessionExpired()
-        else if (!disposed) toast('error', e.message)
+        if (e.status === 401) { handleSessionExpired(); return }
       }
-      if (!disposed) await load()
-      return
-    }
-    if (!logs.length && !hasValidAnalysis(details.analysis)) {
+    } else if (!loadedLogs?.length && run?.job_uuid) {
       try {
         const result = await runLogs(row.watch.id, run.job_uuid)
         if (result.scoped && result.started !== (run.started || run.triggered)) {
@@ -91,25 +82,13 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null, openO
           return
         }
         logs = dailyLogPage(result, row.watch.origin === 'personal', day).logs
-        details = watchDebugDetails(row.watch, run, logs, hint)
       } catch (e) {
         if (e.status === 401) { handleSessionExpired(); return }
         if (e.status === 409) { showToast('error', e.message); await load(); return }
       }
     }
-    if (disposed || day !== today.day || !rows.value.some(item => item.key === row.key)) return
-    if (row.watch.can_maintain && run?.job_uuid) {
-      try {
-        await post('/' + row.watch.id + '/maintenance/manual-check', {
-          job: run.job_uuid, started: run.started || run.triggered,
-        })
-      } catch (e) {
-        if (e.status === 401) handleSessionExpired()
-        else showToast('error', e.message, '', { target: document.querySelector('dialog[open]') })
-        await load()
-        return
-      }
-    }
+    if (disposed || day !== today.day || originalKey !== selectedKey.value || !rows.value.some(item => item.key === row.key)) return
+    const details = watchDebugDetails(row.watch, run, logs, hint)
     const url = row.link.url
     if (useT3) {
       const active = () => !disposed && originalKey === selectedKey.value && day === today.day

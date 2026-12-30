@@ -7,7 +7,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+import requests
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -89,7 +91,8 @@ class RecoveryTests(unittest.TestCase):
         self.addCleanup(self.client.close)
         db.execute("INSERT INTO automation_watches(id,owner,app_uuid,name,project,tables_json) VALUES(1,1,?,'日报','','[]')", (app,))
         db.execute("INSERT INTO automation_jobs(watch_id,job_uuid,state,reason,machine) VALUES(1,?,'failed','超时','bot')", (job,))
-        self.payload = dict(source='yingdao_cloud', app_uuid=app, run_key='1:' + job)
+        self.cloud = dict(source='yingdao_cloud', app_uuid=app, run_key='1:' + job)
+        self.payload = dict(source='yingdao_personal', app_uuid=app, run_key=f'{app}:{uuid4()}')
         self.personal = dict(source='yingdao_personal', app_uuid=app, run_key=f'{app}:{uuid4()}')
 
     def start(self, payload=None):
@@ -97,17 +100,16 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
-    def test_repair_occupancy_blocks_controller_rerun_both_ways(self):
-        with db.transaction() as conn:
-            token = api.desktop.claim(conn, 'controller', 'repair', 'case')
-            api.desktop.received(conn, token, 'ticket')
+    def reserve_legacy_desktop(self):
+        db.execute("CREATE TABLE repair_desktops(machine TEXT PRIMARY KEY)")
+        db.execute("INSERT INTO repair_desktops VALUES ('controller')")
+
+    def test_previous_desktop_reservation_still_blocks_local_rerun(self):
+        self.reserve_legacy_desktop()
         self.assertEqual(self.client.post(START, json=self.payload).status_code, 409)
         self.assertFalse(self.fake.commands)
-        with db.transaction() as conn:
-            self.assertTrue(api.desktop.finish(conn, token, 'ticket', terminal=True, cleaned=True))
+        db.execute("DELETE FROM repair_desktops WHERE machine='controller'")
         self.start()
-        with db.transaction() as conn:
-            self.assertIsNone(api.desktop.claim(conn, 'controller', 'repair', 'case2'))
 
     def test_access_and_validation(self):
         with patch.dict(main.app.dependency_overrides, {}, clear=True):
@@ -117,17 +119,16 @@ class RecoveryTests(unittest.TestCase):
                              headers={'Origin': 'https://example.invalid'}).status_code, 403)
         self.local.return_value = {'can_open_local_apps': False}
         self.assertFalse(self.client.get(BASE).json()['can_local_rerun'])
-        self.assertEqual(self.client.post(START, json=self.payload).status_code, 403)
+        response = self.client.post(START, json=self.payload)
+        self.assertEqual(response.status_code, 403)
+        self.assertIn('标记已处理', response.json()['detail'])
         self.assertEqual(self.client.post(BASE+'/1/stop').status_code, 403)
         self.assertEqual(self.client.get(BASE+'/1/logs').status_code, 403)
         self.local.return_value = {'can_open_local_apps': True}
         for change in (dict(run_key='bad'), dict(app_uuid='bad'), dict(source='task'), dict(extra='x'), dict(day='2026-02-30')):
             self.assertEqual(self.client.post(START, json=self.payload | change).status_code, 422)
-        for change in (dict(run_key='1:'+str(uuid4())), dict(app_uuid=str(uuid4()))):
-            self.assertEqual(self.client.post(START, json=self.payload | change).status_code, 404)
+        self.assertEqual(self.client.post(START, json=self.cloud).status_code, 409)
         self.assertEqual(self.client.post(START, json=self.personal | dict(app_uuid=str(uuid4()))).status_code, 422)
-        self.me['id'] = 2
-        self.assertEqual(self.client.post(START, json=self.payload).status_code, 404)
         self.assertEqual(self.fake.commands, [])
 
     def test_parallel_start_and_status_isolation(self):
@@ -241,3 +242,101 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(runner, '_run', return_value={'taskId': 'invalid'}):
             self.assertEqual(self.client.post(START, json=self.payload).status_code, 503)
         self.assertEqual(db.fetch_all('SELECT * FROM issue_recoveries'), [])
+
+    def setup_cloud(self, state='success'):
+        schedule, robot, job = (str(uuid4()) for _ in range(3))
+        self.scheduled = dict(self.cloud, schedule_id=schedule, machine='bot-B', client_id=robot,
+                              attempt=f'{self.day}T00:00:00+08:00', previous_id=0)
+        db.execute("INSERT INTO personal_yingdao VALUES(1,?,'rev')", (b'synthetic',))
+        plan = dict(machine='bot-B', schedule_id=schedule, client_id=robot, clock='00:00')
+        db.execute('UPDATE automation_watches SET plans_json=?', (json.dumps([plan]),))
+        db.execute('UPDATE automation_jobs SET state=?, started=?,triggered=?',
+                   (state, self.scheduled['attempt'], self.scheduled['attempt']))
+        self.schedule = dict(enabled=True, scheduleUuid=schedule, clientScope='assign',
+                             robotClientList=[dict(uuid=robot, robotClientName='bot-B')],
+                             robotList=[dict(robotUuid=str(uuid4())), dict(robotUuid=self.fake.app,
+                                            settings=dict(inputs=[dict(name='scope', type='str', value='today')]))])
+        self.robot = dict(robotClientUuid=robot, robotClientName='bot-B', status='idle')
+        self.result = dict(jobUuid=job, robotClientName='bot-B', robotUuid=self.fake.app, status='running',
+                           startTime=f'{self.day} 00:01:00')
+        self.reader = Mock()
+        self.reader.token.return_value = 'synthetic'
+        self.reader.clean = lambda value: value or ''
+        self.reader.logs.return_value = []
+        self.reader.query.side_effect = lambda path, data: dict(data={
+            'dispatch/v2/schedule/detail':self.schedule, 'dispatch/v2/client/query':self.robot,
+            'dispatch/v2/job/query':self.result}[path])
+        self.connection = self.enterContext(patch.object(api.watch_sync, 'connection', return_value=('rev', self.reader)))
+        self.send = self.enterContext(patch.object(api.cloud.requests, 'post'))
+        self.response = Mock(status_code=200)
+        self.response.json.return_value = dict(code=200, success=True, data=dict(jobUuid=job))
+        self.send.return_value = self.response
+        self.endpoint = BASE + '/cloud-yingdao'
+
+    def test_cloud_success_can_restart_on_assigned_robot_and_follow_result(self):
+        self.setup_cloud()
+        self.reserve_legacy_desktop()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda _: self.client.post(self.endpoint, json=self.scheduled), range(2)))
+        self.assertEqual(sorted(r.status_code for r in responses), [200,409], [r.text for r in responses])
+        saved = next(r.json() for r in responses if r.status_code == 200)
+        self.assertEqual((saved['state'],saved['machine'],saved['runner']), ('pending','bot-B','cloud_yingdao'))
+        self.assertEqual(self.send.call_count, 1)
+        self.assertTrue(self.send.call_args.args[0].endswith('/job/start'))
+        self.assertEqual(self.send.call_args.kwargs['json'], dict(robotUuid=self.fake.app, accountName='bot-B',
+            params=[dict(name='scope', type='str', value='today')], idempotentUuid=self.send.call_args.kwargs['json']['idempotentUuid']))
+        with db.transaction() as conn:
+            api.watch_sync._store(conn, dict(id=1, owner=1, app_uuid=self.fake.app, key_revision='rev'),
+                                  [dict(job_uuid=self.result['jobUuid'])])
+        self.assertEqual(len(db.fetch_all('SELECT * FROM automation_jobs')),1)
+        self.assertEqual(self.client.get(BASE).json()['items'][0]['state'],'pending')
+        db.execute("UPDATE issue_recoveries SET updated_at='2026-01-01T00:00:00+00:00'")
+        self.assertEqual(self.client.get(BASE).json()['items'][0]['state'],'running')
+        self.reader.logs.return_value = [{'text':'newer'},{'text':'older'}]
+        path = BASE + '/' + str(saved['id'])
+        self.assertEqual(self.client.get(path+'/logs').json()['logs'][0]['text'],'older')
+        self.result.update(status='stopped')
+        self.response.json.return_value = dict(code=200,success=True)
+        self.assertEqual(self.client.post(path+'/stop').json()['state'],'stopped')
+        self.assertTrue(self.send.call_args.args[0].endswith('/job/stop'))
+        self.assertEqual(self.send.call_args.kwargs['json'],{'jobUuid':self.result['jobUuid']})
+        self.assertEqual(self.client.post(self.endpoint,json=self.scheduled).status_code,409)
+        self.assertFalse(self.fake.commands)
+
+    def test_cloud_failed_attempt_ambiguous_submission_reuses_idempotency_key(self):
+        self.setup_cloud('failed')
+        self.send.side_effect = [requests.Timeout('timeout'),self.response]
+        self.assertEqual(self.client.post(self.endpoint,json=self.scheduled).status_code,503)
+        self.assertEqual(self.send.call_count,1)
+        self.assertEqual(self.client.post(self.endpoint,json=self.scheduled).status_code,200)
+        first, second = [c.kwargs['json']['idempotentUuid'] for c in self.send.call_args_list]
+        self.assertEqual(first,second)
+        self.assertTrue(first)
+        self.result.update(status='finish', endTime=f'{self.day} 00:03:00')
+        db.execute("UPDATE issue_recoveries SET updated_at='2026-01-01T00:00:00+00:00'")
+        self.assertEqual(self.client.get(BASE).json()['items'][0]['state'],'success')
+        self.assertEqual(db.fetch_one('SELECT state FROM automation_jobs')['state'],'failed')
+        self.assertFalse(self.fake.commands)
+
+    def test_cloud_refuses_wrong_plan_robot_offline_connection_and_other_accounts(self):
+        self.setup_cloud()
+        for changes in (dict(machine='bot-A'),dict(schedule_id=str(uuid4())),dict(client_id=str(uuid4())),
+                        dict(run_key='1:'+str(uuid4())),dict(app_uuid=str(uuid4())),dict(attempt='stale')):
+            self.assertIn(self.client.post(self.endpoint,json=self.scheduled|changes).status_code,(404,409))
+        self.me['id']=2
+        self.assertEqual(self.client.post(self.endpoint,json=self.scheduled).status_code,404)
+        self.me['id']=1
+        self.local.return_value={'can_open_local_apps':False}
+        self.assertEqual(self.client.post(self.endpoint,json=self.scheduled).status_code,403)
+        self.local.return_value={'can_open_local_apps':True}
+        self.robot['status']='offline'
+        self.assertIn('离线',self.client.post(self.endpoint,json=self.scheduled).json()['detail'])
+        self.robot['status']='idle'
+        for changes in (dict(clientScope='group'),dict(enabled=False),dict(robotList=[]),
+                        dict(robotClientList=self.schedule['robotClientList']*2)):
+            with patch.dict(self.schedule,changes):
+                self.assertEqual(self.client.post(self.endpoint,json=self.scheduled).status_code,503)
+        self.connection.return_value=('other',self.reader)
+        self.assertEqual(self.client.post(self.endpoint,json=self.scheduled).status_code,409)
+        self.send.assert_not_called()
+        self.assertFalse(self.fake.commands)

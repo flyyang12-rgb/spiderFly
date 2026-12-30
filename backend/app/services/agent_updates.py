@@ -145,7 +145,8 @@ def create(host_id: int, request_id: str, actor: dict, source: Path):
             raise HTTPException(409, '目标电脑离线，请连接后重试')
         if (hosts._version_tuple(host['agent_version']) or (0, 0, 0)) < REMOTE_VERSION or not host['remote_upgrade_ready']:
             raise HTTPException(409, '此 Agent 需先在本机更新到 0.5.0，之后支持主控升级')
-        if host['active_run_id'] is not None or hosts._upgrading(host):
+        from ..repairs import remote_t3
+        if host['active_run_id'] is not None or hosts._upgrading(host) or remote_t3.busy(conn, host_id):
             raise HTTPException(409, '目标电脑忙碌或已有升级，请稍后重试')
         if (hosts._version_tuple(host['agent_version']) or (0, 0, 0)) >= hosts._version_tuple(hosts.CURRENT_AGENT_VERSION):
             raise HTTPException(409, '已是当前版本')

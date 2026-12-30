@@ -90,8 +90,9 @@ const shortcuts = computed(() => [
 ].filter(Boolean))
 const showLog = e => (e.job && !e.recovered) || (e.run && (e.run.kind === 'local' || isAdmin.value))
 function message(item, full = false) {
-  if (item.recovered && item.success) return '本机影刀重跑通过'
+  if (item.recovered && item.success) return item.recovered.machine ? item.recovered.machine + ' · 重跑成功' : '本机影刀重跑通过'
   if (item.issue) return item.hint || '原因待确认，请查看日志'
+  if (item.resolved && item.issueSource?.startsWith('yingdao_')) return item.resolved.note || '已处理'
   if (item.resolved) return item.resolved.note || (item.resolved.shared && item.resolved.resolved_by_name ? '由 ' + item.resolved.resolved_by_name + ' 标记已处理' : '已手动标记已处理')
   const tables = (item.tables || []).filter(t => t && t !== '-' && t !== '—')
   return tables.length ? '关联数据表　' + (full ? tables.join('、') : tableLabel(tables)) : scheduleCaption(item, item.time)

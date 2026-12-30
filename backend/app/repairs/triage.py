@@ -58,7 +58,7 @@ def manual_action(*values, required=False):
     return '请人工处理' if required else ''
 
 
-# Only cloud runs have a separate, read-only T3 step for verification diagnostics.
+# Avoid treating an inconclusive login check as a request to log in.
 _TIMEOUT = re.compile(r'超时|超过\s*\d+\s*(?:毫秒|秒|分钟|ms|s\b)|timed?\s*out|TimeoutError', re.I)
 _VERIFIED = re.compile(
     r'(?:手机短信|手机|短信|扫码|人脸|滑块|安全)?(?:验证码(?:登录|校验|验证)?|登录|验证)已?(?:成功|通过|完成)|'
@@ -140,34 +140,6 @@ def cloud_advice(raw, reason, manual):
     return reason, manual
 
 
-def cloud_action(item):
-    raw = cloud_route(item.get('reason'))
-    if raw.action or raw.investigate:
-        return raw.action
-    return cloud_route(item.get('failure_reason')).action or ('请人工处理' if item.get('failure_manual') else '')
-
-
-def cloud_phase(reasons, lines):
-    """Use the latest attempt, including verification messages outside the error excerpt."""
-    diagnose = False
-    for value in reasons:
-        route = cloud_route(value)
-        if route.action:
-            raise ManualRequired(route.action)
-        diagnose |= route.diagnose
-    verified = False
-    for line in lines:  # ShadowBot returns newest first.
-        text = line['text']
-        route = cloud_route(text)
-        if verified and (route.diagnose or route.action in ('请完成验证', '请重新登录')):
-            continue
-        if route.action:
-            raise ManualRequired(route.action)
-        diagnose |= route.diagnose
-        verified |= route.verified
-    return 'diagnose' if diagnose else 'repair'
-
-
 class Analysis(NamedTuple):
     action: str
     pending: bool
@@ -178,14 +150,14 @@ def action_for(item):
     return manual_action(item.get('failure_reason'), item.get('reason'), required=item.get('failure_manual'))
 
 
-def assess(conn, job, kind="cloud"):
+def assess(conn, job, kind):
     """Read the same source and execution key as the corresponding details page."""
     from ..services import failure_reason
     item = dict(job)
     failure_reason.attach(conn, [item], kind)
     reason = item.get('failure_reason', '')
     summary = clean(reason) if reason != failure_reason.UNKNOWN else ''
-    action = cloud_action(item) if kind == 'cloud' else action_for(item)
+    action = action_for(item)
     return Analysis(action, item.get('failure_pending', False), summary)
 
 

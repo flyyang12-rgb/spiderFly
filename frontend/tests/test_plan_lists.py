@@ -5,12 +5,83 @@ import socket
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+from uuid import uuid4
 
 import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
 from test_runtime import app, case, database
 from test_task_drawer import prepare, check_switch_layout
+from app.services import local_triggers, watch_sync, yingdao_read
+
+
+def check_plan_refresh(browser, url, password):
+    """Exercise the real refresh route and store, replacing only external calls."""
+    owner = database.fetch_one("SELECT id FROM users WHERE username='trend-qa'")['id']
+    app_id = str(uuid4())
+    with database.transaction() as conn:
+        conn.execute("INSERT INTO personal_yingdao VALUES(?,?,'test')", (owner, b'synthetic'))
+        conn.execute("""INSERT INTO automation_watches(owner,app_uuid,name,project,tables_json,synced_at)
+                        VALUES(?,?,'云计划刷新测试','','[]',?)""", (owner, app_id, database.utc_now()))
+    client = yingdao_read.Client('demo', 'test')
+    client._cache.update(plans={}, plans_until=time.monotonic()+300)
+    release = threading.Event()
+
+    def query(path, body):
+        assert path.endswith('schedule/list') and body['enabled']
+        assert release.wait(10)
+        return {'data':[dict(scheduleUuid='test', robotList=[dict(robotUuid=app_id)],
+                             robotClientList=[dict(robotClientName='测试机')],
+                             cronInterface=dict(type='day', hour=17, minute=35))]}
+
+    with patch.dict(watch_sync._clients, {owner:('test', client)}), \
+            patch.object(local_triggers, 'current', return_value=('mock', {})), \
+            patch.object(client, 'query', side_effect=query) as calls:
+        context = browser.new_context()
+        try:
+            assert context.request.post(url+'/api/auth/login', data={'username':'trend-qa','password':password}).ok
+            page = context.new_page()
+            page.set_default_timeout(5000)
+            page.goto(url)
+            page.locator('.sidebar-nav button').filter(has_text='影刀看板').click()
+            row = page.locator('.auto-row').filter(has_text='云计划刷新测试')
+            expect(row.locator('.enabled-cell')).to_have_text('—')
+            calls.assert_not_called()
+            button = page.get_by_role('button', name='刷新', exact=True)
+            page.locator('.center-tabs button').filter(has_text='个人触发器').click()
+            with page.expect_response('**/api/my-automations/personal-apps'):
+                button.click()
+            calls.assert_not_called()
+            page.locator('.center-tabs button').filter(has_text='云触发器').click()
+            with page.expect_request('**/api/my-automations/refresh-plans') as request:
+                button.click()
+            assert request.value.method == 'POST' and request.value.post_data_json == {}
+            expect(button).to_be_disabled()
+            expect(page.get_by_text('正在从影刀获取最新云计划…')).to_be_visible()
+            expect(row).to_be_visible()
+            release.set()
+            expect(row.locator('.enabled-cell')).to_have_text('已启用')
+            expect(row.locator('.trigger-cell')).to_have_text('每日 17:35')
+            expect(row.locator('.auto-machine')).to_have_text('测试机')
+            expect(button).to_be_enabled()
+            calls.assert_called_once()
+            calls.side_effect = yingdao_read.Unavailable('模拟异常')
+            button.click()
+            expect(page.get_by_text('云计划刷新失败，请稍后重试')).to_be_visible()
+            expect(row.locator('.enabled-cell')).to_have_text('—')
+            expect(row.locator('.auto-machine')).to_have_text('测试机')
+            calls.side_effect = query
+            button.click()
+            expect(row.locator('.enabled-cell')).to_have_text('已启用')
+            assert calls.call_count == 3
+            page.route('**/api/my-automations/refresh-plans', lambda route: route.fulfill(status=404))
+            button.click()
+            expect(page.get_by_text('主控尚未加载云计划刷新功能，当前显示上次同步的计划')).to_be_visible()
+            expect(row.locator('.enabled-cell')).to_have_text('已启用')
+        finally:
+            release.set()
+            context.close()
 
 
 def check(browser, url, password):
@@ -52,20 +123,9 @@ def check(browser, url, password):
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.route('**/api/my-automations', lambda r: r.fulfill(json=dict(watches=watches, connected=True)))
-    watches[0].update(can_maintain=True, maintenance_enabled=False, revision=1)
-    operations = iter([True, False])
-
-    def maintenance(route):
-        enabled = next(operations)
-        assert route.request.method == 'POST'
-        assert route.request.post_data_json == {'revision': 1, 'enabled': enabled}
-        watches[0]['maintenance_enabled'] = enabled
-        watches[0]['latest']['maintenance'] = dict(label='待核验', title='自动修复 qa', busy=True) if enabled else None
-        route.fulfill(json={'enabled': enabled})
-
-    page.route('**/api/my-automations/1/maintenance', maintenance)
-    page.route('**/api/my-automations/1/maintenance/manual-check', lambda r: r.fulfill(json={'available':True}))
-    page.route('**/api/issue-recoveries?*', lambda r: r.fulfill(json=dict(items=[
+    # Even the previous controller's payload must not bring back the retired switch.
+    watches[0].update(can_maintain=True, maintenance_enabled=True, revision=1)
+    page.route('**/api/issue-recoveries?*', lambda r: r.fulfill(json=dict(can_local_rerun=True, items=[
         dict(source='yingdao_cloud', run_key='6:retry', state='pending', created_at=now),
         dict(source='yingdao_cloud', run_key='7:recovered', state='success', ended_at=now),
     ])))
@@ -83,6 +143,10 @@ def check(browser, url, password):
     expect(machines.nth(2)).to_have_text('首次运行前的乙机')
     page.locator('.auto-row .auto-title').first.click()
     expect(page.locator('dialog .meta-card')).to_contain_text('计划甲机')
+    page.get_by_role('button', name='重新运行', exact=True).click()
+    expect(page.locator('.confirm-rerun')).to_contain_text('主控重启后可在调度机运行')
+    expect(page.get_by_role('button', name='确认运行')).to_have_count(0)
+    page.keyboard.press('Escape')
     page.get_by_role('button', name='编辑关注').click()
     trial = page.get_by_role('link', name='试打开')
     assert trial.get_attribute('href').startswith('codex://new?path=')
@@ -148,8 +212,8 @@ def check(browser, url, password):
             expect(rows.nth(3).locator('.run-badge.unknown')).to_have_text('待同步')
             expect(rows.nth(3).locator('.enabled-cell')).to_have_text('—')
             expect(rows.nth(4).locator('.run-badge.stopped')).to_have_text('已停止')
-            expect(rows.nth(5).locator('.run-badge.running')).to_have_text('维护中')
-            expect(rows.nth(6).locator('.run-badge.success')).to_have_text('维护成功')
+            expect(rows.nth(5).locator('.run-badge.running')).to_have_text('重跑中')
+            expect(rows.nth(6).locator('.run-badge.success')).to_have_text('已重跑成功')
             expect(rows.nth(7).locator('.run-badge.resolved')).to_have_text('已处理')
             expect(rows.filter(has=page.locator('.run-badge.failed'))).to_have_count(1)
             link = rows.first.get_by_role('link', name='打开项目')
@@ -161,19 +225,9 @@ def check(browser, url, password):
             assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + watches[0]['project']
             draft = r'D:\Workspace\公共\Project_002_(微)不定时_市场部_企微收发缺补单'
             rows.first.locator('.auto-title').click()
-            pilot = page.locator('.maintenance-switch')
-            switch = pilot.get_by_role('switch', name='自动维护')
-            expect(switch).to_have_attribute('aria-checked', 'false')
-            expect(pilot).not_to_contain_text('观察')
-            await_on = page.expect_response('**/api/my-automations/1/maintenance')
-            with await_on:
-                switch.click()
-            expect(switch).to_have_attribute('aria-checked', 'true')
-            expect(pilot.get_by_role('status')).to_have_text('维护中')
-            expect(pilot).not_to_contain_text('待核验')
-            expect(pilot.get_by_role('button', name='复制 T3 对话标题')).to_have_count(0)
-            switch.click()
-            expect(switch).to_have_attribute('aria-checked', 'false')
+            expect(page.locator('.automation-drawer')).to_be_visible()
+            expect(page.locator('.automation-drawer .maintenance-switch')).to_have_count(0)
+            expect(page.get_by_role('switch', name='自动维护')).to_have_count(0)
             page.get_by_role('button', name='编辑关注').click()
             page.locator('#watch-path').fill(draft)
             trial = page.get_by_role('link', name='试打开')
@@ -499,6 +553,7 @@ if __name__ == '__main__':
                 browser = pw.chromium.launch(channel='msedge', headless=True)
                 check_switch_layout(browser, f'http://127.0.0.1:{sock.getsockname()[1]}', password, task)
                 check(browser, f'http://127.0.0.1:{sock.getsockname()[1]}', password)
+                check_plan_refresh(browser, f'http://127.0.0.1:{sock.getsockname()[1]}', password)
                 browser.close()
             print('PASS schedule lists')
         finally:

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from datetime import date, datetime
 import json
-import re
 
 from pydantic import Field
 
@@ -49,7 +48,7 @@ def accept(report):
     with db.transaction() as conn:
         row = conn.execute("""SELECT c.*,r.task_id,r.kind,r.run,r.binding FROM local_t3_runs r
             JOIN repair_cases c ON r.case_id=c.id JOIN local_t3_grants g ON r.generation=g.generation
-            WHERE c.id=? AND c.state='review' AND c.thread_id IS NOT NULL AND c.run_id IS NOT NULL""",
+            WHERE c.id=? AND r.kind IN ('local','remote') AND c.state='review' AND c.thread_id IS NOT NULL AND c.run_id IS NOT NULL""",
             (report.case,)).fetchone()
         if not row:
             return False
@@ -77,60 +76,6 @@ def accept(report):
         return _success(conn, row, task, report, day, published, version)
 
 
-class CloudReport(Report):
-    original: str = Field(pattern=r'^cloud:[^:]+:[^:]+:.+$', max_length=200)
-    successful_run: Identifier
-    started: str = Field(min_length=10, max_length=48)
-    host: str = Field(min_length=1, max_length=100)
-    verification: str | None = Field(default=None, min_length=1, max_length=140)
-
-
-def accept_cloud(report):
-    from . import cloud_maintenance, local_guard
-    from .local_admin import source_digest
-    day = date.fromisoformat(report.batch).isoformat()
-    if report.verification is not None:
-        local_notice.check_text(report.verification)
-    frozen = db.fetch_one("""SELECT r.binding FROM local_t3_runs r JOIN repair_cases c ON c.id=r.case_id
-        WHERE r.kind='cloud' AND c.id=? AND c.state='review'""", (report.case,))
-    if not frozen or not report.verified:
-        return False
-    task = json.loads(frozen['binding'])['task']
-    try:
-        path, _ = local_cases.project(task['path'])
-        published = source_digest(path)
-    except Exception:
-        return False
-    with db.transaction() as conn:
-        row = conn.execute("""SELECT c.*,r.task_id,r.generation FROM repair_cases c JOIN local_t3_runs r ON c.id=r.case_id
-            WHERE c.id=? AND c.state='review' AND c.thread_id IS NOT NULL AND c.run_id IS NOT NULL
-            AND r.kind='cloud' AND r.binding=?""", (report.case, frozen['binding'])).fetchone()
-        if not row:
-            return False
-        if local_guard.expired(row['created'], db.utc_now(), 'cloud'):
-            local_guard.expire(conn, dict(row, kind='cloud'))
-            return False
-        grant = cloud_maintenance._grant(conn, row['task_id'])
-        if (not grant or row['generation'] != grant['generation'] or task['app'] != grant['app_uuid']
-                or grant['sync_error'] or task['path'] != grant['project'] or report.original != row['job']
-                or report.baseline != row['baseline'] or published == row['baseline']
-                or not (published == report.tested_digest == report.published_digest)):
-            return False
-        job = cloud_maintenance._latest(conn, row['task_id'])
-        if (not job or job['state'] != 'success' or not job['ended'] or job['machine'] != report.host
-                or job['job_uuid'] != report.successful_run or job['started'] != report.started
-                or not datetime.fromisoformat(row['created']) < datetime.fromisoformat(job['started'])
-                   <= datetime.fromisoformat(job['ended']) <= datetime.fromisoformat(db.utc_now())):
-            return False
-        if not _success(conn, row, task, report, day, published, report.version):
-            return False
-        # Only an independently verified release can advance the approved source baseline.
-        binding = dict(json.loads(frozen['binding']), source=published, baseline=published)
-        conn.execute('UPDATE cloud_t3_grants SET binding=? WHERE generation=?',
-                     (json.dumps(binding, ensure_ascii=False), row['generation']))
-        return True
-
-
 def _success(conn, row, task, report, day, published, version):
     if conn.execute("""SELECT 1 FROM repair_effects WHERE action='notify'
             AND (receipt=? OR (asset=? AND batch=? AND target='business'))""",
@@ -147,7 +92,7 @@ def _success(conn, row, task, report, day, published, version):
     conn.execute("UPDATE local_t3_runs SET finished=?,evidence=? WHERE case_id=?",
                  (at, report.model_dump_json(), row['id']))
     local_notice.cancel_attention(conn, row['id'])
-    queue._record(conn, row, 'succeeded', report.reason, report.change, summary)
+    queue.record_success(conn, row, report.reason, report.change, summary)
     return True
 
 
@@ -157,18 +102,17 @@ def inspect_reports():
     if not folder.is_dir() or folder.resolve() != folder:
         return
     with db.connection() as conn:
-        keys = [(r[0],r[1]) for r in conn.execute("""SELECT case_id,kind FROM local_t3_runs r
-             JOIN repair_cases c ON c.id=r.case_id WHERE c.state='review'""")]
-    for key, kind in keys:
+        keys = [r[0] for r in conn.execute("""SELECT case_id FROM local_t3_runs r
+             JOIN repair_cases c ON c.id=r.case_id WHERE c.state='review' AND r.kind IN ('local','remote')""")]
+    for key in keys:
         path = folder / (key + '.json')
         if not path.exists():
             continue
         try:
             if path.resolve() != path or not path.is_file() or path.stat().st_size > 16384:
                 raise ValueError()
-            schema, validate = (CloudReport, accept_cloud) if kind == 'cloud' else (Report, accept)
-            report = schema.model_validate_json(path.read_bytes())
-            if report.case != key or not validate(report):
+            report = Report.model_validate_json(path.read_bytes())
+            if report.case != key or not accept(report):
                 raise ValueError()
         except (ValueError, OSError, KeyError):
             with db.transaction() as conn:

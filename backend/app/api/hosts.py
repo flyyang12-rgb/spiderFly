@@ -106,16 +106,18 @@ class RemoteUpdateReport(UpgradeLease):
 
 class T3RepairPoll(Payload):
     cli_available: bool = True
+    ready: bool = False
 
 
 class T3RepairReport(Payload):
-    event: Literal['started', 'waiting', 'finished', 'error']
+    event: Literal['started', 'waiting', 'finished', 'error', 'busy']
     status: str = Field(default='', max_length=40)
     thread_id: str = Field(default='', max_length=520)
     run_id: str = Field(default='', max_length=520)
     thread_link: str = Field(default='', max_length=1000)
     assistant_text: str = Field(default='', max_length=16000)
     error: str = Field(default='', max_length=1000)
+    request: str = Field(default='', max_length=128)
 
 
 def write_admin(request: Request, user: dict = Depends(admin_user)) -> dict:
@@ -303,9 +305,8 @@ async def heartbeat(request: Request):
 @router.post('/api/agent/t3-repairs/poll')
 async def t3_repair_poll(request: Request):
     host_id, body = await signed(request, 4096)
-    if body:  # Agent 0.5.6 includes cli_available. Keep validating its request body.
-        parse(T3RepairPoll, body)
-    return remote_t3.poll(host_id)
+    options = parse(T3RepairPoll, body) if body else {}
+    return remote_t3.poll(host_id, ready=bool(options.get('ready') and options['cli_available']))
 
 
 @router.post('/api/agent/t3-repairs/{case_id}/report')

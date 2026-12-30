@@ -1,5 +1,7 @@
 # SpiderFly Windows Agent
 
+Agent 0.5.8 可在已配置的维护电脑上接收 Python 任务的 T3 排查。维护电脑需要安装 T3 CLI。普通 Python 调度沿用原有流程。
+
 Agent 0.5.5 为单脚本和 ZIP 入口传入 `SPIDERFLY_EXECUTION_ID`，值为本次远程运行编号。管理中心的宿主机详情会显示 [Ego 检测结果](../docs/功能地图/宿主机与远程运行.md#ego-浏览器)。执行电脑需要单独安装并打开 Ego Lite，网站登录由业务脚本检查。
 
 Agent 0.5.3 支持接收完整项目 ZIP。主控选定 Python 入口和运行电脑后，Agent 在领取时校验项目版本，按根目录的 `requirements.txt` 准备环境，并从项目根目录启动入口。任务产物写入 `SPIDERFLY_ARTIFACT_DIR` 后随日志回传。

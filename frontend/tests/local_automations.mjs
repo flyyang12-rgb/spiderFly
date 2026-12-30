@@ -10,7 +10,7 @@ try {
   await test('打开项目只复制两行', () => {
     assert.equal(buildT3OpenPrompt('D:/demo'), '先读 AGENTS.md\n目录：D:/demo')
   })
-  await test('排错指令优先复制三行初步分析，仅缺少分析时使用日志', () => {
+  await test('普通任务排错指令优先复制三行初步分析，仅缺少分析时使用日志', () => {
     const details = { name: '下载', source: '云触发器', time: '2026-12-25T05:17:00Z', machine: 'QA',
       tables: ['Nas', '单据'], analysis: '等待超时', reason: '旧原因', excerpt: '记录 错误: 等待\n超时' }
     const header = instruction + '\n目录：D:/demo'
@@ -24,27 +24,18 @@ try {
         header + '\n日志：\n' + details.excerpt)
     }
   })
-  const { watchDebugDetails, maintenanceRows, maintenanceBadge, maintenanceNote, watchRow } =
+  const { watchDebugDetails, maintenanceBadge, maintenanceNote, watchRow } =
     await server.ssrLoadModule('/src/features/localAutomations/watches.js')
   const { automationEntry } = await server.ssrLoadModule('/src/lib/today.js')
-  await test('云维护只消除已成功的异常提醒，保留失败日志与新一轮异常', () => {
+  await test('影刀看板忽略旧主控的维护标记，按原运行和人工处理结果展示', () => {
     const latest = { state: 'failed', started: '2026-12-30T08:33:52+08:00', job_uuid: 'job', reason: '等待店铺超时' }
     const entry = () => automationEntry(watchRow({ origin: 'cloud', id: 1, plans: [], latest }, true), '2026-12-30')
-    for (const label of ['等待排错', '失败']) {
-      latest.maintenance = { label }
+    for (const label of ['等待排错', '失败', '维护成功']) {
+      latest.maintenance = { label, busy: true }
+      latest.maintenance_succeeded = true
       assert.equal(entry().issue, true)
-      assert.equal(entry().label, label === '失败' ? '维护失败' : '维护中')
-      assert.equal(entry().maintaining, label !== '失败')
+      assert.equal(entry().label, '失败')
     }
-    latest.maintenance = { label: '维护成功' }
-    assert.equal(entry().label, '维护成功')
-    assert.equal(entry().issue, false)
-    assert.equal(latest.state, 'failed')
-    delete latest.maintenance
-    latest.maintenance_succeeded = true
-    assert.equal(entry().issue, false)
-    delete latest.maintenance_succeeded
-    assert.equal(entry().issue, true)
   })
   await test('等待初步分析和转人工都不显示维护状态，操作提示只出现一次', () => {
     const waiting = { label: '', note: '', busy: true }
@@ -55,7 +46,7 @@ try {
     assert.equal(maintenanceNote('登录已过期', login), '请重新登录')
     assert.equal(maintenanceNote('登录已过期，请重新登录', login), '')
   })
-  await test('影刀只显示三种维护状态，不用操作锁推算结果', () => {
+  await test('Python 任务只显示三种维护状态，不用操作锁推算结果', () => {
     for (const label of ['等待排错', 'T3 排错中', '待核验']) {
       assert.deepEqual(maintenanceBadge(label), { text: '维护中', tone: 'running' })
       assert.equal(maintenanceNote('缺少记录', { label, note: '原对话已结束，待核对修改、业务、版本及群回执' }), '')
@@ -89,21 +80,6 @@ try {
     assert.equal(maintenanceNote('原因待确认，请查看日志', review), review.note)
     assert.equal(maintenanceNote('缺少记录。', review), review.note)
     assert.equal(maintenanceNote('缺少记录', { label: '待核验', note: '回执不符，请核对' }), '回执不符，请核对')
-  })
-  await test('同一维护结果随展开的日志切换，独立故障分别显示，失败不出绿卡', () => {
-    const summary = { cause: '日期错误', fix: '修正日期', verification: '核对通过' }
-    const success = { label: '维护成功', original: 'a', summary }
-    const runs = [
-      { job_uuid: 'd', maintenance: { label: '失败', summary } },
-      { job_uuid: 'c', maintenance: { ...success, original: 'c' } },
-      { job_uuid: 'b', maintenance: success },
-      { job_uuid: 'a', maintenance: success },
-    ]
-    const visible = current => maintenanceRows(runs, current).filter(r => r.summary).map(r => r.run.job_uuid)
-    assert.deepEqual(visible(null), ['c', 'b'])
-    assert.deepEqual(visible('a'), ['c', 'a'])
-    assert.deepEqual(visible('b'), ['c', 'b'])
-    assert.deepEqual(visible('d'), ['c', 'b'])
   })
   await test('影刀只对最新失败使用抽屉提示，成功记录保留日志', () => {
     const latest = { state: 'failed', reason: '原始原因' }
@@ -174,7 +150,20 @@ try {
     const text = buildT3DebugPrompt('', watchDebugDetails(watch, { state:'success' }, logs))
     assert.equal(text, instruction + '\n任务：报表\n日志：\n错误 下载超时')
     assert.equal(buildT3DebugPrompt('', watchDebugDetails(watch, { state:'failed', reason:'超时' }, logs)),
-      instruction + '\n任务：报表\n异常：超时')
+      instruction + '\n任务：报表\n异常：超时\n日志：\n错误 下载超时')
+  })
+  await test('影刀排错保留信息行中的逐单原因，去除重复汇总、凭据和无关日志', () => {
+    const reason = '已跳过 4 单｜待处理 2 单'
+    const logs = ['开始执行', '待处理 A 请核对库房', '待处理 B 请核对库房', '待处理 B 请核对库房',
+      '错误 token=private', '短信验证码 123456', '请核对 13800000001', reason]
+      .map((text, i) => ({ text, level: i === 7 ? '错误' : '信息', time: '12:05:0' + i }))
+    const details = watchDebugDetails({name:'示例03'}, {state:'failed',failure_reason:reason}, logs)
+    assert.equal(buildT3DebugPrompt('D:/demo', details), instruction + '\n目录：D:/demo\n应用：示例03\n异常：' +
+      reason + '\n日志：\n12:05:01 信息 待处理 A 请核对库房\n12:05:03 信息 待处理 B 请核对库房')
+    const noisy = Array.from({length:12}, (_,i) => ({level:'信息', time:'10:30:00', text:'待处理 ' + i + '测'.repeat(500)}))
+    const {excerpt} = watchDebugDetails({}, {}, [{level:'错误',text:'重点错误'}, ...noisy])
+    assert.equal(excerpt.split('\n').length, 6)
+    assert.ok(Array.from(excerpt).length <= 1500 && excerpt.includes('重点错误') && excerpt.includes('待处理 11'))
   })
   await test('display names and error summaries omit technical identifiers', () => {
     const id = 'e5069754-7413-4323-a589-9901d0101161'

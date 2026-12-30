@@ -1,1 +1,1 @@
-"""T3 repair pilot. Only registered projects may request candidates from isolated workers."""
+"""Python task maintenance and shared failure analysis."""

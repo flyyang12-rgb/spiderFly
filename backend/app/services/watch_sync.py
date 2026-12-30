@@ -8,8 +8,8 @@ import time
 from uuid import uuid4
 
 from .. import ai_settings, database as db
-from . import failure_reason, repair_observation
-from .yingdao_read import Client, CN, Unavailable, safe, scheduled_plans, timestamp
+from . import failure_reason
+from .yingdao_read import Client, CN, PLAN_INTERVAL, Unavailable, safe, scheduled_plans, timestamp
 
 _clients = {}
 _log_scan_cache = {}
@@ -35,8 +35,6 @@ def connect(owner, key, secret):
 
 
 def _clear_jobs(conn, owner):
-    conn.execute('DELETE FROM repair_observers WHERE watch_id IN (SELECT id FROM automation_watches WHERE owner=?)',
-                 (owner,))
     conn.execute("""DELETE FROM automation_jobs WHERE watch_id IN
                     (SELECT id FROM automation_watches WHERE owner=?)""", (owner,))
     conn.execute("""UPDATE automation_watches SET synced_at=NULL, sync_error='', plan_error='', plans_json='[]'
@@ -78,6 +76,12 @@ def _current(conn, row):
 
 
 def _store(conn, row, jobs):
+    # A dispatch API run can also appear in job/list. Keep it attached to the
+    # originating plan, rather than matching its new start time to another plan.
+    reruns = {item[0] for item in conn.execute("""SELECT recovery_task_id FROM issue_recoveries
+        WHERE owner=? AND runner='cloud_yingdao' AND app_uuid=? AND local_scope=?""",
+        (row['owner'], row['app_uuid'], row['key_revision']))}
+    jobs = [job for job in jobs if job['job_uuid'] not in reruns]
     conn.executemany("""INSERT INTO automation_jobs(watch_id, job_uuid, started, triggered, ended, state, reason, machine)
         VALUES (:watch_id,:job_uuid,:started,:triggered,:ended,:state,:reason,:machine)
         ON CONFLICT(watch_id,job_uuid) DO UPDATE SET started=excluded.started,triggered=excluded.triggered,
@@ -202,23 +206,11 @@ def sync_one(row):
         if revision != row['key_revision']:
             return
         jobs = client.jobs(row['app_uuid'])
-        original = {job['job_uuid']: job['state'] for job in jobs}
         _scan_successes(client, row['id'], jobs)
         with db.transaction() as conn:
             if not _current(conn, row):
                 return
             _store(conn, row, jobs)
-            repair_observation.observe(conn, row, jobs, original)
-            # Do not lose a good dashboard snapshot if admission fails.
-            conn.execute('SAVEPOINT cloud_maintenance')
-            try:
-                from ..repairs import cloud_maintenance
-                cloud_maintenance.observe(conn, row, jobs, original)
-            except Exception as exc:
-                conn.execute('ROLLBACK TO cloud_maintenance')
-                logging.getLogger(__name__).warning('影刀维护登记失败 #%s (%s)', row['id'], type(exc).__name__)
-            finally:
-                conn.execute('RELEASE cloud_maintenance')
     except Exception as exc:
         message = str(exc) if isinstance(exc, Unavailable) else '运行记录暂时无法同步'
         with db.transaction() as conn:
@@ -242,36 +234,76 @@ def _sync_app_names(client, watches):
                 conn.execute('UPDATE automation_watches SET name=? WHERE id=?', (name, watch['id']))
 
 
-def sync_plans(owner, watches):
+def refresh_plans(owner):
+    watches = db.fetch_all("""SELECT w.*, a.revision AS key_revision FROM automation_watches w
+        JOIN personal_yingdao a ON w.owner=a.owner WHERE w.owner=?""", (owner,))
+    if not watches:
+        return False
+    if not sync_plans(owner, watches, manual=True):
+        raise Unavailable('云计划刷新失败，请稍后重试')
+    return True
+
+
+def sync_plans(owner, watches, *, manual=False):
     try:
         revision, client = connection(owner)
-        if revision != watches[0]['key_revision']:
-            return
+    except Unavailable:
+        _plan_error(watches)
+        return False
+    if revision != watches[0]['key_revision']:
+        return False
+    if not manual:
         try:
             _sync_app_names(client, watches)
         except Exception:
             if not _stop.is_set():
                 logging.getLogger(__name__).warning('影刀应用名称同步失败，保留原名称')
-        if _stop.is_set() or client._cache.get('plan_retry', 0) > time.monotonic():
-            return
+    cache = client._cache
+    previous = cache.get('manual_completed')
+    # A manual read must start after the click even if a scheduled scan is already
+    # running. Simultaneous clicks from more than one tab share the manual result.
+    with client.plan_lock:
+        if _stop.is_set() or _clients.get(owner) != (revision, client):
+            return False
+        if manual and cache.get('manual_completed') is not previous:
+            return cache['manual_completed'][1]
+        if not manual and cache.get('plan_retry', 0) > time.monotonic():
+            return False
+        published = False
         try:
-            plans = client.plans(_stop)
-        except Exception:
-            client._cache['plan_retry'] = time.monotonic() + 300
-            raise
-        with db.transaction() as conn:
-            for watch in watches:
-                if _current(conn, watch):
+            plans = client.plans(_stop, force=manual)
+            if _stop.is_set():
+                return False
+            with db.transaction() as conn:
+                # The connection or follows may have changed during a long scan.
+                if not conn.execute('SELECT 1 FROM personal_yingdao WHERE owner=? AND revision=?',
+                                    (owner, revision)).fetchone():
+                    return False
+                current = conn.execute('SELECT id,app_uuid,plans_json,plan_error FROM automation_watches WHERE owner=?',
+                                       (owner,)).fetchall()
+                for watch in current:
                     values = list(plans.get(watch['app_uuid'], {}).values())
                     encoded = json.dumps(values, ensure_ascii=False)
                     if watch['plans_json'] != encoded or watch['plan_error']:
                         conn.execute("UPDATE automation_watches SET plans_json=?,plan_error='' WHERE id=?",
                                      (encoded, watch['id']))
-    except Exception:
-        with db.transaction() as conn:
-            for watch in watches:
-                if _current(conn, watch):
-                    conn.execute("UPDATE automation_watches SET plan_error='计划暂未同步' WHERE id=?", (watch['id'],))
+            cache.pop('plan_retry', None)
+            published = True
+            return True
+        except Exception:
+            cache['plan_retry'] = time.monotonic() + PLAN_INTERVAL
+            _plan_error(watches)
+            return False
+        finally:
+            if manual:
+                cache['manual_completed'] = (time.monotonic(), published)
+
+
+def _plan_error(watches):
+    with db.transaction() as conn:
+        for watch in watches:
+            if _current(conn, watch):
+                conn.execute("UPDATE automation_watches SET plan_error='计划暂未同步' WHERE id=?", (watch['id'],))
 
 
 def watch_rows(owner):
@@ -318,16 +350,21 @@ def watch_rows(owner):
                 if plan:
                     plan["failures"] += 1
         failure_reason.attach(conn, latest, "cloud")
-        # Keep the console's failed state and raw logs. Only this exact attempt is resolved.
-        for job in latest:
-            if job['state'] == 'failed' and conn.execute("""SELECT 1 FROM cloud_t3_attempts a
-                JOIN repair_cases c ON c.id=a.case_id JOIN local_t3_runs r ON r.case_id=c.id
-                WHERE a.app_uuid=? AND a.job_uuid=? AND a.started=? AND r.task_id=?
-                AND c.owner=? AND c.state='succeeded' AND r.finished IS NOT NULL AND r.evidence IS NOT NULL""",
-                (watches[job['watch_id']]['app_uuid'], job['job_uuid'], job['started'], job['watch_id'], owner)).fetchone():
-                job['maintenance_succeeded'] = True
-        repair_observation.attach(conn, owner, watches, latest)
     return rows
+
+
+def _plan_delay(owners):
+    # Aim for five minutes between starts, even when fetching details is slow.
+    now = time.monotonic()
+    due = now + PLAN_INTERVAL
+    with _lock:
+        for owner in owners:
+            if owner in _clients:
+                cache = _clients[owner][1]._cache
+                due = min(due, cache.get('plan_retry') or cache.get('plans_until', due))
+                if cache.get('apps_until', 0) > now:
+                    due = min(due, cache['apps_until'])
+    return max(1, due - now)
 
 
 def _loop(plans):
@@ -335,11 +372,11 @@ def _loop(plans):
     signal = _plans_wake if plans else _wake
     while not _stop.is_set():
         signal.clear()
+        groups = {}
         try:
             items = db.fetch_all("""SELECT w.*, a.revision AS key_revision FROM automation_watches w
                          JOIN personal_yingdao a ON w.owner=a.owner JOIN users u ON u.id=w.owner
                          WHERE u.active=1 AND u.deleted_at IS NULL ORDER BY w.synced_at, w.id""")
-            groups = {}
             cutoff = (datetime.now(timezone.utc) - timedelta(seconds=55)).isoformat(timespec='seconds')
             for row in items:
                 if _stop.is_set():
@@ -354,7 +391,7 @@ def _loop(plans):
                 sync_plans(owner, watches)
         except Exception:
             logging.getLogger(__name__).warning('个人任务同步暂不可用，稍后重试')
-        signal.wait(300 if plans else 60)
+        signal.wait(_plan_delay(groups) if plans else 60)
 
 
 def start():

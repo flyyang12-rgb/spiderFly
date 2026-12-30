@@ -11,9 +11,9 @@ import shutil
 import subprocess
 
 from .. import database as db
-from .notices import _PRIVATE
 
 CN = timezone(timedelta(hours=8))
+_PRIVATE = re.compile(r'[\r\n]|[A-Za-z]:[\\/]|https?://|(?:token|secret|password|密钥|密码)\s*[：:=]', re.I)
 
 
 def cli(args):
@@ -54,7 +54,7 @@ def alert(conn, key, reason, progress, action, *, failed=False):
                        'at': db.utc_now()}, ensure_ascii=False)
     conn.execute("""INSERT OR IGNORE INTO repair_notices(case_id,owner,event,body)
         SELECT c.id,c.owner,?,? FROM repair_cases c JOIN local_t3_runs r ON r.case_id=c.id
-        JOIN current_t3_generations g ON g.generation=r.generation WHERE c.id=?""", (event, body, key))
+        JOIN local_t3_grants g ON g.generation=r.generation AND r.kind IN ('local','remote') WHERE c.id=?""", (event, body, key))
 
 
 def check_text(*values):
@@ -88,7 +88,7 @@ def deliver(call=cli):
     with db.transaction() as conn:
         row = conn.execute("""SELECT n.rowid,n.case_id,n.event,n.body,r.binding,r.finished FROM repair_notices n
             JOIN local_t3_runs r ON r.case_id=n.case_id JOIN repair_cases c ON c.id=r.case_id
-            JOIN current_t3_generations g ON g.generation=r.generation
+            JOIN local_t3_grants g ON g.generation=r.generation AND r.kind IN ('local','remote')
             WHERE n.state='pending' AND c.owner=n.owner AND (
               (n.event='succeeded' AND c.state='succeeded' AND r.evidence IS NOT NULL AND r.finished IS NOT NULL)
               OR (n.event='failed' AND c.state='failed')

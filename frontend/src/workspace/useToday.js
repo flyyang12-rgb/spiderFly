@@ -18,6 +18,7 @@ export function provideToday({ me, tasks, runRevision, view, handleSessionExpire
   const resolvingKey = ref('')
   const recoveries = ref(new Map())
   const canLocalRerun = ref(false)
+  const canCloudRerun = ref(false)
   const rerunningKey = ref('')
   const recoveryTimer = useVisibleTimer(refreshRecoveries)
   let recoveryRead, session = 0
@@ -44,6 +45,7 @@ export function provideToday({ me, tasks, runRevision, view, handleSessionExpire
     recoveryTimer.stop()
     recoveries.value = new Map()
     canLocalRerun.value = false
+    canCloudRerun.value = false
     rerunningKey.value = ''
     controller?.abort()
     controller = null
@@ -100,7 +102,8 @@ export function provideToday({ me, tasks, runRevision, view, handleSessionExpire
   }
   function scheduleRecoveries() {
     recoveryTimer.stop()
-    if ([...recoveries.value.values()].some(recoveryActive)) recoveryTimer.schedule(3000)
+    const active = [...recoveries.value.values()].filter(recoveryActive)
+    if (active.length) recoveryTimer.schedule(active.some(r => r.runner !== 'cloud_yingdao') ? 3000 : 30000)
   }
   async function refreshRecoveries() {
     if (recoveryRead || !me.value || document.hidden || offline.value) return
@@ -109,6 +112,7 @@ export function provideToday({ me, tasks, runRevision, view, handleSessionExpire
       const data = await request('/issue-recoveries?day=' + day.value, { signal: read.signal })
       if (read.signal.aborted || !Array.isArray(data?.items)) return
       canLocalRerun.value = data.can_local_rerun === true
+      canCloudRerun.value = data.can_cloud_rerun === true
       recoveries.value = new Map(data.items.map(item => [resolutionKey(item.source, item.run_key), item]))
     } catch (e) {
       if (read.signal.aborted) return
@@ -143,9 +147,15 @@ export function provideToday({ me, tasks, runRevision, view, handleSessionExpire
       if (session === current) rerunningKey.value = ''
     }
   }
-  function startLocalYingdaoRerun({ source, runKey, appUuid, name }) {
-    return changeRecovery(resolutionKey(source, runKey), 'local-yingdao',
-      { source, run_key: runKey, app_uuid: appUuid, name, day: day.value })
+  function startYingdaoRerun({ source, runKey, appUuid, name, plan, attempt, previousId }) {
+    const key = resolutionKey(source, runKey)
+    const body = { source, run_key: runKey, app_uuid: appUuid, name, day: day.value }
+    if (source === 'yingdao_personal') return changeRecovery(key, 'local-yingdao', body)
+    if (source !== 'yingdao_cloud' || !canCloudRerun.value || !plan?.schedule_id || !plan?.client_id) return null
+    return changeRecovery(key, 'cloud-yingdao', {
+      ...body, schedule_id: plan.schedule_id, client_id: plan.client_id, machine: plan.machine,
+      attempt, previous_id: previousId,
+    })
   }
   function stopIssueRecovery(id) {
     const item = [...recoveries.value.values()].find(r => r.id === id)
@@ -225,7 +235,7 @@ export function provideToday({ me, tasks, runRevision, view, handleSessionExpire
   const today = reactive({
     now, day, ready, error, issues, python, items, resolutions, resolvingKey,
     intent, go, refresh, resolveIssue, undoResolveIssue,
-    recoveries, canLocalRerun, rerunningKey, startLocalYingdaoRerun, stopIssueRecovery, recoveryLogs,
+    recoveries, canLocalRerun, canCloudRerun, rerunningKey, startYingdaoRerun, stopIssueRecovery, recoveryLogs,
   })
   provide(key, today)
   provide(automationKey, { rows, cloud, today })

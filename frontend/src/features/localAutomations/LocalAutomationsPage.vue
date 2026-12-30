@@ -21,7 +21,7 @@ const { openProject } = useLocalT3(showToast)
 const data = useAutomationRows()
 const { rows, today, cloud } = data
 const { watches, connected, personalDesktop, personalError, readingDesktop, error: watchError, loaded, load,
-  setupMode, configuring, setupDownloaded } = cloud
+  setupMode, configuring, setupDownloaded, refreshPlans, refreshingPlans } = cloud
 const origins = [{ id: 'all', name: '全部' }, { id: 'cloud', name: '云触发器' }, { id: 'personal', name: '个人触发器' }]
 const periods = ['全部周期', '每日', '每周', '每月', '不定时'].map(name => [name, name])
 const origin = ref('all'), frequency = ref('全部周期'), errorsOnly = ref(false), search = ref(''), ascending = ref(true)
@@ -80,13 +80,14 @@ function showCreated() {
     <PlanToolbar v-model:tab="origin" v-model:query="search" :tabs="tabs" tab-label="触发器来源"
       :periods="periods" :period="frequency" :errors-only="errorsOnly"
       :issue-count="personalUnavailable && !failed.length ? undefined : failed.length"
-      placeholder="搜索应用名称或表名" :refreshing="readingDesktop"
-      @period="setPeriod" @issues="errorsOnly = !errorsOnly" @refresh="load()">
+      placeholder="搜索应用名称或表名" :refreshing="readingDesktop || (origin !== 'personal' && refreshingPlans)"
+      @period="setPeriod" @issues="errorsOnly = !errorsOnly" @refresh="origin === 'personal' ? load() : refreshPlans(showToast)">
       <button class="center-icon" type="button" aria-label="自动化设置" title="自动化设置" @click="dialogs.settings()">
         <WorkspaceIcon name="settings" />设置
       </button>
       <button class="button primary compact" type="button" :disabled="offline" @click="dialogs.edit()"><WorkspaceIcon name="add" />新增关注</button>
     </PlanToolbar>
+    <p v-if="origin !== 'personal' && refreshingPlans" class="auto-note" role="status">正在从影刀获取最新云计划…</p>
     <p v-if="origin !== 'personal' && watchError" class="auto-note" role="alert">{{ watchError }}</p>
     <p v-else-if="origin !== 'personal' && loaded && !connected && watches.some(w => w.origin !== 'personal')" class="auto-note">云触发器尚未连接，关注已保留。<button @click="dialogs.settings()">去连接</button></p>
     <p v-if="personalUnavailable" class="auto-note" role="status" :title="personalError">{{ origin === 'personal' || personalDesktop ? personalError : '个人触发器暂不可用' }}</p>
@@ -98,7 +99,7 @@ function showCreated() {
       label="影刀看板" name-label="应用名称" machine-label="调度机器">
       <template #default="{ rows: pageRows }">
         <tr v-for="row in pageRows" :key="row.key" class="auto-line auto-row"
-          :class="{ abnormal: row.today.issue && !row.today.maintaining }" :aria-label="row.name">
+          :class="{ abnormal: row.today.issue }" :aria-label="row.name">
           <td class="trigger-cell"><time :datetime="row.clock || undefined" :title="row.time ? '最近运行 ' + timeText(row.time, true) : row.schedule">{{ row.schedule }}</time></td>
           <th scope="row" class="task-name-cell">
             <button class="auto-title" :title="row.name" @click="dialogs.open(row.key)">
@@ -106,7 +107,7 @@ function showCreated() {
             </button>
           </th>
           <td class="plan-time">
-            <button class="auto-status" :title="row.today.resolved ? ('已标记已处理' + (row.today.resolved.note ? '：' + row.today.resolved.note : '')) : row.today.recovered ? row.today.label : (row.today.hint || '查看运行记录')" @click="dialogs.open(row.key)">
+            <button class="auto-status" :title="row.today.resolved ? (row.today.label + (row.today.resolved.note ? '：' + row.today.resolved.note : '')) : row.today.recovered ? row.today.label : (row.today.hint || '查看运行记录')" @click="dialogs.open(row.key)">
               <PlanRunBadge :entry="row.today" />
               <time v-if="row.today.time" class="status-time">{{ entryTime(row.today) }}</time>
             </button>

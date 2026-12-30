@@ -594,8 +594,11 @@ class LocalAutomationBrowserTests(unittest.TestCase):
             if entry == '.auto-title':
                 drawer.get_by_role('button', name='收起', exact=True).click()
                 cloud['synced_at'] = '2026-12-03T07:30:00+08:00'
+                cloud['tables'] = ['updated_report']
                 self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-                expect(drawer.locator('.meta-card')).to_contain_text('07:30:00')
+                expect(drawer.locator('.meta-card')).to_contain_text('updated_report')
+                expect(drawer.locator('.meta-card')).not_to_contain_text('日志来源')
+                expect(drawer.locator('.meta-card')).not_to_contain_text('07:30:00')
                 expect(drawer.get_by_role('button', name='查看日志', exact=True)).to_be_visible()
                 self.page.keyboard.press('Escape')
         self.assertEqual(len(requests), 2)
@@ -703,8 +706,10 @@ class LocalAutomationBrowserTests(unittest.TestCase):
         expect(self.page.get_by_role('button',name='复制异常',exact=True)).to_be_visible()
         self.page.evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:async s=>window.copied=s}})")
         self.page.get_by_role('button',name='复制异常',exact=True).click()
-        self.assertEqual(self.page.evaluate('window.copied'),
-                         '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。\n任务：商品经营明细\n异常：报表下载超时')
+        self.page.wait_for_function("window.copied && window.copied.includes('模拟日志输出')")
+        self.assertIn('任务：商品经营明细\n异常：报表下载超时\n日志：\n08:36:02 ERROR 模拟日志输出',
+                      self.page.evaluate('window.copied'))
+        self.page.evaluate("window.copied = ''")
         rows[1]['latest']['reason'] = '原因待确认，请查看日志'
         copying = True
         self.refresh()
