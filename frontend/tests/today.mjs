@@ -178,7 +178,7 @@ test('同一云运行号换机再次失败时，旧标记和旧重跑不能覆�
 test('影刀待启动和重跑中均只计进行中，优先于手动标记', () => {
   for (const state of ['pending','running']) {
     const entry = automationEntry(failedWatch('job-a'), day, marked, new Map([[issueKey, {state}]]))
-    assert.equal(entry.label,'重跑中')
+    assert.equal(entry.label,'维护中')
     assert.equal(entry.state,state)
     assert.equal(entry.resolved,null)
     const summary = todaySummary([entry],now)
@@ -192,7 +192,7 @@ test('跨时刻本机重跑成功仅恢复指定云计划，其他时刻和新�
   const recoveries = new Map([[issueKey, recovery]])
   const entry = job => automationEntry(failedWatch(job), day, marked, recoveries)
   const first = entry('job-a'), second = entry('job-b')
-  assert.equal(first.label,'已重跑成功')
+  assert.equal(first.label,'维护成功')
   assert.equal(first.recovered,recovery)
   assert.equal(first.time,recovery.ended_at)
   assert.equal(first.job,'job-a')
@@ -212,6 +212,7 @@ test('重跑失败、停止或状态未知保留异常和日志入口，也可�
     const recovery = {state, reason:'本次重跑原因'}
     const attempts = new Map([[issueKey,recovery]])
     const failed = automationEntry(failedWatch('job-a'), day, null, attempts)
+    assert.equal(failed.label, state === 'failed' ? '维护失败' : '失败')
     assert.equal(failed.issue,true)
     assert.equal(failed.recovery,recovery)
     assert.equal(failed.hint,recovery.reason)

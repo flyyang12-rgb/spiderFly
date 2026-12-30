@@ -108,7 +108,10 @@ export function automationEntry(row, day, resolutions, recoveries) {
   const recoveryTime = recovered?.ended_at || recovered?.started_at || recovered?.created_at
   const rawLabel = time || row.watch?.sync_error || row.task?.sync_error || row.state.kind === 'unknown'
     ? row.state.label : row.disabled ? '已停用' : due ? '待运行' : row.time ? '今日未运行' : row.state.label
-  const label = recovered ? (recovered.state === 'success' ? '已重跑成功' : '重跑中') : resolved ? '已处理' : rawLabel
+  // A local retry resolves only this attempt. Leave the source job and its logs untouched.
+  const retryLabel = recoveryActive(recovery) ? '维护中' : recovery?.state === 'success' ? '维护成功'
+    : recovery?.state === 'failed' && !row.watch.latest?.maintenance?.busy ? '维护失败' : ''
+  const label = resolved ? '已处理' : retryLabel || rawLabel
   return {
     key: row.key, target: 'local-automations', name: row.name, type: row.watch ? '影刀' : 'Codex',
     schedule: row.schedule, time: shanghaiDateKey(recoveryTime) === day ? recoveryTime : time,
@@ -116,7 +119,7 @@ export function automationEntry(row, day, resolutions, recoveries) {
       ? (recovery?.reason ? failureText(recovery) : failureText(row.watch.latest, row.state.hint))
       : recovery?.reason || row.state.hint,
     state: recovered?.state || (resolved ? 'resolved' : row.state.kind),
-    issue: rawIssue && !resolved && !recovered, resolved, recovery, recovered, issueSource, issueRunKey,
+    issue: rawIssue && !resolved && !recovered, resolved, recovery, recovered, retryLabel, issueSource, issueRunKey,
     maintaining: !!row.state.maintaining && !resolved && !recovered,
     success: recovered?.state === 'success' || (!!time && row.state.kind === 'success'),
     job: time && row.watch?.latest?.job_uuid,

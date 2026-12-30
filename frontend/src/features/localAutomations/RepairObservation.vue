@@ -5,7 +5,7 @@ import { offline } from '../../lib/connection'
 import { maintenanceBadge } from './watches'
 
 const props = defineProps({
-  endpoint: { type: String, required: true },
+  endpoint: String,
   enabled: Boolean,
   revision: [String, Number],
   label: String,
@@ -15,12 +15,12 @@ const props = defineProps({
 const emit = defineEmits(['refresh', 'expired'])
 const busy = ref(false), error = ref('')
 const badge = computed(() => maintenanceBadge(props.label))
-const failed = computed(() => badge.value?.tone === 'failed' && !!props.note)
+const detailLabel = { running: '维护中，查看进度', success: '维护成功，查看摘要', failed: '维护失败原因' }
 const expanded = ref(false)
 watch([() => props.label, () => props.note], () => { expanded.value = false })
 
 async function toggle() {
-  if (busy.value || offline.value || props.disabled) return
+  if (!props.endpoint || busy.value || offline.value || props.disabled) return
   busy.value = true
   error.value = ''
   try {
@@ -43,23 +43,24 @@ async function toggle() {
 </script>
 
 <template>
-  <section class="maintenance-switch" aria-label="自动维护">
+  <section class="maintenance-switch" :aria-label="endpoint ? '自动维护' : '维护记录'">
     <div class="setting">
-      <h3 class="maintenance-title">自动维护</h3>
+      <h3 class="maintenance-title">{{ endpoint ? '自动维护' : '维护记录' }}</h3>
       <slot>
-        <button v-if="failed" type="button" class="failure-toggle" :aria-expanded="expanded"
-          aria-label="维护失败原因" @click="expanded = !expanded">
-          <span class="status-pill failed" role="status">{{ badge.text }}</span>
+        <button v-if="badge && $slots.details" type="button" class="status-toggle" :aria-expanded="expanded"
+          :aria-label="detailLabel[badge.tone]" @click="expanded = !expanded">
+          <span class="status-pill" :class="badge.tone" role="status">{{ badge.text }}</span>
         </button>
         <span v-else-if="badge" class="status-pill" :class="badge.tone" role="status">{{ badge.text }}</span>
       </slot>
-      <button type="button" role="switch" aria-label="自动维护" :aria-checked="enabled"
+      <button v-if="endpoint" type="button" role="switch" aria-label="自动维护" :aria-checked="enabled"
         :disabled="busy || offline || disabled" :aria-busy="busy" @click="toggle">
         <span class="switch-label">{{ busy ? '正在核对…' : enabled ? '开启' : '关闭' }}</span>
         <i aria-hidden="true"></i>
       </button>
     </div>
-    <p v-if="note && (!failed || expanded)" class="maintenance-note">{{ note }}</p>
+    <slot v-if="expanded || !badge" name="details" />
+    <p v-if="note" class="maintenance-note">{{ note }}</p>
     <p v-if="error" class="maintenance-alert" role="alert">{{ error }}</p>
   </section>
 </template>
@@ -152,7 +153,7 @@ async function toggle() {
 .status-pill.failed { color: var(--state-failed); background: #fff0ec; border-color: #f4c8c0 }
 .status-pill.running { color: var(--state-running); background: #edf4fc; border-color: #c9def6 }
 .status-pill.running::before { animation: status-pulse 1.8s ease-in-out infinite }
-.failure-toggle {
+.status-toggle {
   display: inline-flex;
   border: 0;
   padding: 0;
@@ -160,7 +161,7 @@ async function toggle() {
   border-radius: 999px;
   cursor: pointer;
 }
-.failure-toggle .status-pill::after {
+.status-toggle .status-pill::after {
   content: '';
   width: 5px;
   height: 5px;
@@ -169,7 +170,7 @@ async function toggle() {
   border-width: 0 1px 1px 0;
   transform: rotate(45deg);
 }
-.failure-toggle[aria-expanded=true] .status-pill::after { margin-top: 3px; transform: rotate(225deg) }
+.status-toggle[aria-expanded=true] .status-pill::after { margin-top: 3px; transform: rotate(225deg) }
 .maintenance-note { margin: 6px 0 0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere }
 .maintenance-alert {
   margin: 6px 0 0;

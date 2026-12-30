@@ -9,7 +9,7 @@ import { resolutionKey, recoveryActive, failureText } from '../../lib/today'
 import { tableLabel, compactTime } from '../../lib/format'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection'
-import { base, runLogs, runDay, dailyLogPage, isLogError, states, plainText, planLabel, maintenanceNote, maintenanceRows } from './watches'
+import { base, runLogs, runDay, dailyLogPage, isLogError, states, plainText, planLabel, maintenanceNote, maintenanceBadge, maintenanceRows } from './watches'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import IssueResolutionBanner from '../../components/IssueResolutionBanner.vue'
 import HarnessIcon from './HarnessIcon.vue'
@@ -58,19 +58,27 @@ const resolveKey = computed(() => resolutionKey(props.row.today?.issueSource, pr
 const resolving = computed(() => Boolean(resolveKey.value && today.resolvingKey === resolveKey.value))
 const inMaintenance = computed(() => !!watchItem.value?.latest?.maintenance?.busy)
 const initialAnalysis = computed(() => failureText(watchItem.value?.latest, props.row.state.hint))
-// The recovery belongs to the failed attempt. It never proves an automatic repair succeeded.
 const handled = computed(() => !!(props.row.today.recovered || props.row.today.resolved))
+const canConfigure = computed(() => watchItem.value?.can_maintain && !personal.value)
+const recovery = computed(() => props.row.today.recovery)
+const running = computed(() => recoveryActive(recovery.value))
+const canOffer = computed(() => !inMaintenance.value && watchItem.value && props.row.today.issue && props.row.today.issueRunKey && today.canLocalRerun)
 const activeMaintenance = computed(() => {
-  const repair = watchItem.value?.latest?.maintenance
+  const latest = watchItem.value?.latest
+  const repair = latest?.maintenance
+  if (latest?.maintenance_succeeded && !repair) return { label: '维护成功' }
   if (handled.value && !repair?.busy && repair?.label !== '维护成功') return null
   return repair
 })
-const repairNote = computed(() => maintenanceNote(initialAnalysis.value, activeMaintenance.value))
-const canOffer = computed(() => !inMaintenance.value && watchItem.value && props.row.today.issue && props.row.today.issueRunKey && today.canLocalRerun)
-const recovery = computed(() => props.row.today.recovery)
-const running = computed(() => recoveryActive(recovery.value))
+const showRetry = computed(() => !!recovery.value && !props.row.today.resolved &&
+  (!!props.row.today.retryLabel || !inMaintenance.value))
+const statusLabel = computed(() => showRetry.value ? props.row.today.retryLabel : activeMaintenance.value?.label)
+const badge = computed(() => maintenanceBadge(statusLabel.value))
+const repairNote = computed(() => showRetry.value ? '' : maintenanceNote(initialAnalysis.value, activeMaintenance.value))
+const historyOpen = ref(!!props.initialJob)
+const retryTime = computed(() => recovery.value?.started_at || recovery.value?.created_at || recovery.value?.ended_at)
 const confirmation = ref(''), backButton = ref(null), rerunButton = ref(null), stopButton = ref(null)
-const progress = ref(null), actionError = ref(''), submitted = ref(false)
+const actionError = ref(''), submitted = ref(false)
 const rerunLogs = ref(null), cursor = ref(null), reading = ref(false), logsError = ref('')
 let noticeTimer
 
@@ -115,8 +123,9 @@ async function submitAction() {
     if (!result || key !== resolveKey.value || !drawer.value) return
     confirmation.value = ''
     await nextTick()
-    progress.value?.scrollIntoView({ block: 'nearest' })
-    progress.value?.focus({ preventScroll: true })
+    const target = drawer.value?.querySelector('.maintenance-switch .status-toggle') || drawer.value
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView({ block: 'nearest' })
     if (!stop && running.value) {
       // Native modal dialogs render above the workspace toast.
       submitted.value = true
@@ -162,14 +171,21 @@ async function markResolved() {
 const logCursor = ref(0)
 const runs = ref([]), nextPage = ref(1), more = ref(false), busy = ref(false), failure = ref('')
 const current = ref(null), logs = ref([]), logPage = ref(1), logError = ref(''), logMore = ref(false)
-const hasErrorLogs = computed(() => logs.value.some(isLogError))
-const activeRun = computed(() => runs.value.find(r => r.job_uuid === current.value) || null)
+const activeRun = computed(() => runs.value.find(r => r.job_uuid === current.value))
 const repaired = run => run?.maintenance?.label === '维护成功' || run?.maintenance_succeeded
-const showFailure = computed(() => watchItem.value && !handled.value && !repaired(watchItem.value.latest) &&
-  (props.row.today.issue || (hasErrorLogs.value && activeRun.value && activeRun.value.state !== 'success')))
+// One debug action for the selected historical failure, otherwise for the current issue.
+const debugRun = computed(() => {
+  const run = activeRun.value
+  if (historyOpen.value && run && run.job_uuid !== watchItem.value?.latest?.job_uuid && !repaired(run) &&
+      (run.state === 'failed' || (run.state !== 'success' && logs.value.some(isLogError)))) return run
+  return null
+})
+const showFailure = computed(() => !!(debugRun.value || (watchItem.value && props.row.today.issue && !repaired(watchItem.value.latest))))
+function openFailure() {
+  if (debugRun.value) emit('open', props.row, debugRun.value, logs.value)
+  else emit('open', props.row)
+}
 const runItems = computed(() => maintenanceRows(runs.value, current.value))
-const canDebugRun = run => !repaired(run) && ((run.state === 'failed' && run.job_uuid !== watchItem.value?.latest?.job_uuid) ||
-  (hasErrorLogs.value && run.state !== 'success' && !(props.row.today.issue && run.job_uuid === watchItem.value?.latest?.job_uuid)))
 let sequence = 0
 let historySeq = 0
 let historyController = null
@@ -252,13 +268,54 @@ async function readLogs(run, mode = 'open') {
     }
     if (mode === 'open') {
       await nextTick()
-      if (!unmounted && !closing.value && token === sequence) drawer.value?.querySelector('article .log')?.scrollIntoView({ block: 'nearest' })
+      if (historyOpen.value && !unmounted && !closing.value && token === sequence) drawer.value?.querySelector('article .log')?.scrollIntoView({ block: 'nearest' })
     }
   }
 }
 const attempt = run => JSON.stringify([run?.job_uuid, run?.started || run?.triggered, run?.ended, run?.state])
+const latestRun = computed(() => runs.value.find(run => attempt(run) === attempt(watchItem.value?.latest)))
+const latestReceipt = computed(() => {
+  if (badge.value?.tone !== 'success' || showRetry.value) return null
+  const repair = latestRun.value?.maintenance
+  return repair?.label === '维护成功' ? repair : activeMaintenance.value
+})
+const showHistorySummary = run => !latestReceipt.value ||
+  (run.maintenance?.original || run.job_uuid) !== (latestReceipt.value.original || watchItem.value.latest.job_uuid)
 const pastFailure = run => run.maintenance?.label === '失败' &&
-  (attempt(run) !== attempt(watchItem.value?.latest) || activeMaintenance.value?.label !== '失败')
+  (run !== latestRun.value || showRetry.value || activeMaintenance.value?.label !== '失败')
+const summaryRows = computed(() => {
+  const tone = badge.value?.tone
+  if (showRetry.value) {
+    const retry = recovery.value
+    if (retry.sync_error) return [['同步', '已提交，结果待同步：' + retry.sync_error]]
+    if (running.value) {
+      const start = retryTime.value
+      return [['当前进度', (retry.started_at ? '正在本机重跑' : '已提交到本机影刀') +
+        (start ? ' · ' + compactTime(start, { showToday: false }) : '')]]
+    }
+    if (tone === 'success') return [
+      ['原因', initialAnalysis.value], ['处理', '使用本机当前版本重新运行。'],
+      ['验证', '本机重跑成功' + (retry.ended_at ? ' · ' + compactTime(retry.ended_at, { showToday: false }) : '')],
+    ]
+    return [[tone === 'failed' ? '失败原因' : '重跑状态',
+      retry.reason ? failureText(retry) : '本机重跑' + (states[retry.state] || '待确认')]]
+  }
+  if (tone === 'success') {
+    if (!canConfigure.value && !latestReceipt.value?.summary) return [['验证', '本次异常已处理。']]
+    const receipt = latestReceipt.value?.summary
+    if (!receipt) return [['处理', failure.value || (busy.value ? '正在读取维护摘要…' : '暂无维护摘要')]]
+    return [['原因', receipt.cause], ['处理', receipt.fix], ['验证', receipt.verification]]
+      .filter(([, value]) => value)
+  }
+  if (tone === 'failed') return [['失败原因', repairNote.value || '未记录其他失败原因']]
+  if (tone === 'running') return [['当前进度', {
+    '等待排错': '已排队，等待排查', 'T3 排错中': '正在排查报错原因', '待核验': '正在核对维护结果',
+  }[statusLabel.value] || '正在处理']]
+  return []
+})
+watch([() => recovery.value?.id, () => badge.value?.tone, () => !!props.row.today.resolved], () => {
+  if (!current.value || current.value === watchItem.value?.latest?.job_uuid) historyOpen.value = false
+})
 watch([() => watchItem.value?.synced_at, () => watchItem.value?.latest], async ([sync, run], [lastSync, previous]) => {
   const changed = attempt(run) !== attempt(previous)
   const finished = run?.maintenance?.label !== previous?.maintenance?.label &&
@@ -288,17 +345,16 @@ onMounted(async () => {
   drawer.value.focus({ preventScroll: true })
   await history()
   if (unmounted || closing.value || !drawer.value) return
-  const wantedJob = props.initialJob || (!props.row.today?.recovered ? props.row.today?.job : '') || ''
+  // Only an explicit log link opens history. Still fetch the current receipt for the status button.
+  const wantedJob = props.initialJob || (badge.value?.tone === 'success' && !showRetry.value ? props.row.today?.job : '')
   let initial = wantedJob ? runs.value.find(run => run.job_uuid === wantedJob) : null
   for (let extra = 0; wantedJob && !initial && more.value && !failure.value && extra < 5; extra++) {
     await history()
     if (unmounted || closing.value || !drawer.value) return
     initial = runs.value.find(run => run.job_uuid === wantedJob)
   }
-  if (!initial && !wantedJob && !props.row.multiple && !props.row.today?.recovered) {
-    initial = runs.value[0]
-  }
-  if (!initial && wantedJob && !failure.value) failure.value = '这次运行已更新或不在当前记录中，请查看最新状态'
+  if (!props.initialJob || !historyOpen.value) return
+  if (!initial && !failure.value) failure.value = '这次运行已更新或不在当前记录中，请查看最新状态'
   if (drawer.value && !unmounted && !closing.value && initial && !current.value) readLogs(initial)
 })
 onBeforeUnmount(() => {
@@ -353,98 +409,109 @@ onBeforeUnmount(() => {
       <IssueResolutionBanner :entry="row.today" :name="row.name" />
       <FailureAdvice v-if="watchItem && row.today.issue" :reason="initialAnalysis"
         :pending="watchItem.latest?.failure_pending" />
-      <p v-else-if="row.state.hint && (!row.time || row.today.time) && (!watchItem || !row.today.issueRunKey || row.state.kind !== 'failed')"
+      <p v-else-if="!badge && row.state.hint && (!row.time || row.today.time) && (!watchItem || !row.today.issueRunKey || row.state.kind !== 'failed')"
         class="hint" :class="{danger:row.today.issue}">{{ row.state.hint }}</p>
-      <div v-if="recovery" ref="progress" class="recovery" :class="{running, success: recovery.state === 'success'}"
-        tabindex="-1" role="region" aria-label="本机重跑进展">
-        <div class="progress-status" role="status">
-          <strong v-if="recovery.sync_error">已提交，结果待同步：{{ recovery.sync_error }}</strong>
-          <strong v-else-if="running">正在本机影刀运行…</strong>
-          <strong v-else-if="recovery.state === 'success'"><WorkspaceIcon name="check"/>已在本机重跑成功</strong>
-          <strong v-else>最近一次本机重跑未成功（{{ states[recovery.state] || '待确认' }}）</strong>
-          <span v-if="running">{{ recovery.started_at ? '开始于' : '提交于' }} {{ compactTime(recovery.started_at || recovery.created_at, {showToday:false}) }}</span>
-          <span v-else-if="recovery.ended_at">结束于 {{ compactTime(recovery.ended_at, {showToday:false}) }}</span>
-        </div>
-        <p v-if="!running && recovery.state !== 'success' && recovery.reason">{{ failureText(recovery) }}</p>
-        <div v-if="today.canLocalRerun" class="progress-actions">
-          <button class="plain" :disabled="offline || reading" :aria-expanded="!!rerunLogs" @click="readRerunLogs()">{{ rerunLogs ? '收起重跑日志' : '查看重跑日志' }}</button>
-          <button v-if="running" ref="stopButton" class="plain stop" :disabled="offline || !!today.rerunningKey" @click="confirmAction('stop')">停止重跑</button>
-        </div>
-        <p v-else>请在主控电脑查看重跑日志{{ running ? '或停止重跑' : '' }}。</p>
-        <div v-if="rerunLogs && today.canLocalRerun" class="log">
-          <div v-if="rerunLogs.length || !logsError" class="log-box" tabindex="0">
-            <template v-if="rerunLogs.length">
-              <div v-for="(l, i) in rerunLogs" :key="i" class="log-line" :class="{ 'is-error': isLogError(l) }">
-                <span v-if="formatLogClock(l.time)" class="log-time">{{ formatLogClock(l.time) }}</span>
-                <span v-if="l.level" class="log-level">{{ l.level }}</span>
-                <span class="log-msg">{{ plainText(l.text) }}</span>
-              </div>
-            </template>
-            <div v-else class="log-muted">{{ reading ? '正在读取…' : '暂无详细日志' }}</div>
-          </div>
-          <p v-if="logsError" role="alert">{{ logsError }}</p>
-          <button v-if="cursor || logsError" class="plain" :disabled="reading || offline" @click="readRerunLogs(true)">{{ logsError ? '重新读取' : '更多日志' }}</button>
-        </div>
-      </div>
-      <RepairObservation v-if="watchItem?.can_maintain && !personal" :endpoint="base + '/' + watchItem.id + '/maintenance'"
-        :key="attempt(watchItem.latest)" :note="repairNote"
-        :enabled="watchItem.maintenance_enabled" :revision="watchItem.revision" :label="activeMaintenance?.label"
-        @refresh="emit('refresh')" @expired="emit('expired')" />
-      <template v-if="watchItem">
-        <h3 class="section-heading">{{ row.multiple ? '今日应用运行记录' : '今日运行记录' }} <small v-if="row.failures && !personal">今日失败 {{ row.failures }} 次</small></h3>
-        <p v-if="failure" class="drawer-msg" role="alert">{{ failure }}</p>
-        <p v-else-if="!runs.length" class="drawer-msg">{{ busy ? '正在读取…' : '今日暂无运行记录' }}</p>
-        <article v-for="{ run, summary } in runItems" :key="run.job_uuid">
-          <div class="record"><span class="run-time">{{ compactTime(run.started || run.triggered,{showToday:false}) }}</span>
-            <span class="run-badge" :class="run.state">{{ states[run.state] || run.label || '待确认' }}</span>
-            <span v-if="run.machine && !personal" class="run-machine" title="实际执行机器">{{ plainText(run.machine) }}</span>
-            <button class="plain" :aria-expanded="current===run.job_uuid" @click="readLogs(run)">{{ current === run.job_uuid ? '收起' : '查看日志' }}</button></div>
-          <p v-if="run.reason && run.job_uuid !== watchItem.latest?.job_uuid" class="run-reason">{{ run.state === 'failed' ? failureText(run) : plainText(run.reason) }}</p>
-          <details v-if="pastFailure(run)" class="past-maintenance-failure">
-            <summary>上次维护失败</summary>
-            <p class="run-reason">{{ plainText(run.maintenance.note) || '未记录失败原因' }}</p>
-          </details>
-          <div v-if="current===run.job_uuid" class="log">
-            <p v-if="logError" role="alert">{{ logError }}</p>
-            <div v-else class="log-box" tabindex="0">
-              <template v-if="logs.length">
-                <div v-for="(l, i) in logs" :key="i" class="log-line" :class="{ 'is-error': isLogError(l) }">
-                  <span v-if="formatLogClock(l.time)" class="log-time">{{ formatLogClock(l.time) }}</span>
-                  <span v-if="l.level" class="log-level">{{ l.level }}</span>
-                  <span class="log-msg">{{ plainText(l.text) }}</span>
-                </div>
-              </template>
-              <div v-else class="log-muted">{{ checking ? '正在读取…' : '暂无详细日志' }}</div>
-            </div>
-            <div v-if="logMore || canDebugRun(run)" class="log-actions">
-              <button v-if="logMore" class="plain" :disabled="checking" @click="readLogs(run,'more')">{{ personal ? '更多日志' : '更早日志' }}</button>
-              <button v-if="canDebugRun(run)"
-                class="plain" :disabled="copying || inMaintenance" @click="emit('open', row, run, logs)">{{ failureLabel }}</button>
-            </div>
-          </div>
-          <div v-if="summary" class="maintenance-card" role="region" aria-label="自动维护结果">
-            <div class="maintenance-card-head">
-              <span class="maintenance-card-check" aria-hidden="true"><WorkspaceIcon name="check" /></span>
-              <strong>维护摘要</strong>
-              <span v-if="summary.elapsed" class="maintenance-card-elapsed">耗时 {{ summary.elapsed }}</span>
-            </div>
-            <dl v-if="summary.cause || summary.fix || summary.verification" class="maintenance-card-rows">
-              <template v-if="summary.cause">
-                <dt>原因</dt>
-                <dd>{{ summary.cause }}</dd>
-              </template>
-              <template v-if="summary.fix">
-                <dt>修复</dt>
-                <dd>{{ summary.fix }}</dd>
-              </template>
-              <template v-if="summary.verification">
-                <dt>验证</dt>
-                <dd>{{ summary.verification }}</dd>
+      <RepairObservation v-if="canConfigure || showRetry || badge"
+        :endpoint="canConfigure ? base + '/' + watchItem.id + '/maintenance' : undefined"
+        :key="attempt(watchItem.latest) + ':' + (recovery?.id || '')" :note="!badge || badge.tone === 'running' ? repairNote : ''"
+        :enabled="watchItem.maintenance_enabled" :revision="watchItem.revision" :label="statusLabel"
+        @refresh="emit('refresh')" @expired="emit('expired')">
+        <template v-if="badge || showRetry" #details>
+          <div class="maintenance-detail" :class="badge?.tone" role="region"
+            :aria-label="showRetry ? '本机重跑进展' : '维护摘要'">
+            <dl class="detail-rows">
+              <template v-for="[key, value] in summaryRows" :key="key">
+                <dt>{{ key }}</dt><dd>{{ value }}</dd>
               </template>
             </dl>
+            <button v-if="inMaintenance && badge && activeMaintenance?.has_thread && showFailure && !debugRun"
+              class="plain progress-debug" :disabled="copying" @click="openFailure">{{ failureLabel }}</button>
           </div>
-        </article>
-        <button v-if="more" class="plain" :disabled="busy" @click="history()">更早记录</button>
+        </template>
+      </RepairObservation>
+      <template v-if="watchItem">
+        <h3 class="section-heading">
+          <button type="button" :aria-expanded="historyOpen" aria-controls="today-records" @click="historyOpen = !historyOpen">
+            {{ row.multiple ? '今日应用运行记录' : '今日运行记录' }}
+          </button>
+        </h3>
+        <div id="today-records" v-show="historyOpen">
+          <div v-if="recovery" class="retry-record">
+            <div class="record">
+              <span v-if="retryTime" class="run-time">{{ compactTime(retryTime, {showToday:false}) }}</span>
+              <span class="run-badge" :class="running ? 'running' : recovery.state">{{ states[recovery.state] || '待确认' }}</span>
+              <span class="run-machine">本机重跑</span>
+              <button v-if="today.canLocalRerun" class="plain" :disabled="offline || reading"
+                :aria-expanded="!!rerunLogs" @click="readRerunLogs()">{{ rerunLogs ? '收起重跑日志' : '查看重跑日志' }}</button>
+              <span v-else class="run-machine">请在主控电脑查看日志</span>
+            </div>
+            <div v-if="rerunLogs && today.canLocalRerun" class="log">
+              <div v-if="rerunLogs.length || !logsError" class="log-box" tabindex="0">
+                <template v-if="rerunLogs.length">
+                  <div v-for="(l, i) in rerunLogs" :key="i" class="log-line" :class="{ 'is-error': isLogError(l) }">
+                    <span v-if="formatLogClock(l.time)" class="log-time">{{ formatLogClock(l.time) }}</span>
+                    <span v-if="l.level" class="log-level">{{ l.level }}</span>
+                    <span class="log-msg">{{ plainText(l.text) }}</span>
+                  </div>
+                </template>
+                <div v-else class="log-muted">{{ reading ? '正在读取…' : '暂无详细日志' }}</div>
+              </div>
+              <p v-if="logsError" role="alert">{{ logsError }}</p>
+              <button v-if="cursor || logsError" class="plain" :disabled="reading || offline" @click="readRerunLogs(true)">{{ logsError ? '重新读取' : '更多日志' }}</button>
+            </div>
+          </div>
+          <p v-if="failure" class="drawer-msg" role="alert">{{ failure }}</p>
+          <p v-else-if="!runs.length && !recovery" class="drawer-msg">{{ busy ? '正在读取…' : '今日暂无运行记录' }}</p>
+          <article v-for="{ run, summary } in runItems" :key="run.job_uuid">
+            <div class="record"><span class="run-time">{{ compactTime(run.started || run.triggered,{showToday:false}) }}</span>
+              <span class="run-badge" :class="run.state">{{ states[run.state] || run.label || '待确认' }}</span>
+              <span v-if="run.machine && !personal" class="run-machine" title="实际执行机器">{{ plainText(run.machine) }}</span>
+              <button class="plain" :aria-expanded="current===run.job_uuid" @click="readLogs(run)">{{ current === run.job_uuid ? '收起' : '查看日志' }}</button></div>
+            <p v-if="run.reason && run.job_uuid !== watchItem.latest?.job_uuid" class="run-reason">{{ run.state === 'failed' ? failureText(run) : plainText(run.reason) }}</p>
+            <details v-if="pastFailure(run)" class="past-maintenance-failure">
+              <summary>上次维护失败</summary>
+              <p class="run-reason">{{ plainText(run.maintenance.note) || '未记录失败原因' }}</p>
+            </details>
+            <div v-if="current===run.job_uuid" class="log">
+              <p v-if="logError" role="alert">{{ logError }}</p>
+              <div v-else class="log-box" tabindex="0">
+                <template v-if="logs.length">
+                  <div v-for="(l, i) in logs" :key="i" class="log-line" :class="{ 'is-error': isLogError(l) }">
+                    <span v-if="formatLogClock(l.time)" class="log-time">{{ formatLogClock(l.time) }}</span>
+                    <span v-if="l.level" class="log-level">{{ l.level }}</span>
+                    <span class="log-msg">{{ plainText(l.text) }}</span>
+                  </div>
+                </template>
+                <div v-else class="log-muted">{{ checking ? '正在读取…' : '暂无详细日志' }}</div>
+              </div>
+              <div v-if="logMore" class="log-actions">
+                <button class="plain" :disabled="checking" @click="readLogs(run,'more')">{{ personal ? '更多日志' : '更早日志' }}</button>
+              </div>
+            </div>
+            <div v-if="summary && showHistorySummary(run)" class="maintenance-card" role="region" aria-label="自动维护结果">
+              <div class="maintenance-card-head">
+                <span class="maintenance-card-check" aria-hidden="true"><WorkspaceIcon name="check" /></span>
+                <strong>维护摘要</strong>
+                <span v-if="summary.elapsed" class="maintenance-card-elapsed">耗时 {{ summary.elapsed }}</span>
+              </div>
+              <dl v-if="summary.cause || summary.fix || summary.verification" class="maintenance-card-rows">
+                <template v-if="summary.cause">
+                  <dt>原因</dt>
+                  <dd>{{ summary.cause }}</dd>
+                </template>
+                <template v-if="summary.fix">
+                  <dt>修复</dt>
+                  <dd>{{ summary.fix }}</dd>
+                </template>
+                <template v-if="summary.verification">
+                  <dt>验证</dt>
+                  <dd>{{ summary.verification }}</dd>
+                </template>
+              </dl>
+            </div>
+          </article>
+          <button v-if="more" class="plain" :disabled="busy" @click="history()">更早记录</button>
+        </div>
       </template>
     </section>
     <footer v-if="confirmation" class="confirm-rerun">
@@ -463,14 +530,18 @@ onBeforeUnmount(() => {
     </footer>
     <footer v-else :class="{'issue-actions':canOffer}">
       <button v-if="watchItem && !personal" class="button danger unfollow" @click="removing=true">取消关注</button>
-      <button v-if="showFailure" class="button copy footer-icon-btn" :class="canOffer ? 'secondary' : 'primary'" :disabled="copying" @click="row.today.issue ? emit('open', row) : emit('open', row, activeRun, logs)">
-        <WorkspaceIcon v-if="row.link.url" name="folder" />{{ failureLabel }}
-      </button>
-      <button v-if="row.today.issue && row.today.issueRunKey" class="button secondary" :disabled="inMaintenance || offline || resolving || !!today.rerunningKey" @click="markResolved">{{ resolving ? '处理中…' : '标记已处理' }}</button>
-      <button v-if="canOffer" ref="rerunButton" class="button primary"
+      <button v-if="running && today.canLocalRerun" ref="stopButton" class="button secondary" :disabled="offline || !!today.rerunningKey"
+        @click="confirmAction('stop')">停止重跑</button>
+      <button v-if="row.today.issue && row.today.issueRunKey && !inMaintenance && !debugRun" class="button secondary"
+        :disabled="offline || resolving || !!today.rerunningKey" @click="markResolved">{{ resolving ? '处理中…' : '标记已处理' }}</button>
+      <button v-if="canOffer && !debugRun" ref="rerunButton" class="button" :class="showFailure ? 'secondary' : 'primary'"
         :disabled="offline || resolving || !!today.rerunningKey"
         @click="confirmAction('start')">重新运行</button>
-      <a v-if="row.link.url && !showFailure" class="button primary footer-icon-btn" :href="row.link.url" @click="openProject($event, row.watch?.project)" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
+      <button v-if="showFailure && (!inMaintenance || !badge || debugRun)" class="button copy primary footer-icon-btn"
+        :disabled="copying || (inMaintenance && !!debugRun)" @click="openFailure">
+        <WorkspaceIcon v-if="row.link.url" name="folder" />{{ failureLabel }}
+      </button>
+      <a v-if="row.link.url && !showFailure && !running" class="button primary footer-icon-btn" :href="row.link.url" @click="openProject($event, row.watch?.project)" :target="row.link.external ? '_blank' : undefined" rel="noopener noreferrer">
         <WorkspaceIcon name="folder" />打开项目
       </a>
     </footer>
@@ -510,19 +581,22 @@ footer .danger:not(.unfollow):hover:not(:disabled){background:var(--coral-soft);
 .related-tables{font-family:Consolas,"SFMono-Regular",monospace;font-size:13px;color:#2a4034}
 .drawer-body{padding:20px 24px 24px;min-height:0;overflow:auto;overflow-wrap:anywhere}
 h2{font-size:var(--workspace-item-title);margin:0;overflow-wrap:anywhere}
-.section-heading{display:flex;align-items:baseline;gap:8px;font-size:14.5px;font-weight:600;line-height:1.45;color:#1c3327;margin:18px 0 10px}
-.section-heading small{color:#b13828;font-size:12.5px;font-weight:400}
+.section-heading{margin:16px 0 0;border-top:1px solid var(--border-soft);font-size:14.5px;font-weight:600;line-height:1.45;color:#1c3327}
+.section-heading button{display:flex;align-items:center;justify-content:space-between;width:100%;border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:14px 0;text-align:left}
+.section-heading button::after{content:'';width:7px;height:7px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);margin-right:4px}
+.section-heading button[aria-expanded=true]::after{transform:rotate(45deg)}
 dl.meta-card{display:grid;grid-template-columns:78px 1fr;gap:11px 14px;font-size:13.5px;margin:14px 0 0;padding:13px 16px;border-radius:12px;background:#f7faf8;border:1px solid #e6eee8;align-items:baseline}
 .meta-empty{color:var(--muted)}
 .extra-plans{border-bottom:1px solid var(--border-soft);padding:10px 0;margin-top:10px;color:var(--muted);font-size:13px}
 dt,small,.result{color:var(--muted)}
 dd{margin:0;min-width:0}
-.drawer-msg,.log > p,.recovery > p,.extra-plans > p,.confirm-rerun > p{color:var(--muted);font-size:14px;white-space:pre-wrap;margin:8px 0 0}
+.drawer-msg,.log > p,.extra-plans > p,.confirm-rerun > p{color:var(--muted);font-size:14px;white-space:pre-wrap;margin:8px 0 0}
 .hint{background:var(--surface-subtle);padding:12px 14px;border-radius:10px;color:var(--ink);font-size:14px;white-space:pre-wrap;margin:12px 0 0}
 article{border-top:1px solid var(--border-soft);padding:12px 0;font-size:14px}
 .plain{color:var(--brand-strong);border:none;background:none;padding:2px 4px;cursor:pointer;font-size:13.5px}
 .plain:hover:not(:disabled){text-decoration:underline;text-underline-offset:3px}
 .record button{margin-left:auto}
+.retry-record{padding:0 0 12px;font-size:14px}
 .run-time{font-variant-numeric:tabular-nums;color:var(--ink)}
 .run-machine{color:var(--muted);font-size:13px}
 .past-maintenance-failure{margin-top:6px;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
@@ -564,19 +638,14 @@ summary span {float:right}
 .confirm-rerun>span,.confirm-rerun p {width:100%;overflow-wrap:anywhere}
 .confirm-rerun strong {display:inline-block;max-width:100%;vertical-align:top}
 .confirm-rerun small {display:block;font-size:13px;margin-top:2px}
-.confirm-rerun p,.recovery [role=alert] {color:var(--state-failed);margin:0}
-.recovery {margin-top:14px;padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--surface-subtle);font-size:13px}
-.recovery.running {background:#f2f7fd;border-color:#d5e5f6;color:var(--state-running)}
-.recovery.success {background:#f2faf5;border-color:#cce6d5;color:#195838}
-.progress-status,.progress-actions,.progress-status strong {display:flex;align-items:center;flex-wrap:wrap;gap:5px 14px}
-.progress-status {justify-content:space-between}
-.progress-status strong {font-weight:600;gap:6px}
-.progress-status svg {height:15px;width:15px}
-.progress-status span {font-size:12px;color:var(--muted)}
-.progress-actions {margin-top:7px}
-.progress-actions button {font-size:13px;min-height:25px;padding:0}
-.progress-actions button:enabled:hover {text-decoration:underline}
-.progress-actions .stop {color:var(--muted)}
+.confirm-rerun p,.retry-record [role=alert] {color:var(--state-failed);margin:0}
+.maintenance-detail{margin-top:12px;padding:11px 14px;border-radius:7px;border-left:3px solid var(--border);background:var(--surface-subtle);color:var(--ink);font-size:13px;line-height:1.65}
+.maintenance-detail.running{border-color:var(--state-running);background:#f2f7fd}
+.maintenance-detail.failed{border-color:var(--state-failed);background:#fff7f5}
+.maintenance-detail.success{border-color:var(--brand);background:#f3faf6}
+.detail-rows{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 16px;margin:0;align-items:baseline}
+.detail-rows dd{white-space:pre-wrap}
+.progress-debug{margin-top:7px;font-size:13px;min-height:25px;padding:0}
 .rerun-toast {position:absolute;top:8px;bottom:auto;left:50%;right:auto;translate:-50% 0;min-width:0;width:max-content;padding:7px 12px;font-size:14px;pointer-events:none}
 @media(max-width:534px){
   .rerun-toast {left:auto;right:49px;translate:none}
