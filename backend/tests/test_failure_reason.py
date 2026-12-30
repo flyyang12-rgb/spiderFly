@@ -51,10 +51,26 @@ class FailureReasonTests(unittest.TestCase):
                '验证码=839203 cookie:密文；token=secret；密钥 abc；用户@private.org')
         self.assertEqual(reasons._signal(raw), "点击日期框后 秒内未展开日历")
         with patch.object(reasons.ai_settings, "model_request") as request:
-            for text in ("太短", "网页等待超时。", "未配置API", "原因不明", "一二三四五六七八九十甲乙丙"):
+            for text in ("太短", "网页等待超时。", "未配置API", "原因不明", "一二三四五六七八九十甲乙丙",
+                         "可能是网络慢", "疑似页面改版", "建议重新登录"):
                 request.return_value = {"choices":[{"finish_reason":"stop","message":{"content":
                     '{"reason":"'+text+'"}'}}]}
                 self.assertIsNone(reasons._ask("报表没有刷新", {}))
+
+    def test_short_explanation_describes_the_observed_step(self):
+        signal = reasons._signal("等待手机验证码超过120秒")
+        self.assertEqual(signal, "等待手机验证码超时")
+        with patch.object(reasons.ai_settings, "model_request") as request:
+            request.return_value = {"choices":[{"finish_reason":"stop","message":{"content":
+                '{"reason":"程序没等到验证码","manual":false}'}}]}
+            self.assertEqual(reasons._ask(signal, {}), ("程序没等到验证码", False))
+            prompt = request.call_args.args[0][0]["content"]
+            for phrase in ("4至12个汉字", "同事", "没能确认目标店铺", "没找到验证码输入框",
+                           "没能确认店铺登录状态", "manual 仍为 false", "空字符串"):
+                self.assertIn(phrase, prompt)
+        fact = "商智登录已提交，等待目标自营店超时"
+        self.assertEqual(reasons.combine(fact, "没能确认目标店铺"), fact + "（没能确认目标店铺）")
+        self.assertEqual(reasons.combine("等待超时", ""), "等待超时")
 
     def test_no_key_and_batch(self):
         import sqlite3

@@ -1,6 +1,5 @@
 """Controller-only ShadowBot maintenance. A watch is not a Python task or an editor session."""
 from datetime import datetime, timedelta
-from hashlib import sha256
 import json
 import re
 from threading import Lock
@@ -9,7 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from .. import config, database as db
-from . import local_cases, local_dispatch, local_guard, local_notice, triage
+from . import cloud_workflow, local_cases, local_dispatch, local_guard, local_notice, triage
 
 _toggle = Lock()
 _RETRY = re.compile(r'等待重试|即将重试|正在重试|稍后重试|重试中|等待重跑|retrying|retry scheduled', re.I)
@@ -37,7 +36,7 @@ def init(conn):
         END""")
 
 
-def prepare(row):
+def prepare(row, *, manual=False):
     from .local_admin import source_digest
     try:
         path, root = local_cases.project(row['project'])
@@ -51,10 +50,12 @@ def prepare(row):
         target = local_dispatch.workspace(local_dispatch.transport(path), root, allow_empty=True)
     except Exception:
         raise HTTPException(409, '请在主控打开 T3，确认已添加该部门工作台') from None
-    try:
-        account, _ = local_notice.account(local_notice.cli)
-    except Exception:
-        raise HTTPException(409, '请检查主控飞书 CLI 本人账号和机器人登录状态') from None
+    account = None
+    if not manual:
+        try:
+            account, _ = local_notice.account(local_notice.cli)
+        except Exception:
+            raise HTTPException(409, '请检查主控飞书 CLI 本人账号和机器人登录状态') from None
     return dict(task=dict(path=str(path), name=row['name'], owner=row['owner'], app=row['app_uuid']),
                 account=account, workspace=target, department=root.name, baseline=source, source=source,
                 provider='codex', model='gpt-6.3-astra')
@@ -91,8 +92,16 @@ def configure(owner, wid, revision, enabled, audit):
             audit(conn)
 
 
-def _grant(conn, wid):
-    return conn.execute("""SELECT g.*,w.owner,w.app_uuid,w.project,w.revision,w.sync_error,a.revision AS account
+def _grant(conn, wid, case=None):
+    # A manual click authorizes just this attempt. It never creates a subscription.
+    if case is not None and (revision := json.loads(case['binding']).get('manual_account')):
+        return conn.execute("""SELECT w.id AS watch_id,w.owner,w.app_uuid,w.project,w.revision,w.sync_error,
+            a.revision AS account,? AS generation FROM automation_watches w
+            JOIN personal_yingdao a ON a.owner=w.owner JOIN users u ON u.id=w.owner
+            WHERE w.id=? AND w.revision=? AND a.revision=? AND u.active=1
+            AND u.role='super_admin' AND u.deleted_at IS NULL""",
+            (case['generation'], wid, case['version'], revision)).fetchone()
+    return conn.execute("""SELECT g.*,w.owner,w.app_uuid,w.name,w.project,w.revision,w.sync_error,a.revision AS account
         FROM cloud_t3_grants g JOIN repair_observers o ON o.watch_id=g.watch_id
         JOIN automation_watches w ON w.id=g.watch_id AND w.revision=o.watch_revision
         JOIN personal_yingdao a ON a.owner=w.owner AND a.revision=o.account_revision
@@ -143,41 +152,108 @@ def observe(conn, watch, jobs, original):
     except (ValueError, TypeError):
         return
     app, uid = grant['app_uuid'], job['job_uuid']
-    if (local_guard.expired(job['ended'], now) or handled(conn, grant, job)
+    if (local_guard.expired(job['ended'], now, 'cloud') or handled(conn, grant, job)
             or conn.execute("SELECT 1 FROM cloud_t3_attempts WHERE app_uuid=? AND job_uuid=? AND started=?",
                             (app, uid, job['started'])).fetchone()):
         return
     binding = json.loads(grant['binding'])
-    asset = local_cases.project_asset(binding['task']['path'])
+    binding['task']['name'] = grant['name']
     if original[uid] != 'failed':
         reason = '控制台返回成功但日志有异常，请核对业务结果'
     else:
         reason = triage.assess(conn, latest).action
+    _register(conn, grant, job, binding, reason)
+
+
+def _register(conn, grant, job, binding, reason=''):
+    app, uid = grant['app_uuid'], job['job_uuid']
+    asset = local_cases.project_asset(binding['task']['path'])
+    now = db.utc_now()
     if not reason and local_cases.project_busy(conn, asset):
         reason = '项目已有维护记录，请核对原对话'
-    signature = sha256(f"{asset}\0{binding['source']}\0{job['reason'] or uid}".encode()).hexdigest()
-    if not reason and conn.execute("""SELECT 1 FROM local_t3_runs r JOIN repair_cases c ON c.id=r.case_id
-            JOIN cloud_t3_attempts a ON a.case_id=c.id WHERE c.asset=? AND
-            (a.job_uuid=? OR (r.fingerprint=? AND julianday(c.created)>julianday(?)-1))
-            AND (c.thread_id IS NOT NULL OR r.thread_pending=1 OR c.state IN ('analyzing','uncertain'))""",
-            (asset, uid, signature, now)).fetchone():
-        reason = '同一故障已派过单，请核对原对话'
     key = uuid4().hex
+    binding['title'] = cloud_workflow.title(conn, app, binding['task']['name'], job['ended'])
+    binding['workflow'] = cloud_workflow.initial(key)
     conn.execute("""INSERT INTO repair_cases(id,asset,department,job,batch,baseline,category,machine,owner,state,note,created)
         VALUES (?,?,?,?,'',?,'cloud','controller',?,?,?,?)""",
         (key, asset, binding['department'], f"cloud:{app}:{uid}:{job['started']}", binding['source'],
-         grant['owner'], 'human' if reason else 'queued', reason, job['ended']))
+         grant['owner'], 'human' if reason else 'queued', reason, now if binding.get('manual_account') else job['ended']))
     run = conn.execute("""INSERT INTO cloud_t3_attempts(app_uuid,job_uuid,started,ended,first_seen,case_id)
         VALUES (?,?,?,?,?,?)""", (app, uid, job['started'], job['ended'], now, key)).lastrowid
-    conn.execute("""INSERT INTO local_t3_runs(kind,run,task_id,generation,binding,version,case_id,fingerprint)
-        VALUES ('cloud',?,?,?,?,?,?,?)""",
-        (run, watch['id'], grant['generation'], grant['binding'], grant['revision'], key, signature))
+    conn.execute("""INSERT INTO local_t3_runs(kind,run,task_id,generation,binding,version,case_id)
+        VALUES ('cloud',?,?,?,?,?,?)""",
+        (run, grant['watch_id'], grant['generation'], json.dumps(binding, ensure_ascii=False), grant['revision'], key))
     if reason:
         local_notice.alert(conn, key, reason, '本次未自动派单', '请查看影刀运行记录')
+    return key
+
+
+def _manual_target(conn, owner, wid, revision, job_id, started):
+    row = conn.execute("""SELECT w.*,w.id AS watch_id,a.revision AS account
+        FROM automation_watches w JOIN personal_yingdao a ON a.owner=w.owner
+        JOIN users u ON u.id=w.owner AND u.active=1 AND u.role='super_admin' AND u.deleted_at IS NULL
+        WHERE w.id=? AND w.owner=? AND w.revision=?""", (wid, owner, revision)).fetchone()
+    if not row:
+        raise HTTPException(409, '关注或连接已变更，请刷新')
+    existing = conn.execute("""SELECT c.id,c.thread_id,c.state,r.binding,r.task_id,c.owner,r.version
+        FROM cloud_t3_attempts a JOIN repair_cases c ON c.id=a.case_id
+        JOIN local_t3_runs r ON r.case_id=c.id WHERE a.app_uuid=? AND a.job_uuid=? AND a.started=?""",
+        (row['app_uuid'], job_id, started)).fetchone()
+    if existing:
+        if (existing['owner'] != owner or existing['task_id'] != wid or existing['version'] != revision
+                or json.loads(existing['binding'])['task']['path'] != row['project']):
+            raise HTTPException(409, '该次运行已关联其他维护记录')
+        return row, None, existing['id']
+    job = _latest(conn, wid)
+    if (row['sync_error'] or not job or job['job_uuid'] != job_id or job['started'] != started
+            or job['state'] != 'failed' or not job['ended'] or handled(conn, row, job)):
+        raise HTTPException(409, '运行记录已更新或已处理，请查看最新状态')
+    if not row['project'] or local_cases.project_busy(conn, local_cases.project_asset(row['project'])):
+        raise HTTPException(409, '请核对项目目录或正在进行的维护')
+    if conn.execute('SELECT 1 FROM repair_approvals WHERE watch_id=?', (wid,)).fetchone():
+        raise HTTPException(409, '请先关闭原自动排查')
+    return row, job, None
+
+
+def debug(owner, wid, revision, job_id, started, audit, *, open_only=False):
+    """Reuse a bound thread, or register a one-off case without changing the switch."""
+    args = owner, wid, revision, job_id, started
+    with db.connection() as conn:
+        conn.execute('BEGIN')
+        before, _, key = _manual_target(conn, *args)
+    if not key:
+        if open_only:
+            raise HTTPException(409, '未找到本次维护，请刷新')
+        binding = prepare(before, manual=True)
+        with db.transaction() as conn:
+            row, job, key = _manual_target(conn, *args)
+            if row['account'] != before['account'] or row['project'] != before['project']:
+                raise HTTPException(409, '账号或目录已变更，请刷新')
+            if not key:
+                binding['manual_account'] = row['account']
+                key = _register(conn, dict(row, generation=uuid4().hex), job, binding)
+                audit(conn)
+    if not open_only:
+        local_dispatch.start_one(case_id=key)
+    case = db.fetch_one("""SELECT c.thread_id,c.state,c.note,r.binding FROM repair_cases c
+        JOIN local_t3_runs r ON r.case_id=c.id WHERE c.id=? AND c.owner=? AND r.task_id=?""", (key, owner, wid))
+    if not case:
+        raise HTTPException(409, '维护记录已更新，请刷新')
+    binding = json.loads(case['binding'])
+    title = binding.get('title') or '自动修复 ' + key
+    if case['thread_id']:
+        try:
+            cloud_workflow.open_thread(binding, case['thread_id'])
+        except Exception:
+            raise HTTPException(502, f'无法打开原对话，请在 T3 搜索「{title}」') from None
+        return dict(opened=True, title=title)
+    if case['state'] in ('queued', 'analyzing'):
+        return dict(opened=False, title=title)
+    raise HTTPException(409, case['note'] or '未取得对话，请核对维护记录')
 
 
 def check(conn, case):
-    grant = _grant(conn, case['task_id'])
+    grant = _grant(conn, case['task_id'], case)
     if not grant or grant['generation'] != case['generation']:
         return '已关闭自动维护或绑定已变更'
     job = _latest(conn, case['task_id'])
@@ -194,14 +270,23 @@ def check(conn, case):
     return ''
 
 
+def _assessment(conn, case):
+    job = _latest(conn, case['task_id'])
+    analysis = triage.assess(conn, job)
+    seen = conn.execute('SELECT first_seen FROM cloud_t3_attempts WHERE id=?', (case['run'],)).fetchone()
+    age = datetime.fromisoformat(db.utc_now()) - datetime.fromisoformat(seen[0])
+    if analysis.pending and age >= triage.ANALYSIS_WAIT and triage.cloud_route(job['reason']).login_unconfirmed:
+        # The original log is sufficient. Admission still checks the current attempt and its logs.
+        analysis = analysis._replace(pending=False)
+    return analysis, age
+
+
 def screen(case):
     with db.connection() as conn:
         conn.execute('BEGIN')
         reason = check(conn, case)
         if not reason:
-            analysis = triage.assess(conn, _latest(conn, case['task_id']))
-            seen = conn.execute('SELECT first_seen FROM cloud_t3_attempts WHERE id=?', (case['run'],)).fetchone()
-            age = datetime.fromisoformat(db.utc_now()) - datetime.fromisoformat(seen[0])
+            analysis, age = _assessment(conn, case)
             if analysis.action:
                 reason = analysis.action
             elif analysis.pending:
@@ -213,7 +298,7 @@ def screen(case):
             local_guard.stop(conn, case, reason)
         return
     # The first snapshot alone cannot distinguish a terminal failure from a retry in progress.
-    if age >= timedelta(seconds=30):
+    if age >= timedelta(seconds=30) or json.loads(case['binding']).get('manual_account'):
         return '', analysis.summary
 
 
@@ -223,7 +308,7 @@ def evidence(case, summary):
     with db.connection() as conn:
         if check(conn, case):
             return None
-        grant = _grant(conn, case['task_id'])
+        grant = _grant(conn, case['task_id'], case)
         job = dict(_latest(conn, case['task_id']))
     revision, client = watch_sync.connection(grant['owner'])
     if revision != grant['account']:
@@ -235,22 +320,23 @@ def evidence(case, summary):
             or any(job[k] != current[k] for k in ('job_uuid','started','ended','triggered'))
             or _RETRY.search(current['reason'] or '')):
         return None
-    if action := triage.manual_action(current['reason']):
-        raise triage.ManualRequired(action)
-    if summary:
-        return {'异常': summary}
-    lines, _ = watch_sync.attempt_logs(client.logs(job['job_uuid'], 1), job)
+    from ..services.yingdao_read import Unavailable
+    try:
+        lines, _ = watch_sync.attempt_logs(client.logs(job['job_uuid'], 1), job)
+    except Unavailable:
+        lines = []
     timed = [l for l in lines if watch_sync._log_time(l.get('time'), job['started'][:10])]
     selected = [l for l in timed if l['is_error']] or timed
-    if action := triage.manual_action(*(line['text'] for line in selected)):
-        raise triage.ManualRequired(action)
-    excerpt = triage.clean('\n'.join(l['text'] for l in reversed(selected[:6])))
-    return {'日志': excerpt}
+    phase = triage.cloud_phase((job['reason'], current['reason'], summary), timed)
+    excerpt = '\n'.join(triage.clean(f"{watch_sync._log_time(l['time'], job['started'][:10]):%H:%M:%S} "
+                                     f"{l.get('level') or ''} {text}") for l in reversed(selected[:6])
+                        if (text := triage.clean(l['text']))).strip()
+    return {'初步分析': summary, '原始日志': excerpt[-1500:] or triage.clean(current['reason'] or '')}, phase
 
 
 def confirmed(conn, case, expected):
     """Recheck after external reads, in the same transaction that takes the case."""
-    analysis = triage.assess(conn, _latest(conn, case['task_id']))
+    analysis, _ = _assessment(conn, case)
     if analysis.action:
         local_guard.stop(conn, case, analysis.action)
         return False
@@ -263,6 +349,7 @@ def describe(conn, owner, watches):
     for watch in watches:
         watch['maintenance_enabled'] = watch['id'] in enabled or watch.get('diagnosis') == 'active'
         watch['can_maintain'] = True
+        watch['can_debug_cloud'] = bool(watch['project'])
         for item in (watch, *watch['plans']):
             job = item.get('latest')
             if not job:
@@ -279,7 +366,7 @@ def describe(conn, owner, watches):
             if attempt:
                 status = local_cases.status(conn, 'cloud', attempt['id'])
                 if status and status['label'] == '等待排错' and (
-                        job.get('failure_pending') or triage.action_for(job)):
+                        job.get('failure_pending') or triage.cloud_action(job)):
                     # Keep manual-start protection without showing "维护中" before triage.
                     status['label'] = ''
                 job['maintenance'] = status
@@ -300,7 +387,7 @@ def attach_history(conn, watch, jobs):
         return
     # A console retry can reuse the same UUID with a new start time. Never match by UUID alone.
     rows = conn.execute("""WITH page AS (SELECT value FROM json_each(?))
-        SELECT a.job_uuid,a.started,c.state,c.created,c.note,r.finished,
+        SELECT a.job_uuid,a.started,c.state,c.created,c.note,r.finished,c.thread_id IS NOT NULL AS has_thread,
                json_extract(r.evidence,'$.successful_run') AS verified_job,
                json_extract(r.evidence,'$.started') AS verified_start,
                json_extract(r.evidence,'$.verification') AS verification
@@ -314,9 +401,9 @@ def attach_history(conn, watch, jobs):
         original = runs.get((row['job_uuid'], row['started']))
         if row['state'] == 'failed':
             if original:
-                original['maintenance'] = {'label': '失败'}
+                original['maintenance'] = dict(label='失败', note=row['note'], has_thread=bool(row['has_thread']))
             continue
-        # These three fields have already passed the private card's short-text checks.
+        # Only the checked short fields are visible in the drawer.
         # The evidence, message identifiers and T3 conversation never leave the controller.
         fields = json.loads(row['note'])
         result = dict(label='维护成功', original=row['job_uuid'], summary=dict(

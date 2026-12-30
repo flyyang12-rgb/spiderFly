@@ -24,8 +24,28 @@ try {
         header + '\n日志：\n' + details.excerpt)
     }
   })
-  const { watchDebugDetails, maintenanceRows, maintenanceBadge, maintenanceAnalysis } =
+  const { watchDebugDetails, maintenanceRows, maintenanceBadge, maintenanceAnalysis, watchRow } =
     await server.ssrLoadModule('/src/features/localAutomations/watches.js')
+  const { automationEntry } = await server.ssrLoadModule('/src/lib/today.js')
+  await test('云维护只消除已成功的异常提醒，保留失败日志与新一轮异常', () => {
+    const latest = { state: 'failed', started: '2026-12-30T08:33:52+08:00', job_uuid: 'job', reason: '等待店铺超时' }
+    const entry = () => automationEntry(watchRow({ origin: 'cloud', id: 1, plans: [], latest }, true), '2026-12-30')
+    for (const label of ['等待排错', '失败']) {
+      latest.maintenance = { label }
+      assert.equal(entry().issue, true)
+      assert.equal(entry().label, label === '失败' ? '维护失败' : '维护中')
+      assert.equal(entry().maintaining, label !== '失败')
+    }
+    latest.maintenance = { label: '维护成功' }
+    assert.equal(entry().label, '维护成功')
+    assert.equal(entry().issue, false)
+    assert.equal(latest.state, 'failed')
+    delete latest.maintenance
+    latest.maintenance_succeeded = true
+    assert.equal(entry().issue, false)
+    delete latest.maintenance_succeeded
+    assert.equal(entry().issue, true)
+  })
   await test('等待初步分析和转人工都不显示维护状态，操作提示只出现一次', () => {
     const waiting = { label: '', note: '', busy: true }
     const login = { label: '需人工处理', note: '请重新登录', busy: false }
@@ -41,8 +61,8 @@ try {
       assert.equal(maintenanceAnalysis('缺少记录', { label, note: '原对话已结束，待核对修改、业务、版本及群回执' }), '缺少记录')
     }
     assert.deepEqual(maintenanceBadge('维护成功'), { text: '维护成功', tone: 'success' })
-    assert.deepEqual(maintenanceBadge('失败'), { text: '失败', tone: 'failed' })
-    assert.equal(maintenanceAnalysis('缺少记录', { label: '失败', note: '超时', busy: true }), '缺少记录')
+    assert.deepEqual(maintenanceBadge('失败'), { text: '维护失败', tone: 'failed' })
+    assert.equal(maintenanceAnalysis('缺少记录', { label: '失败', note: '超时', busy: true }), '缺少记录。超时')
     for (const label of [undefined, '已停止', '需人工处理', '需核对原对话', '待核对维护状态', '账号封禁，任务已停用']) {
       assert.equal(maintenanceBadge(label), null)
     }
@@ -51,6 +71,12 @@ try {
     const login = { label: '需人工处理', note: '账号、登录验证、审批或限流问题，请人工处理' }
     assert.equal(maintenanceAnalysis('登录失效，请重新登录', login), '登录失效，请重新登录')
     assert.equal(maintenanceAnalysis('登录失效', login), '登录失效。请人工处理')
+    const verify = { label: '需人工处理', note: '请完成验证' }
+    assert.equal(maintenanceAnalysis('请本人扫码完成登录', verify), '请本人扫码完成登录')
+    assert.equal(maintenanceAnalysis('等待店铺超时', verify), '等待店铺超时。请完成验证')
+    const sms = '等待手机验证码超过120秒（程序没等到验证码）'
+    const checked = { label: '失败', note: '程序没等到验证码。本次只排查了日志和代码，未重跑' }
+    assert.equal(maintenanceAnalysis(sms, checked), sms + '。本次只排查了日志和代码，未重跑')
     const review = { label: '需核对原对话', note: '原对话等待回答或审批', busy: true }
     assert.equal(maintenanceAnalysis('原因待确认，请查看日志', review), review.note)
     assert.equal(maintenanceAnalysis('缺少记录。', review), '缺少记录。原对话等待回答或审批')
@@ -88,7 +114,7 @@ try {
     assert.ok(prompt.includes('异常原因') && prompt.endsWith('日志末尾'))
     assert.ok(prompt.length <= 12000 && !/[\uD800-\uDFFF]/u.test(prompt))
   })
-  const { splitTables, projectUrl, watchRow, watchRows, period, plainText, planLabel } = await server.ssrLoadModule('/src/features/localAutomations/watches.js')
+  const { splitTables, projectUrl, watchRows, period, plainText, planLabel } = await server.ssrLoadModule('/src/features/localAutomations/watches.js')
   await test('project paths are encoded without injecting a prompt and table names deduplicate', () => {
     const path = 'D:/项目/订单 & 退款'
     const url = new URL(projectUrl(path))

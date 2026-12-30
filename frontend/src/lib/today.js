@@ -117,6 +117,7 @@ export function automationEntry(row, day, resolutions, recoveries) {
       : recovery?.reason || row.state.hint,
     state: recovered?.state || (resolved ? 'resolved' : row.state.kind),
     issue: rawIssue && !resolved && !recovered, resolved, recovery, recovered, issueSource, issueRunKey,
+    maintaining: !!row.state.maintaining && !resolved && !recovered,
     success: recovered?.state === 'success' || (!!time && row.state.kind === 'success'),
     job: time && row.watch?.latest?.job_uuid,
   }

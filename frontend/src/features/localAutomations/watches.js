@@ -28,7 +28,7 @@ export function runDay(run) {
 export function maintenanceBadge(label) {
   if (['等待排错', 'T3 排错中', '待核验'].includes(label)) return { text: '维护中', tone: 'running' }
   if (label === '维护成功') return { text: label, tone: 'success' }
-  if (label === '失败') return { text: label, tone: 'failed' }
+  if (label === '失败') return { text: '维护失败', tone: 'failed' }
   return null
 }
 
@@ -37,7 +37,8 @@ export function maintenanceAnalysis(reason, repair) {
   const { label } = repair
   const note = plainText(repair.note)
   let action
-  if (label === '需人工处理') action = note || '请人工处理'
+  if (label === '失败' && note) action = note
+  else if (label === '需人工处理') action = note || '请人工处理'
   else if (label === '需核对原对话') action = note || '请核对原 T3 对话，勿重复发送'
   else if (label === '待核对维护状态') action = note || '请核对本次维护结果'
   else if (label === '账号封禁，任务已停用') action = note || label
@@ -45,6 +46,14 @@ export function maintenanceAnalysis(reason, repair) {
   else return reason
 
   if (!reason || reason === unknownFailure || action.includes(reason)) return action
+  if (label === '需人工处理' && action === '请完成验证' &&
+      /(?:请|需要?|必须|等待)(?:本人|用户|手动|先)?(?:扫码|扫描二维码|刷脸|完成人脸验证|输入.{0,6}验证码)/.test(reason)) {
+    return reason
+  }
+  if (label === '失败' && action.includes('。')) {
+    const first = action.slice(0, action.indexOf('。'))
+    if (first && reason.includes(first)) action = action.slice(first.length + 1)
+  }
   // A specific login error is clearer than the controller's list of possible blockers.
   if (label === '需人工处理' && action.includes('审批或限流') && /登录|验证码/.test(reason)) {
     if (/请.*登录|请.*验证/.test(reason)) return reason
@@ -162,7 +171,11 @@ export function watchRow(w, connected) {
   const run = w.latest
   const disabled = personal && w.plans.length > 0 && w.plans.every(p => p.enabled === false)
   const kind = run?.state || 'unknown'
+  const badge = !personal && run?.state === 'failed' && maintenanceBadge(run.maintenance?.label)
   const state = w.sync_error ? { kind: 'unknown', label: '待同步', hint: w.sync_error }
+    : !personal && (run?.maintenance_succeeded || badge?.tone === 'success')
+      ? { kind: 'success', label: '维护成功', hint: '查看维护摘要' }
+    : badge ? { kind, label: badge.text, maintaining: badge.tone === 'running', hint: plainText(run.reason) }
     : run ? { kind, label: states[kind] || '待确认', hint: plainText(run.reason) }
     : { kind: 'neutral', label: personal ? (disabled ? '已停用' : '等待触发') : !connected ? '未连接' : w.synced_at ? '今日未运行' : '同步中' }
   const machine = personal ? '本机' : [...new Set(w.plans.map(p => plainText(p.machine)).filter(Boolean))].join('、')

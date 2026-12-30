@@ -33,6 +33,12 @@ def check(browser, url, password, client):
     context = browser.new_context(timezone_id='Asia/Shanghai', reduced_motion='reduce')
     assert context.request.post(url+'/api/auth/login', data={'username':'trend-qa','password':password}).ok
     page = context.new_page()
+    page.route('**/api/local-t3/capabilities', lambda r: r.fulfill(json=dict(can_launch=True)))
+    clicks = []
+    def open_t3(route):
+        clicks.append(route.request.post_data_json)
+        route.fulfill(json=dict(opened=True, title='维护 12-30｜跨机日报'))
+    page.route(f'**/api/my-automations/{watch}/maintenance/debug', open_t3)
     page.set_default_timeout(6000)
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -87,8 +93,13 @@ def check(browser, url, password, client):
     switch.click()
     expect(switch).to_have_attribute('aria-checked', 'false')
     assert database.fetch_one('SELECT count(*) n FROM cloud_t3_grants')['n'] == 0
+    debug = drawer.get_by_role('button', name='去 T3 排错')
+    expected = dict(job=job, started=day+'T07:20:01+08:00', revision=1, open_only=False)
+    debug.click()
+    expect(debug).to_be_enabled()
+    assert clicks == [expected]
     # Change only the maintenance result, without a new console sync or a page reload.
-    result = dict(label='T3 排错中', busy=True)
+    result = dict(label='T3 排错中', busy=True, has_thread=True)
 
     def show_result(route):
         response = route.fetch()
@@ -104,6 +115,10 @@ def check(browser, url, password, client):
     refresh = "document.dispatchEvent(new Event('visibilitychange'))"
     page.evaluate(refresh)
     check_status('维护中')
+    debug.click()
+    expect(debug).to_be_enabled()
+    reopen = dict(expected, open_only=True)
+    assert clicks == [expected, reopen]
     expect(maintenance).not_to_contain_text('T3 排错中')
     expect(drawer.get_by_text('重新运行', exact=True)).to_have_count(0)
     result = dict(label='需核对原对话', note='未收到可靠的发送回执，请核对原对话，勿重复发送', busy=True)
@@ -113,10 +128,13 @@ def check(browser, url, password, client):
     expect(maintenance.get_by_role('status')).to_have_count(0)
     expect(maintenance).not_to_contain_text('原对话')
     expect(drawer.get_by_text('重新运行', exact=True)).to_have_count(0)
-    result = {'label': '失败', 'title': '自动修复 QA', 'note': '15 分钟内未完成维护，请先核对原对话'}
+    result = {'label': '失败', 'title': '维护 12-30｜跨机日报', 'note': '重跑后仍缺少两条记录', 'has_thread': True}
     page.evaluate(refresh)
-    check_status('失败')
-    expect(drawer.locator('.failure-reason')).not_to_contain_text('原对话')
+    check_status('维护失败')
+    expect(drawer.locator('.failure-reason')).to_contain_text('重跑后仍缺少两条记录')
+    debug.click()
+    expect(debug).to_be_enabled()
+    assert clicks == [expected, reopen, reopen]
     expect(analysis).to_be_visible()
     expect(drawer.locator('.failure-reason')).to_have_count(1)
     expect(drawer.locator('.maintenance-card')).to_have_count(0)
@@ -124,6 +142,22 @@ def check(browser, url, password, client):
     expect(maintenance).not_to_contain_text('核对原对话')
     expect(drawer).not_to_contain_text('复制 T3 对话标题')
     expect(drawer.locator('.log-msg')).to_have_text(['旧轮报错'])
+    result = dict(label='需人工处理', note='请完成验证', has_thread=True, busy=False)
+    page.evaluate(refresh)
+    expect(drawer.locator('.failure-reason')).to_contain_text('请完成验证', timeout=23000)
+    expect(maintenance.get_by_role('status')).to_have_count(0)
+    debug.click()
+    expect(debug).to_be_enabled()
+    assert clicks == [expected, reopen, reopen, reopen]
+    result = dict(label='维护成功', original=job, summary=dict(
+        cause='日期重置', fix='先选商品', verification='783 条已核对，v9 已发布', elapsed='23 分钟'))
+    page.evaluate(refresh)
+    check_status('维护成功')
+    expect(analysis).to_have_count(0)
+    expect(debug).to_have_count(0)
+    expect(drawer.locator('.maintenance-card')).to_contain_text('783 条已核对')
+    expect(drawer.locator('.log-msg')).to_have_text(['旧轮报错'])
+    expect(drawer.locator('article .run-badge')).to_have_text('失败')
     result = None
     client.logs.return_value = [dict(time='10:04:31', level='信息', text='执行成功，失败0段'), *client.logs.return_value]
     database.execute("""UPDATE automation_jobs SET started=?,ended=?,state='success',reason='',machine='B 号机'

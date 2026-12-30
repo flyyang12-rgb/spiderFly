@@ -24,6 +24,19 @@ function open(key, job = '') {
   selectedKey.value = key
 }
 const selected = computed(() => rows.value.find(r => r.key === selectedKey.value))
+let waitingForThread = null
+watch(selectedKey, () => { waitingForThread = null })
+watch(selected, row => {
+  const run = row?.watch?.latest
+  if (!waitingForThread || !run) return
+  if (waitingForThread.job !== run.job_uuid || waitingForThread.started !== run.started ||
+      waitingForThread.revision !== row.watch.revision || waitingForThread.day !== today.day) {
+    waitingForThread = null
+  } else if (run.maintenance?.has_thread && !copying.value) {
+    waitingForThread = null
+    openFailure(row, run, null, true)
+  }
+})
 watch(selected, value => { if (!value) selectedKey.value = '' })
 watch(watches, rows => {
   if (editing.value?.origin === 'personal' && !rows.some(item => item.id === editing.value.id)) {
@@ -57,7 +70,7 @@ async function remove(w) {
     else showToast('error', e.message)
   }
 }
-async function openFailure(row, run = row.watch.latest, loadedLogs = null) {
+async function openFailure(row, run = row.watch.latest, loadedLogs = null, openOnly = false) {
   if (copying.value) return
   const day = today.day
   const projectPath = row.watch.project
@@ -68,6 +81,25 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null) {
   let logs = loadedLogs || []
   let details = watchDebugDetails(row.watch, run, logs, hint)
   try {
+    if (useT3 && row.watch.can_debug_cloud && row.watch.origin !== 'personal' && run?.state === 'failed' &&
+        run.maintenance?.label !== '已停止' && (run.maintenance?.label !== '需人工处理' || run.maintenance.has_thread) &&
+        run.started && (run.job_uuid === row.watch.latest?.job_uuid || run.maintenance?.has_thread)) {
+      const request = { job: run.job_uuid, started: run.started, revision: row.watch.revision }
+      const toast = (type, message) => showToast(type, message, '', { target: document.querySelector('dialog[open]') })
+      try {
+        const result = await post('/' + row.watch.id + '/maintenance/debug', {
+          ...request, open_only: openOnly || !!run.maintenance?.has_thread,
+        })
+        if (disposed || originalKey !== selectedKey.value || day !== today.day) return
+        waitingForThread = result.opened ? null : { ...request, day }
+        if (!result.opened) toast('success', '维护已排队，对话就绪后自动打开')
+      } catch (e) {
+        if (e.status === 401) handleSessionExpired()
+        else if (!disposed) toast('error', e.message)
+      }
+      if (!disposed) await load()
+      return
+    }
     if (!logs.length && !hasValidAnalysis(details.analysis)) {
       try {
         const result = await runLogs(row.watch.id, run.job_uuid)

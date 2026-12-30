@@ -12,7 +12,7 @@ def attach(owner, watches):
     for watch in watches:
         for part in (watch, *watch['plans']):
             run = part.get('latest')
-            if not run or run['state'] != 'failed':
+            if not run or run['state'] != 'failed' or run.get('maintenance_succeeded'):
                 continue
             start = run.get('started') or run.get('triggered')
             if not start or not run.get('job_uuid') or (run.get('ended') or start)[:10] != day:

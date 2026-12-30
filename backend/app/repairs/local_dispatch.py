@@ -9,7 +9,7 @@ import re
 
 from .. import database as db
 from ..services import failure_reason, local_t3
-from . import codex, desktop, local_cases, local_guard, local_notice, local_outcome, queue, triage
+from . import cloud_workflow, codex, desktop, local_cases, local_guard, local_notice, local_outcome, queue, triage
 
 log = logging.getLogger(__name__)
 _ID = re.compile(r'[\w][\w:%.+-]{0,511}')
@@ -44,6 +44,8 @@ def details(conn, kind, run):
 
 
 def prompt(binding, case, info):
+    if case.get('kind') == 'cloud' and binding.get('workflow'):
+        return cloud_workflow.prompt(binding, case, info)
     source = ('影刀云触发器，先确认项目与运行入口，优先用源码离线验证。'
               if case.get('kind') == 'cloud' else 'Python 保留原 Ego 配置。')
     return ('先读指定项目的 AGENTS.md 和验收文档。只在该项目内定位、修改源码并做离线验证，'
@@ -103,7 +105,8 @@ def _set(key, state, note, thread=None, run=None, *, alert=False):
                     WHERE case_id=repair_cases.id AND thread_pending=1)""", (thread, run, key))
 
 
-def start_one(factory=transport):
+def start_one(factory=None, *, case_id=None):
+    factory = factory or transport
     # Single controller. The transaction below still arbitrates simultaneous callers.
     with db.connection() as conn:
         rows = conn.execute("""SELECT r.*,c.id,c.job,c.baseline,c.created,c.state,
@@ -111,7 +114,7 @@ def start_one(factory=transport):
                 x.state IN ('analyzing','ready','verifying','uncertain')
                 AND (x.asset=c.asset OR x.department=c.department)) AS blocked
             FROM local_t3_runs r JOIN repair_cases c ON c.id=r.case_id
-            WHERE c.state='queued' ORDER BY c.rowid""").fetchall()
+            WHERE c.state='queued' AND (? IS NULL OR c.id=?) ORDER BY c.rowid""", (case_id, case_id)).fetchall()
     case = None
     for row in rows:
         try:
@@ -143,10 +146,11 @@ def start_one(factory=transport):
             local_guard.stop(conn, case, '请核对主控项目目录、AGENTS.md 和部门工作台')
         return
     cloud_info = None
+    diagnose = False
     if case['kind'] == 'cloud':
         from . import cloud_maintenance
         try:
-            cloud_info = cloud_maintenance.evidence(case, message_hint)
+            evidence = cloud_maintenance.evidence(case, message_hint)
         except triage.ManualRequired as exc:
             with db.transaction() as conn:
                 local_guard.stop(conn, case, str(exc))
@@ -156,9 +160,13 @@ def start_one(factory=transport):
                 local_guard.stop(conn, case, '请人工核对本次运行记录')
             return
         except Exception:
-            return  # Retry a read only. The independent 15-minute deadline still applies.
-        if cloud_info is None:
+            return  # Retry a read only. The independent deadline still applies.
+        if evidence is None:
             return
+        cloud_info, phase = evidence
+        diagnose = phase == 'diagnose'
+        if diagnose and binding.get('workflow'):
+            binding['workflow']['phase'] = phase
     with desktop.admission, db.transaction() as conn:
         reason = local_cases.check(conn, case)
         if reason:
@@ -171,20 +179,25 @@ def start_one(factory=transport):
             return local_guard.stop(conn, case, str(exc))
         if info is None:
             return
-        if '异常' not in info and triage.clean(message_hint) and message_hint.strip() != failure_reason.UNKNOWN:
+        if cloud_info is None and '异常' not in info and triage.clean(message_hint) and message_hint.strip() != failure_reason.UNKNOWN:
             info = {'异常': triage.clean(message_hint)}
         if not any(info.values()):
             return local_guard.stop(conn, case, '缺少可安全发送的异常或日志，请人工核对')
+        if diagnose and not binding.get('workflow'):
+            return local_guard.stop(conn, case, '旧版维护无法只读排查，请核对本次验证记录')
         message = prompt(binding, case, info)
-        if local_guard.expired(case['created'], db.utc_now()):
+        if local_guard.expired(case['created'], db.utc_now(), case['kind']):
             return local_guard.expire(conn, case)
         if not queue.take(conn, case_id=key):
             return
+        if diagnose:
+            conn.execute('UPDATE local_t3_runs SET binding=? WHERE case_id=?',
+                         (json.dumps(binding, ensure_ascii=False), key))
         conn.execute('UPDATE repair_cases SET batch=? WHERE id=?', (batch, key))
-    # From this durable boundary onward, even a process restart may only READ the original thread.
+    # From here on a restart can only recover the original thread, never start a replacement.
     try:
         result = call(['thread','start','--json','--provider',binding['provider'],'--model',binding['model'],
-                       '--title','自动修复 ' + key,binding['workspace'],'-'], message)
+                       '--title',binding.get('title') or '自动修复 ' + key,binding['workspace'],'-'], message)
         reply = json.loads(result.stdout)
         if (result.returncode or not _ID.fullmatch(reply['threadId']) or not _ID.fullmatch(reply['runId'])
                 or not _matches_project(call, binding, reply['projectId'], reply['threadId'])):
@@ -198,7 +211,8 @@ def start_one(factory=transport):
 def reconcile(case, factory=transport):
     binding = json.loads(case['binding'])
     key, thread, run = case['id'], case['thread_id'], case['run_id']
-    title = '自动修复 ' + key
+    title = binding.get('title') or '自动修复 ' + key
+    step = binding.get('workflow') if case['kind'] == 'cloud' else None
     try:
         path, _ = local_cases.project(binding['task']['path'])
         call = factory(path)
@@ -209,12 +223,23 @@ def reconcile(case, factory=transport):
             if len(matches) != 1:
                 raise ValueError()
             thread, run = matches[0]['threadId'], matches[0]['latestRunId']
-        if not _ID.fullmatch(thread) or not _ID.fullmatch(run):
+        if not _ID.fullmatch(thread):
             raise ValueError()
-        meta = _read(call, ['show','--messages','0',thread])['thread']
+        lost = step and (not case['thread_id'] or not case['run_id'])
+        snapshot = _read(call, ['show','--messages','12' if lost else '0',thread])
+        meta = snapshot['thread']
+        if lost:
+            run = meta['latestRunId']
+            # Titles are for people. Recover a lost ack only from our exact step in this turn.
+            if not any(m.get('runId') == run and m.get('role') == 'user'
+                       and step['request'] in m.get('text', '') for m in snapshot.get('messages', [])):
+                raise ValueError()
+        if not _ID.fullmatch(run):
+            raise ValueError()
         if (meta['threadId'] != thread or not _matches_project(call, binding, meta['projectId'], thread) or meta['title'] != title
                 or meta['latestRunId'] != run or meta['providerInstanceId'] != binding['provider']
-                or meta['model'] != binding['model'] or meta['runCount'] != 1 or meta.get('movedTo')):
+                or meta['model'] != binding['model'] or meta['runCount'] != (step['turn'] if step else 1)
+                or meta.get('movedTo')):
             raise ValueError()
         if meta['pendingRequestCount'] or meta.get('waitingForInput') or meta['status'] == 'waiting':
             _set(key, 'uncertain', '原对话等待回答或审批', thread, run, alert=True)
@@ -222,11 +247,20 @@ def reconcile(case, factory=transport):
         if meta.get('pendingBackgroundTasks'):
             raise ValueError()
         if meta['status'] in ('queued','preparing','starting','running') and meta.get('activeRunId') == run:
-            if case['state'] == 'uncertain' or not case['thread_id']:
+            if case['state'] == 'uncertain' or not case['thread_id'] or not case['run_id']:
                 _set(key, 'analyzing', '', thread, run)
             return
         if meta.get('activeRunId') or meta['status'] not in ('completed','failed','cancelled','interrupted','rolled_back'):
             raise ValueError()
+        if step and not case['thread_pending']:
+            if meta['status'] == 'completed':
+                snapshot = _read(call, ['show','--messages','1',thread])
+                latest = snapshot['thread']
+                if (latest['latestRunId'] != run or latest['status'] != 'completed' or latest.get('activeRunId')
+                        or latest.get('pendingRequestCount') or latest.get('waitingForInput')
+                        or latest.get('pendingBackgroundTasks') or latest.get('movedTo')):
+                    raise ValueError()
+            return cloud_workflow.finish(case, binding, call, thread, run, meta['status'], snapshot.get('messages'))
     except Exception:
         if case['state'] == 'analyzing':
             _set(key, 'uncertain', '请检查原对话、权限或等待回答的问题，不会自动重发')
@@ -235,8 +269,8 @@ def reconcile(case, factory=transport):
         # A late result releases the original project's editing guard, never reopens a failed case.
         current = conn.execute("SELECT id,state,created FROM repair_cases WHERE id=?", (key,)).fetchone()
         if (current and current['state'] in ('analyzing', 'uncertain')
-                and local_guard.expired(current['created'], db.utc_now())):
-            local_guard.expire(conn, current)
+                and local_guard.expired(current['created'], db.utc_now(), case['kind'])):
+            local_guard.expire(conn, dict(current, kind=case['kind']))
         if conn.execute("UPDATE local_t3_runs SET thread_pending=0 WHERE case_id=? AND thread_pending=1",
                         (key,)).rowcount:
             conn.execute("UPDATE repair_cases SET thread_id=?,run_id=? WHERE id=?", (thread, run, key))
@@ -259,7 +293,7 @@ def reconcile(case, factory=transport):
 
 def check_threads(*, overdue=False, factory=transport):
     with db.connection() as conn:
-        inflight = conn.execute("""SELECT r.*,c.id,c.thread_id,c.run_id,c.state FROM local_t3_runs r
+        inflight = conn.execute("""SELECT r.*,c.id,c.thread_id,c.run_id,c.state,c.job FROM local_t3_runs r
             JOIN repair_cases c ON c.id=r.case_id WHERE
             (c.state IN ('analyzing','uncertain') AND ?=0) OR (r.thread_pending=1 AND ?=1)""",
             (overdue, overdue)).fetchall()

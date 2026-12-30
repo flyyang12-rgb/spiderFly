@@ -156,11 +156,12 @@ const runs = ref([]), nextPage = ref(1), more = ref(false), busy = ref(false), f
 const current = ref(null), logs = ref([]), logPage = ref(1), logError = ref(''), logMore = ref(false)
 const hasErrorLogs = computed(() => logs.value.some(isLogError))
 const activeRun = computed(() => runs.value.find(r => r.job_uuid === current.value) || null)
-const showFailure = computed(() => !inMaintenance.value && watchItem.value && !props.row.today.resolved &&
+const repaired = run => run?.maintenance?.label === '维护成功' || run?.maintenance_succeeded
+const showFailure = computed(() => watchItem.value && !props.row.today.resolved && !repaired(watchItem.value.latest) &&
   (props.row.today.issue || (hasErrorLogs.value && activeRun.value && activeRun.value.state !== 'success')))
 const runItems = computed(() => maintenanceRows(runs.value, current.value))
-const canDebugRun = run => (run.state === 'failed' && run.job_uuid !== watchItem.value?.latest?.job_uuid) ||
-  (hasErrorLogs.value && run.state !== 'success' && !(props.row.today.issue && run.job_uuid === watchItem.value?.latest?.job_uuid))
+const canDebugRun = run => !repaired(run) && ((run.state === 'failed' && run.job_uuid !== watchItem.value?.latest?.job_uuid) ||
+  (hasErrorLogs.value && run.state !== 'success' && !(props.row.today.issue && run.job_uuid === watchItem.value?.latest?.job_uuid)))
 let sequence = 0
 let historySeq = 0
 let historyController = null
@@ -390,6 +391,8 @@ onBeforeUnmount(() => {
               class="past-maintenance-failure">维护失败</span>
             <button class="plain" :aria-expanded="current===run.job_uuid" @click="readLogs(run)">{{ current === run.job_uuid ? '收起' : '查看日志' }}</button></div>
           <p v-if="run.reason && run.job_uuid !== watchItem.latest?.job_uuid" class="run-reason">{{ run.state === 'failed' ? failureText(run) : plainText(run.reason) }}</p>
+          <p v-if="run.maintenance?.label === '失败' && run.maintenance.note && run.job_uuid !== watchItem.latest?.job_uuid"
+            class="run-reason">{{ run.maintenance.note }}</p>
           <div v-if="current===run.job_uuid" class="log">
             <p v-if="logError" role="alert">{{ logError }}</p>
             <div v-else class="log-box" tabindex="0">
@@ -452,7 +455,7 @@ onBeforeUnmount(() => {
       <button v-if="showFailure" class="button copy footer-icon-btn" :class="canOffer ? 'secondary' : 'primary'" :disabled="copying" @click="row.today.issue ? emit('open', row) : emit('open', row, activeRun, logs)">
         <WorkspaceIcon v-if="row.link.url" name="folder" />{{ failureLabel }}
       </button>
-      <button v-if="row.today.issue && row.today.issueRunKey" class="button secondary" :disabled="offline || resolving || !!today.rerunningKey" @click="markResolved">{{ resolving ? '处理中…' : '标记已处理' }}</button>
+      <button v-if="row.today.issue && row.today.issueRunKey" class="button secondary" :disabled="inMaintenance || offline || resolving || !!today.rerunningKey" @click="markResolved">{{ resolving ? '处理中…' : '标记已处理' }}</button>
       <button v-if="canOffer" ref="rerunButton" class="button primary"
         :disabled="offline || resolving || !!today.rerunningKey"
         @click="confirmAction('start')">重新运行</button>

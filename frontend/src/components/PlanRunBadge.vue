@@ -12,6 +12,7 @@ const icon = computed(() => {
   const { entry, ready, disabled } = props
   if (!ready) return 'neutral'
   if (entry.resolved) return 'resolved'
+  if (entry.maintaining) return 'running'
   if (entry.issue) return 'failed'
   if (entry.success) return 'success'
   if (entry.state === 'unknown') return 'unknown'

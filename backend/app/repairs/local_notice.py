@@ -58,7 +58,7 @@ def alert(conn, key, reason, progress, action, *, failed=False):
 
 
 def check_text(*values):
-    if any(not v.strip() or len(v) > 220 or _PRIVATE.search(v) or re.search(r'[\w.-]+@|[\d]{11,}|[\w-]{36,}', v)
+    if any(not v.strip() or len(v) > 220 or _PRIVATE.search(v) or re.search(r'[\w.-]+@|[\d]{11,}|[A-Za-z0-9_-]{36,}', v)
            for v in values):
         raise ValueError('个人维护日志需使用脱敏短文')
 

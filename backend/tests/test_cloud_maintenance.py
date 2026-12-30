@@ -8,12 +8,14 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from app import database as db, config
-from app.repairs import triage, local_admin, local_cases, local_dispatch, local_guard, local_notice, local_outcome
+from app.repairs import cloud_workflow, triage, local_admin, local_cases, local_dispatch, local_guard, local_notice, local_outcome
 from app.services import failure_reason, watch_sync
 from tests import test_repair_observation as fixtures
 
 
 class CloudMaintenanceTests(unittest.TestCase):
+    login_check = '未确认demo自营店京准通登录态及原生请求客户端，请先执行Chrome登录'
+
     def setUp(self):
         self.f = fixtures.ObservationTests()
         self.addCleanup(self.f.doCleanups)
@@ -38,7 +40,14 @@ class CloudMaintenanceTests(unittest.TestCase):
                         ended=self.at(40), state='failed', machine='A', reason='导出文件缺少数据')
         self.f.cloud.jobs.side_effect = lambda _: [dict(self.job)]
         self.f.cloud.logs.return_value = []
-        self.starts, self.sent = [], []
+        self.starts, self.sent, self.turns = [], [], []
+        self.thread, self.environment = str(uuid4()), str(uuid4())
+        self.pending = False
+        self.reply = {}
+        self.lost_send = False
+        self.open = self.enterContext(patch.object(cloud_workflow.os, 'startfile', create=True))
+        self.versions = self.enterContext(patch.object(cloud_workflow.local_triggers, '_query',
+                                                     side_effect=AssertionError('unexpected release lookup')))
         self.lost = False
         self.enterContext(patch.object(watch_sync,'_log_scan_cache',{}))
         self.enterContext(patch.object(watch_sync,'_stop',Event()))
@@ -54,18 +63,31 @@ class CloudMaintenanceTests(unittest.TestCase):
         return dict(ok=True, data={'message_id':'om_private'})
 
     def call(self, args, stdin):
-        meta = dict(projectId='dept', threadId='thread', latestRunId='turn', providerInstanceId='codex',
-                    title=self.starts[0][0][-3] if self.starts else 'seed', runCount=1,
-                    pendingRequestCount=0, model='gpt-6.3-astra', status='completed')
+        run = f'turn-{len(self.turns)}'
+        meta = dict(projectId='dept', threadId=self.thread, latestRunId=run, providerInstanceId='codex',
+                    title=self.starts[-1][0][-3] if self.starts else 'seed', runCount=len(self.turns),
+                    link=f'https://app.t3.codes/threads/{self.environment}/{self.thread}',
+                    pendingRequestCount=int(self.pending), model='gpt-6.3-astra', status='completed')
         if args[1]=='list':
             result = [meta] if self.starts else []  # an existing department without open conversations
         elif args[1]=='start':
             self.starts.append((args, stdin))
+            self.turns = [stdin]
             if self.lost:
                 raise TimeoutError()
-            result = dict(projectId='dept',threadId='thread',runId='turn')
+            result = dict(projectId='dept',threadId=self.thread,runId='turn-1')
+        elif args[1]=='send':
+            self.assertEqual(args[-2:], [self.thread, '-'])
+            self.turns.append(stdin)
+            if self.lost_send:
+                raise TimeoutError()
+            result = dict(threadId=self.thread, runId=f'turn-{len(self.turns)}', delivery='sent')
         else:
-            result = dict(thread=meta)
+            messages = []
+            if args[3] != '0':
+                messages = [dict(role='user',runId=run,text=self.turns[-1]),
+                            dict(role='assistant',runId=run,text='SPIDERFLY_RESULT ' + json.dumps(self.reply))]
+            result = dict(thread=meta, messages=messages)
         return SimpleNamespace(returncode=0,stdout=json.dumps(result))
 
     def toggle(self, enabled=True, **kwargs):
@@ -99,6 +121,205 @@ class CloudMaintenanceTests(unittest.TestCase):
 
     def start(self):
         local_dispatch.start_one(factory=lambda path:self.call)
+
+    def finish(self, **response):
+        line = next(s for s in self.turns[-1].splitlines() if s.startswith('SPIDERFLY_RESULT '))
+        self.reply = json.loads(line.removeprefix('SPIDERFLY_RESULT ')) | response
+        local_dispatch.check_threads(factory=lambda path:self.call)
+
+    def debug(self, **kwargs):
+        return self.api.post(self.url+'/debug',json=dict(job=self.job['job_uuid'],started=self.job['started'],
+                                                         revision=1) | kwargs)
+
+    def verify_and_notify(self):
+        self.finish(cause='日期重置', fix='先选商品再选日期', verification='783 条一致')
+        self.assertIn('补发一次', self.turns[-1])
+        self.finish(receipt='om_syn_test')
+        self.assertIn('仅按项目 AGENTS.md 发布', self.turns[-1])
+        self.assertEqual(self.case()['state'], 'analyzing')
+
+    def release(self, **changes):
+        version = str(uuid4())
+        item = dict(versionId=version,version=9,versionStatus='Publish',isOnlineVersion=True,
+                    appId=self.app,updateTime=db.utc_now()) | changes
+        self.versions.side_effect = None
+        self.versions.return_value = dict(items=[item])
+        self.finish(versionId=version,version=9)
+        self.versions.assert_called_once_with('console','app','versions','--app-id',self.app,'--page-size','10')
+
+    def test_manual_reuses_thread_and_returns_summary_without_cloud_rerun(self):
+        self.sync()
+        self.assertEqual(self.debug(open_only=True).status_code, 409)
+        response = self.debug()
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()['opened'])
+        self.assertEqual(self.debug().json(), response.json())
+        self.assertFalse(self.watch()['maintenance_enabled'])
+        self.assertEqual(len(self.starts), 1)
+        self.assertEqual(self.open.call_count, 2)
+        self.open.assert_called_with(f't3code://threads/{self.environment}/{self.thread}')
+        self.verify_and_notify()
+        self.release()
+        self.assertEqual(self.case()['state'], 'succeeded')
+        job = self.watch()['latest']
+        self.assertEqual(job['state'], 'failed')
+        self.assertNotIn('notice_id',job)
+        self.assertTrue(job['maintenance_succeeded'])
+        self.assertEqual(job['maintenance']['label'], '维护成功')
+        summary = self.history()[0]['maintenance']['summary']
+        self.assertEqual(summary['verification'], '783 条一致，已补发通知，v9 已发布')
+        self.assertEqual(summary['fix'], '先选商品再选日期')
+        self.assertEqual(self.history()[0]['reason'], self.job['reason'])
+        self.assertFalse(db.fetch_all('SELECT * FROM cloud_t3_grants'))
+        self.assertEqual(len(db.fetch_all("SELECT * FROM audit_logs WHERE action='cloud_debug'")), 1)
+
+    def test_manual_rejects_stale_mismatched_or_untrusted_input(self):
+        self.sync()
+        for payload in [dict(revision=2),dict(started=self.at(12)),dict(job=str(uuid4()))]:
+            self.assertEqual(self.debug(**payload).status_code,409)
+        for payload in [dict(project='bad'),dict(prompt='bad'),dict(thread='test')]:
+            self.assertEqual(self.debug(**payload).status_code,422)
+        self.f.local['can_open_local_apps']=False
+        self.assertEqual(self.debug().status_code,403)
+        self.f.local['can_open_local_apps']=True
+        self.f.user['role']='operator'
+        self.assertEqual(self.debug().status_code,403)
+        self.assertFalse(self.starts)
+
+    def test_actual_attempt_logs_and_board_summary_reach_one_named_department_thread(self):
+        self.job['reason']='商智登录已提交，等待目标自营店超时'
+        self.f.cloud.logs.return_value=[
+            dict(time=self.at(50),level='错误',text='等待店铺超时'),
+            dict(time=self.at(51),level='错误',text='token=private'),
+            dict(time=self.at(150),level='错误',text='已过期的日志')]
+        name='每日_示例自营店_商品报表同步至数仓'
+        db.execute('UPDATE automation_watches SET name=?',(name,))
+        self.queued()
+        self.analysis('ai','目标店铺等待超时')
+        self.start()
+        args, message = self.starts[0]
+        self.assertIn('商智登录已提交', message)
+        self.assertIn('目标店铺等待超时', message)
+        self.assertIn('等待店铺超时', message)
+        self.assertNotIn('private', message)
+        self.assertNotIn('已过期的日志', message)
+        self.assertIn('严禁发业务通知和发版', message)
+        self.assertEqual(args[-2],str(self.path.parent))
+        self.assertRegex(args[-3], r'^维护 \d\d-\d\d｜'+name+'$')
+        self.assertTrue(self.debug().json()['opened'])
+        self.assertEqual(len(self.starts),1)
+        self.verify_and_notify()
+        self.code.write_text('v2')
+        self.release()
+        self.assertEqual(self.case()['state'],'succeeded')
+        self.assertEqual(local_notice.deliver(self.lark),'sent')
+        self.assertIsNone(local_notice.deliver(self.lark))
+        self.job.update(started=self.at(30),ended=self.at(8))
+        self.sync()
+        self.assertTrue(self.watch()['latest']['failure_pending'])
+        self.analysis('ai','目标店铺等待超时')
+        db.execute("UPDATE cloud_t3_attempts SET first_seen=?", (self.at(32),))
+        self.start()
+        self.assertEqual(len(self.starts),2)
+        self.assertRegex(self.starts[1][0][-3], r'^维护 \d\d-\d\d \d\d:\d\d｜'+name+'$')
+        self.assertNotIn('maintenance_succeeded',self.watch()['latest'])
+
+    def test_three_repair_rounds_stop_and_reopen_original_thread(self):
+        self.queued()
+        self.start()
+        for _ in range(3):
+            self.finish(status='retry',error='报表仍为空')
+        self.assertEqual(len(self.starts),1)
+        self.assertEqual(len(self.turns),3)
+        self.assertTrue(all('静默验证' in text for text in self.turns))
+        self.assertEqual(self.case()['state'],'failed')
+        self.assertEqual(self.watch()['latest']['maintenance']['note'],'报表仍为空')
+        self.assertTrue(self.debug().json()['opened'])
+        self.assertEqual(len(self.starts),1)
+        self.assertFalse(self.versions.called)
+
+    def test_wrong_request_cannot_notify(self):
+        self.queued()
+        self.start()
+        self.finish(request='other',cause='异常',fix='修复',verification='已通过')
+        self.assertEqual(self.case()['state'],'failed')
+        self.assertEqual(len(self.turns),1)
+
+    def test_no_approval_answer_and_no_followup_after_revocation(self):
+        self.queued()
+        self.start()
+        self.pending=True
+        self.finish(cause='日期错误',fix='调整',verification='通过')
+        self.assertEqual(self.case()['state'],'uncertain')
+        self.assertEqual(len(self.turns),1)
+        self.toggle(False)
+        self.pending=False
+        self.finish(cause='日期错误',fix='调整',verification='通过')
+        self.assertEqual(len(self.turns),1)
+        self.assertEqual(self.case()['state'],'failed')
+
+    def test_ambiguous_notify_never_repeated_or_published(self):
+        self.queued()
+        self.start()
+        self.lost_send=True
+        self.finish(cause='日期错误',fix='调整',verification='通过')
+        self.assertEqual(self.case()['state'],'uncertain')
+        self.lost_send=False
+        self.finish(status='retry',error='发送结果未知')
+        self.assertEqual(self.case()['state'],'failed')
+        self.assertEqual(len(self.turns),2)
+
+    def test_old_online_version_cannot_clear_reminder(self):
+        self.queued()
+        self.start()
+        self.verify_and_notify()
+        self.release(updateTime=self.at(1000))
+        self.assertEqual(self.case()['state'],'failed')
+        self.assertNotIn('maintenance_succeeded',self.watch()['latest'])
+        self.assertEqual(len(self.turns),3)
+        self.assertIn('通知已补发', self.case()['note'])
+
+    def test_malformed_notification_ack_cannot_publish(self):
+        self.sync()
+        self.debug()
+        self.finish(cause='日期重置', fix='日期选择放到最后', verification='核对一致')
+        self.finish(receipt='发送失败')
+        self.assertEqual(self.case()['state'],'failed')
+        self.assertEqual(len(self.turns),2)
+        self.assertFalse(self.versions.called)
+
+    def test_replaying_completed_step_does_not_send_twice(self):
+        self.queued()
+        self.start()
+        stale = db.fetch_one("""SELECT r.*,c.id,c.thread_id,c.run_id,c.state,c.job FROM local_t3_runs r
+                                 JOIN repair_cases c ON c.id=r.case_id""")
+        self.finish(cause='日期重置',fix='调整顺序',verification='783 条一致')
+        messages = [dict(role='assistant', runId=stale['run_id'], text='SPIDERFLY_RESULT '+json.dumps(self.reply))]
+        cloud_workflow.finish(stale,json.loads(stale['binding']),self.call,self.thread,
+                              stale['run_id'],'completed',messages)
+        self.assertEqual(len(self.turns),2)
+        self.finish(receipt='code=0')
+        self.assertEqual(len(self.turns),3)
+        self.release()
+        self.assertEqual(self.case()['state'],'succeeded')
+
+    def test_manual_account_change_stops_at_silent_verification(self):
+        self.sync()
+        self.assertTrue(self.debug().json()['opened'])
+        db.execute("UPDATE personal_yingdao SET revision='changed'")
+        self.finish(cause='日期重置', fix='调整顺序', verification='783 条一致')
+        self.assertEqual(self.case()['state'],'failed')
+        self.assertEqual(len(self.turns),1)
+
+    def test_missing_step_id_never_recovers_a_similarly_titled_thread(self):
+        self.queued()
+        self.lost=True
+        self.start()
+        self.turns[0] = '同名对话'
+        local_dispatch.check_threads(factory=lambda path:self.call)
+        self.assertIsNone(self.case()['thread_id'])
+        self.assertEqual(self.case()['state'],'uncertain')
+        self.assertEqual(len(self.starts),1)
 
     def analysis(self, state='pending', reason=None, watch=1):
         db.execute("UPDATE failure_settings SET enabled=1")
@@ -235,6 +456,185 @@ class CloudMaintenanceTests(unittest.TestCase):
         self.assertNotIn('123456', self.case()['note'])
         self.assertNotIn('123456', db.fetch_one('SELECT body FROM repair_notices')['body'])
 
+    def test_unconfirmed_shop_login_overrides_model_flag_and_starts_one_repair(self):
+        self.job['reason'] = self.login_check
+        self.f.cloud.logs.return_value = [dict(time=self.at(50), level='错误', text=self.login_check)]
+        self.queued()
+        self.analysis()
+        self.finish_analysis('没能确认店铺登录状态', True)
+        latest = self.watch()['latest']
+        self.assertFalse(latest['failure_manual'])
+        self.assertEqual(latest['failure_reason'], self.login_check + '（没能确认店铺登录状态）')
+        self.start()
+        self.start()
+        self.assertEqual(len(self.starts), 1)
+        self.assertIn('"phase": "repair"', self.turns[0])
+        self.assertIn(latest['failure_reason'], self.turns[0])
+        self.assertIn('检查页面跳转和店铺识别', self.turns[0])
+        self.assertTrue(self.debug(open_only=True).json()['opened'])
+        self.assertFalse(db.fetch_all('SELECT * FROM repair_notices'))
+
+    def test_unconfirmed_shop_login_ignores_cached_manual_guess_on_single_debug(self):
+        self.job['reason'] = self.login_check
+        self.sync()
+        self.analysis('ai_manual', '需先登录确认身份')
+        self.assertTrue(self.debug().json()['opened'])
+        self.assertIn('"phase": "repair"', self.turns[0])
+        self.assertNotIn('需先登录确认身份', self.turns[0])
+        self.assertEqual(self.watch()['latest']['failure_reason'], self.login_check)
+        self.assertFalse(self.watch()['maintenance_enabled'])
+
+    def test_unconfirmed_login_after_analysis_deadline_still_checks_live_evidence(self):
+        self.job['reason'] = self.login_check
+        self.queued()
+        self.analysis('running')
+        self.start()
+        self.assertFalse(self.starts)
+        db.execute('UPDATE cloud_t3_attempts SET first_seen=?', (self.at(91),))
+        self.start()
+        self.assertIn('"phase": "repair"', self.turns[0])
+        self.assertIn(self.login_check, self.turns[0])
+        self.analysis('ai_manual', '需先登录确认身份')
+        self.start()
+        self.assertEqual(len(self.starts), 1)
+
+    def test_unconfirmed_login_does_not_override_real_personal_steps(self):
+        self.job['reason'] = self.login_check
+        self.queued()
+        self.analysis('ai', '没能确认店铺登录状态')
+        self.f.cloud.logs.return_value = [dict(time=self.at(50), level='信息', text='请本人扫码登录')]
+        self.start()
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertFalse(self.starts)
+
+    def test_login_checks_do_not_mask_explicit_login_or_account_failures(self):
+        for text in (self.login_check, '未能确认店铺登录状态，请先登录', '无法判断是否已登录',
+                     '登录态未确认，请先执行 Chrome 登录', '登录状态检测失败', '没能确认店铺登录状态',
+                     '登录态获取失败', '未确认用户登录状态', '登录状态未确认，请登录后重试'):
+            with self.subTest(text=text):
+                self.assertTrue(triage.cloud_route(text).login_unconfirmed)
+                self.assertEqual(triage.cloud_phase([text], []), 'repair')
+                self.assertEqual(triage.cloud_advice(text, '需先登录确认身份', True), (None, False))
+                self.assertEqual(triage.cloud_advice(text, '需本人输入验证码', False), (None, False))
+                self.assertFalse(triage.cloud_action(dict(reason=text, failure_manual=True)))
+        for instruction in ('请本人登录', '请先手动登录', '请本人在 Chrome 中登录', '请先完成身份验证',
+                            '请手动完成登录', '需要本人输入验证码', '请本人扫码',
+                            '需要人脸验证', '等待审批', '权限不足', '账号被冻结', '登录态已失效', 'HTTP 403'):
+            with self.subTest(text=instruction), self.assertRaises(triage.ManualRequired):
+                triage.cloud_phase([self.login_check + '，' + instruction], [])
+        self.assertEqual(triage.cloud_phase([self.login_check + '，等待短信验证码超时'], []), 'diagnose')
+        self.assertTrue(triage.cloud_route('请重新登录').action)
+        self.assertTrue(triage.action_for(dict(reason=self.login_check, failure_manual=True)))
+
+    def test_timeout_routes_use_the_actual_wait_and_preserve_personal_steps(self):
+        for text in ('商智登录已提交，等待目标自营店超时', '等待页面跳转超时', '等待超时', '接口响应超时',
+                     '等待报表超过120秒', '短信验证已通过，等待店铺超时', '扫码登录成功，下载超时',
+                     '验证码验证已通过，等待目标自营店超时', '登录失败：等待页面跳转超时',
+                     '短信验证码登录成功，等待报表超时'):
+            with self.subTest(text=text):
+                self.assertEqual(triage.cloud_phase([text], []), 'repair')
+        for text in ('手机验证码接收超时', '等待手机验证码超过120秒', '未找到验证码输入框',
+                     '验证码输入框未找到', '短信接收超时', '找不到短信验证码控件', '未收到短信验证码',
+                     '等待短信验证通过超时', '登录失败：验证码输入框定位失败'):
+            with self.subTest(text=text):
+                self.assertEqual(triage.cloud_phase([text], []), 'diagnose')
+        for text in ('请本人输入短信验证码', '等待本人扫码超时', '请扫描二维码完成登录', '等待滑块验证超时',
+                     '刷脸验证超时', '等待审批超时', '等待短信验证码超时，需本人输入验证码',
+                     '等待手机验证码超时，HTTP 429', '等待店铺超时，账号已冻结', '登录已过期，等待店铺超时'):
+            with self.subTest(text=text), self.assertRaises(triage.ManualRequired):
+                triage.cloud_phase([text], [])
+        self.assertTrue(triage.manual_action('等待手机验证码超过120秒'))  # Python unchanged
+
+    def test_timeout_overrides_invented_login_requirement_in_cache_and_model(self):
+        self.assertEqual(triage.cloud_advice('等待超时', '没等到报表生成', False), (None, False))
+        self.assertEqual(triage.cloud_advice('登录成功后页面跳转异常', '需要重新登录', True), (None, False))
+        for raw in ('短信未验证通过', '未验证通过', '尚未验证通过', '手机验证未通过', '未登录成功',
+                    '等待登录成功超时', '用户未扫码登录成功'):
+            with self.subTest(raw=raw):
+                self.assertFalse(triage.cloud_route(raw).verified)
+        self.job['reason'] = '商智登录已提交，等待目标自营店超时'
+        self.queued()
+        self.analysis('ai_manual', '需本人输入验证码')
+        latest = self.watch()['latest']
+        self.assertFalse(latest['failure_manual'])
+        self.assertEqual(latest['failure_reason'], self.job['reason'])
+        self.analysis()
+        self.finish_analysis('没能确认目标店铺', True)
+        self.start()
+        self.assertIn(self.job['reason'] + '（没能确认目标店铺）', self.turns[0])
+        self.assertIn('"phase": "repair"', self.turns[0])
+        self.assertFalse(self.watch()['latest']['failure_manual'])
+
+    def test_previous_code_prompt_cleared_before_shop_wait(self):
+        self.job['reason'] = '等待目标店铺超时'
+        self.f.cloud.logs.return_value = [
+            dict(time=self.at(46), level='错误', text=self.job['reason']),
+            dict(time=self.at(52), level='信息', text='短信验证已通过'),
+            dict(time=self.at(58), level='错误', text='请本人输入验证码'),
+            dict(time=self.at(65), level='错误', text='短信验证码为123456')]
+        self.queued()
+        self.start()
+        self.assertIn('"phase": "repair"', self.turns[0])
+        self.assertNotIn('123456', self.turns[0])
+
+    def test_sms_diagnosis_persists_and_never_counts_as_business_verification(self):
+        self.job['reason'] = '等待手机验证码超过120秒'
+        self.queued()
+        self.analysis()
+        self.finish_analysis('程序没等到验证码', False)
+        self.start()
+        self.assertIn('等待手机验证码超过120秒（程序没等到验证码）', self.turns[0])
+        self.assertIn('只读排查', self.turns[0])
+        self.assertIn('禁止操作浏览器', self.turns[0])
+        self.assertNotIn('静默重跑本次业务', self.turns[0])
+        binding = json.loads(db.fetch_one('SELECT binding FROM local_t3_runs')['binding'])
+        self.assertEqual(binding['workflow']['phase'], 'diagnose')
+        self.finish(cause='程序没等到验证码', fix='调整定位', verification='自报通过')
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertIn('未重跑', self.case()['note'])
+        self.assertEqual(len(self.turns), 1)
+        self.versions.assert_not_called()
+
+    def test_code_locator_in_current_log_cannot_retry_or_send(self):
+        self.job['reason'] = '页面等待超时'
+        self.f.cloud.logs.return_value = [dict(time=self.at(50),level='错误',text='验证码输入框未找到')]
+        self.sync()
+        self.assertTrue(self.debug().json()['opened'])
+        self.assertIn('"phase": "diagnose"', self.turns[0])
+        self.finish(status='retry', error='定位仍有问题')
+        self.assertEqual(len(self.turns), 1)
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertFalse(self.sent)
+        self.versions.assert_not_called()
+
+    def test_verification_found_in_thread_returns_to_original_analysis(self):
+        self.job['reason'] = '等待目标店铺超时'
+        self.queued()
+        self.start()
+        self.finish(status='retry', error='短信接收超时')
+        self.assertIn('"phase": "diagnose"', self.turns[-1])
+        self.finish(status='manual', error='页面明确要求本人输入短信验证码')
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertTrue(self.watch()['latest']['maintenance']['has_thread'])
+        self.assertTrue(self.debug(open_only=True).json()['opened'])
+        self.start()
+        self.assertEqual(len(self.starts), 1)
+        self.assertEqual(len(self.turns), 2)
+        self.assertEqual([r['event'] for r in db.fetch_all('SELECT event FROM repair_notices')], ['attention'])
+        self.versions.assert_not_called()
+
+    def test_explicit_verification_in_latest_logs_overrides_ordinary_timeout(self):
+        self.job['reason'] = '等待目标店铺超时'
+        self.queued()
+        self.f.cloud.logs.return_value = [
+            dict(time=self.at(45),level='错误',text=self.job['reason']),
+            dict(time=self.at(49),level='信息',text='请本人扫码登录')]
+        self.start()
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertFalse(self.starts)
+        for secret in ('验证码为123456', '验证码 123456', '123456 是您的验证码', '短信动态码是123456'):
+            self.assertEqual(triage.clean(secret), '')
+
     def test_only_explicit_local_admin_opt_in_without_backfill(self):
         self.assertEqual(self.f.toggle(),200)
         self.sync()
@@ -280,11 +680,13 @@ class CloudMaintenanceTests(unittest.TestCase):
         self.assertIn('导出文件缺少数据',self.starts[0][1])
         self.assertEqual(self.starts[0][0][-2],str(self.path.parent))
         self.assertTrue(self.watch()['latest']['maintenance']['busy'])
-        local_dispatch.check_threads(factory=lambda path:self.call)
-        self.assertEqual(self.case()['state'],'review')
-        self.assertEqual(self.case()['thread_id'],'thread')
+        self.finish(cause='日期错误',fix='调整',verification='通过')
+        self.assertEqual(self.case()['state'],'analyzing')
+        self.assertEqual(self.case()['thread_id'],self.thread)
+        self.assertEqual(len(self.turns), 2)
         self.assertEqual(self.toggle(False).status_code,200)
-        self.assertEqual(self.case()['state'],'stale')
+        self.finish(receipt='om_test')
+        self.assertEqual(self.case()['state'],'failed')
         self.assertEqual(self.api.post(self.url+'/manual-check', json=payload).status_code,200)
         self.assertIsNone(local_notice.deliver(self.lark))
 
@@ -377,9 +779,14 @@ class CloudMaintenanceTests(unittest.TestCase):
         self.assertNotIn('maintenance', self.history()[0])
         db.execute('UPDATE repair_cases SET created=?',(self.at(901),))
         local_guard.sweep()
+        self.assertEqual(self.case()['state'],'analyzing')
+        db.execute('UPDATE repair_cases SET created=?',(self.at(3601),))
+        local_guard.sweep()
         self.assertEqual(self.case()['state'],'failed')
         original = self.history()[0]
-        self.assertEqual(original['maintenance'], {'label': '失败'})
+        self.assertEqual(original['maintenance']['label'], '失败')
+        self.assertTrue(original['maintenance']['has_thread'])
+        self.assertIn('60 分钟', original['maintenance']['note'])
         self.assertEqual(original['reason'], self.job['reason'])
         self.assertTrue(self.watch()['latest']['maintenance']['busy'])
         local_dispatch.check_threads(overdue=True, factory=lambda path:self.call)
@@ -393,6 +800,8 @@ class CloudMaintenanceTests(unittest.TestCase):
 
     def review_report(self):
         self.queued()
+        # Existing pre-upgrade cases still consume independent CloudReport files.
+        db.execute("UPDATE local_t3_runs SET binding=json_remove(binding,'$.workflow','$.title')")
         self.start()
         local_dispatch.check_threads(factory=lambda path:self.call)
         self.assertEqual(self.case()['state'],'review')

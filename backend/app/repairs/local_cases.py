@@ -193,7 +193,8 @@ def offer(conn, kind, run):
 def status(conn, kind, run):
     if not db.table_exists(conn, 'local_t3_runs'):
         return None
-    row = conn.execute("""SELECT c.state,c.note,c.id,c.thread_id,r.thread_pending FROM local_t3_runs r
+    row = conn.execute("""SELECT c.state,c.note,c.id,c.thread_id,r.thread_pending,
+        json_extract(r.binding,'$.title') AS title FROM local_t3_runs r
         LEFT JOIN repair_cases c ON r.case_id=c.id WHERE r.kind=? AND r.run=?""", (kind, run)).fetchone()
     if not row:
         return None
@@ -205,7 +206,8 @@ def status(conn, kind, run):
                   or (state == 'failed' and (row['thread_id'] or row['thread_pending'])))
     status = dict(label=labels.get(state, '待核对维护状态'),
                 note=row['note'] if state in ('human','uncertain','banned','review','failed','stale') else '',
-                title='自动修复 ' + row['id'] if show_title else '')
+                title=(row['title'] or '自动修复 ' + row['id']) if show_title else '')
     if kind == 'cloud':
+        status['has_thread'] = bool(row['thread_id'])
         status['busy'] = bool(row['thread_pending'] or state in ('queued','analyzing','uncertain','review'))
     return status

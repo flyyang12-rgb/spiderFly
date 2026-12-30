@@ -318,6 +318,14 @@ def watch_rows(owner):
                 if plan:
                     plan["failures"] += 1
         failure_reason.attach(conn, latest, "cloud")
+        # Keep the console's failed state and raw logs. Only this exact attempt is resolved.
+        for job in latest:
+            if job['state'] == 'failed' and conn.execute("""SELECT 1 FROM cloud_t3_attempts a
+                JOIN repair_cases c ON c.id=a.case_id JOIN local_t3_runs r ON r.case_id=c.id
+                WHERE a.app_uuid=? AND a.job_uuid=? AND a.started=? AND r.task_id=?
+                AND c.owner=? AND c.state='succeeded' AND r.finished IS NOT NULL AND r.evidence IS NOT NULL""",
+                (watches[job['watch_id']]['app_uuid'], job['job_uuid'], job['started'], job['watch_id'], owner)).fetchone():
+                job['maintenance_succeeded'] = True
         repair_observation.attach(conn, owner, watches, latest)
     return rows
 

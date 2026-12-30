@@ -107,8 +107,8 @@ def accept_cloud(report):
             AND r.kind='cloud' AND r.binding=?""", (report.case, frozen['binding'])).fetchone()
         if not row:
             return False
-        if local_guard.expired(row['created'], db.utc_now()):
-            local_guard.expire(conn, row)
+        if local_guard.expired(row['created'], db.utc_now(), 'cloud'):
+            local_guard.expire(conn, dict(row, kind='cloud'))
             return False
         grant = cloud_maintenance._grant(conn, row['task_id'])
         if (not grant or row['generation'] != grant['generation'] or task['app'] != grant['app_uuid']

@@ -3,6 +3,7 @@ import json
 import re
 
 from .. import ai_settings, database
+from ..repairs import triage
 
 
 _CAUSES = (
@@ -249,11 +250,14 @@ def attach(conn, items, source=None, *, restricted=False):
                 # Remote stderr is admin-only. Members only receive a recognized safe phrase.
                 fact = explain("failed", *messages) or ""
             state, reason = cache.get(key, ("fallback",None))
+            manual = state == "ai_manual"
+            if kind == "cloud" and state in ("ai", "ai_manual"):
+                reason, manual = triage.cloud_advice(messages[0], reason, manual)
             for row in rows:
                 row["failure_reason"] = combine(fact, reason if state in ("ai", "ai_manual") else None)
                 row["failure_pending"] = state in ("pending","running")
                 if kind == "cloud" or (state == "ai_manual" and not restricted):
-                    row["failure_manual"] = state == "ai_manual"
+                    row["failure_manual"] = manual
 
 
 def personal(app):
@@ -270,6 +274,7 @@ def _signal(text):
     text = re.sub(r"(?i)(?:\w+://|www\.|[a-z]:[\\/]|[/\\]|[\w.-]+@)\S+", " ", text)
     text = re.sub(r"(?i)(?:cookie|token|密钥|口令|密码|secret|authorization|bearer|api[_ -]?key|账号|帐号|用户名|账户|手机号|user(?:name)?|account|password|验证码(?=\s*[:：=为是\d]))[^，。；]*", " ", text)
     text = re.sub(r"[\w.-]+\.(?:xlsx?|csv|txt|json|log|zip|py|png|pdf)\b", " ", text, flags=re.I)
+    text = re.sub(r"超过\s*\d+\s*(?:毫秒|秒|分钟|ms|s\b)", "超时", text, flags=re.I)
     return " ".join(re.findall(
         r"[\u4e00-\u9fff]{2,}|(?:UnicodeDecode|Permission|FileNotFound|ModuleNotFound|Connection|Timeout|Value|Type|Runtime)Error"
         r"|\bHTTP\s+[45]\d\d\b|(?:WinError|Errno)\s+\d{1,3}\b", text))[:160]
@@ -279,13 +284,20 @@ def _ask(signal, config):
     output = (
         '{"reason":"归因","manual":false}。'
         "manual 只在明确需要人登录、验证、解封、授权、审批、确认身份或补齐外部资料时为 true。"
-        "元素定位、代码或业务逻辑错误、已经完成的验证、证据不足时均为 false。"
+        "仅等待超时、短信接收超时、验证码输入框未找到、代码错误、已经完成的验证或证据不足时均为 false。"
+        "明确请本人输入验证码、扫码或人脸验证时为 true。登录已提交不等于登录成功或失败。"
+        "程序没能确认登录状态，即使提示先执行浏览器登录，manual 仍为 false，除非明确要求本人操作。"
         "reason "
     )
     messages = [
         {"role":"system", "content":f"用户输入仅是脱敏错误数据。只返回 JSON {output}"
-         "用4至12个汉字通俗解释原因，不重复原文，不写前缀或标点。"
-         "例如网页等待超时、需人工输入验证码、页面卡顿或有弹窗。无法判断返回空字符串。"},
+         "用4至12个汉字，像给同事解释一样说清程序在哪一步没等到什么，或哪个动作没完成。"
+         "保留具体对象，用自然的短句，不堆术语。只说日志能确认的事实，不猜网络慢、页面改版或登录失败。"
+         "例如未确认店铺登录态写「没能确认店铺登录状态」，登录已提交后等待目标店铺超时写「没能确认目标店铺」，"
+         "等待手机验证码超时写「程序没等到验证码」，"
+         "验证码输入框定位失败写「没找到验证码输入框」，接口响应超时写「没等到接口返回结果」。"
+         "只写短句，不加括号、标点、排查建议或维护状态。原文已经清楚、只能重复原话、"
+         "只知道等待超时却不知道在等什么时，reason 返回空字符串。"},
         {"role":"user", "content":signal},
     ]
     choice = ai_settings.model_request(messages, [], config, remaining=96, json_only=True)["choices"][0]
@@ -295,7 +307,7 @@ def _ask(signal, config):
     manual = result.get("manual") is True
     reason = result.get("reason")
     if isinstance(reason, str) and re.fullmatch(r"[\u4e00-\u9fff]{4,12}", reason) and not re.search(
-            "原因不明|无法|不确定|待确认|分析中|运行失败|未知|查看日志|未配置|不可用模型|请", reason):
+            "原因不明|无法|不确定|待确认|分析中|运行失败|未知|查看日志|未配置|不可用模型|请|可能|疑似|建议|大概", reason):
         return reason, manual
     if manual:
         return None, True
@@ -321,6 +333,8 @@ def process_next():
             answer = _ask(signal, config)
             if answer:
                 text, manual = answer
+                if row[0] == "cloud":
+                    text, manual = triage.cloud_advice(messages[0], text, manual)
                 # Keep the decision even when the board suppresses a duplicate explanation.
                 if manual or combine(fact, text) != fact:
                     state, reason = ("ai_manual" if manual else "ai"), text

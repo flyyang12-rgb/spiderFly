@@ -97,7 +97,8 @@ function showCreated() {
       v-model:page="page" v-model:ascending="ascending" :rows="visible"
       label="影刀看板" name-label="应用名称" machine-label="调度机器">
       <template #default="{ rows: pageRows }">
-        <tr v-for="row in pageRows" :key="row.key" class="auto-line auto-row" :class="{ abnormal: row.today.issue }" :aria-label="row.name">
+        <tr v-for="row in pageRows" :key="row.key" class="auto-line auto-row"
+          :class="{ abnormal: row.today.issue && !row.today.maintaining }" :aria-label="row.name">
           <td class="trigger-cell"><time :datetime="row.clock || undefined" :title="row.time ? '最近运行 ' + timeText(row.time, true) : row.schedule">{{ row.schedule }}</time></td>
           <th scope="row" class="task-name-cell">
             <button class="auto-title" :title="row.name" @click="dialogs.open(row.key, row.today.job || '')">

@@ -104,6 +104,24 @@ class ManualCheck(Fields):
     started: str = Field(min_length=1, max_length=50)
 
 
+class DebugRequest(ManualCheck):
+    revision: int = Field(ge=1, strict=True)
+    open_only: bool = Field(default=False, strict=True)
+
+
+@router.post('/{watch_id}/maintenance/debug')
+def debug_maintenance(watch_id: int, body: DebugRequest, request: Request, user=Depends(owner)):
+    if user.get('role') != 'super_admin' or not viewer(request)['can_open_local_apps']:
+        raise HTTPException(403, '请由超级管理员在主控电脑上操作')
+
+    def audit(conn):
+        security.write_audit(request, user, 'cloud_debug', target_type='automation_watch',
+                             target_id=watch_id, summary='手动发起本次影刀维护', conn=conn)
+
+    return cloud_maintenance.debug(user['id'], watch_id, body.revision, str(body.job), body.started,
+                                   audit, open_only=body.open_only)
+
+
 @router.post('/{watch_id}/maintenance/manual-check')
 def manual_check(watch_id: int, body: ManualCheck, user=Depends(owner)):
     with db.connection() as conn:
