@@ -51,8 +51,9 @@ class FailureReasonTests(unittest.TestCase):
                '验证码=839203 cookie:密文；token=secret；密钥 abc；用户@private.org')
         self.assertEqual(reasons._signal(raw), "点击日期框后 秒内未展开日历")
         with patch.object(reasons.ai_settings, "model_request") as request:
-            for text in ("太短", "网页等待超时。", "未配置API", "原因不明", "一二三四五六七八九十甲乙丙",
-                         "可能是网络慢", "疑似页面改版", "建议重新登录"):
+            for text in ("太短", "网页等待超时。", "未配置API", "原因不明", "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸一二三四五",
+                         "可能是网络慢", "疑似页面改版", "建议重新登录", "请重新提交请求",
+                         "检查一次，检查两次，检查三次", "没有读到数据，"):
                 request.return_value = {"choices":[{"finish_reason":"stop","message":{"content":
                     '{"reason":"'+text+'"}'}}]}
                 self.assertIsNone(reasons._ask("报表没有刷新", {}))
@@ -65,12 +66,62 @@ class FailureReasonTests(unittest.TestCase):
                 '{"reason":"程序没等到验证码","manual":false}'}}]}
             self.assertEqual(reasons._ask(signal, {}), ("程序没等到验证码", False))
             prompt = request.call_args.args[0][0]["content"]
-            for phrase in ("4至12个汉字", "同事", "没能确认目标店铺", "没找到验证码输入框",
+            for phrase in ("4至24个汉字", "同事", "不能把没拿到结果说成结果为空", "没能确认目标店铺", "没找到验证码输入框",
                            "没能确认店铺登录状态", "manual 仍为 false", "空字符串"):
                 self.assertIn(phrase, prompt)
         fact = "商智登录已提交，等待目标自营店超时"
         self.assertEqual(reasons.combine(fact, "没能确认目标店铺"), fact + "（没能确认目标店铺）")
         self.assertEqual(reasons.combine("等待超时", ""), "等待超时")
+
+    def test_explanation_can_translate_a_code_in_one_sentence(self):
+        reason = "请求太频繁，对方暂时不再接收"
+        with patch.object(reasons.ai_settings, "model_request") as request:
+            request.return_value = {"choices": [{"finish_reason": "stop", "message": {
+                "content": '{"reason":"' + reason + '","manual":false}'}}]}
+            self.assertEqual(reasons._ask("HTTP 429", {}), (reason, False))
+
+    def test_report_wait_uses_observed_step_even_with_old_ai_cache(self):
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute("CREATE TABLE failure_settings(enabled)")
+        conn.execute("INSERT INTO failure_settings VALUES(1)")
+        conn.execute("CREATE TABLE failure_reasons(source,run_id,state,reason)")
+        conn.execute("INSERT INTO failure_reasons VALUES('cloud','8:j','ai','没等到商品效果报表生成')")
+        prefix = "【日报】任务失败，在【Kuaiche_Report】中第42行：出错："
+        fact = "2026-01-02 商品效果报表等待生成超时，已检查 3 次"
+        raw = prefix + fact
+        item = dict(watch_id=8, job_uuid="j", state="failed", reason=raw)
+        reasons.attach(conn, [item], "cloud")
+        self.assertEqual(item["reason"], raw)
+        self.assertEqual(item["failure_detail"]["day"], "2026-01-02")
+        self.assertEqual(item["failure_reason"], fact +
+                         "（下载管理里没找到可用的新报表，这不代表当天没数据）")
+        self.assertFalse(reasons.triage.cloud_action(item))
+        for text in (fact, raw.replace("01-02", "02-31"), raw + "，HTTP 503", raw + "，需要本人扫码"):
+            self.assertIsNone(reasons._cloud_detail(text, reasons.extract(text)))
+
+    def test_daily_report_preserves_flow_numbers_for_debug_and_separates_causes(self):
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute("CREATE TABLE failure_settings(enabled)")
+        conn.execute("INSERT INTO failure_settings VALUES(1)")
+        conn.execute("CREATE TABLE failure_reasons(source,run_id,state,reason)")
+        conn.execute("INSERT INTO failure_reasons VALUES('cloud','7:j','ai','没能确认店铺登录状态')")
+        prefix = "【日报】任务失败，在【JD_Daily_Runner】中第45行：出错："
+        fact = "2026-01-02 10 关键词详情:部分数据未入库；16 店铺词下商品：请检查登录和权限"
+        item = dict(watch_id=7, job_uuid="j", state="failed", reason=prefix + fact)
+        reasons.attach(conn, [item], "cloud")
+        self.assertEqual(item["failure_reason"], fact)
+        self.assertEqual(item["failure_detail"], dict(day="2026-01-02", steps=[
+            dict(label="关键词详情", message="部分数据未入库"),
+            dict(label="店铺词下商品", message="请确认账号已登录，并有权查看这张报表"),
+        ]))
+        self.assertFalse(reasons.triage.cloud_action(item))
+        for text in (fact + "；网页关闭失败", fact + "；17 新步骤：", "2026-01-02 10:30 查询超时"):
+            self.assertIsNone(reasons._cloud_detail(prefix + text, text))
+        self.assertIsNone(reasons._cloud_detail(fact, fact))
 
     def test_no_key_and_batch(self):
         import sqlite3

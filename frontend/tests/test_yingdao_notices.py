@@ -65,20 +65,24 @@ def check(browser, url, password, client):
     heading = maintenance.get_by_text('自动维护', exact=True)
     records = drawer.get_by_role('heading', name='今日运行记录')
     expect(analysis).to_be_visible()
+    expect(drawer.locator('.failure-reason time')).to_have_count(0)
     assert analysis.bounding_box()['y'] < heading.bounding_box()['y'] < records.bounding_box()['y']
     assert abs(heading.bounding_box()['x'] - records.bounding_box()['x']) < 1
     style = 'el => {const s=getComputedStyle(el); return [s.color,s.fontSize,s.fontWeight]}'
     assert heading.evaluate(style) == records.evaluate(style)
     switch = page.get_by_role('switch', name='自动维护')
 
+    def layout(*elements):
+        # Read one layout after the resize. Separate calls can straddle the mobile breakpoint.
+        return page.evaluate("""async nodes => {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+            return nodes.map(node => node.getBoundingClientRect().toJSON())
+        }""", [el.element_handle() for el in elements])
+
     def check_status(label):
         status = maintenance.get_by_role('status')
         expect(status).to_have_text(label, timeout=23000)
-        # Read one layout after the resize. Separate calls can straddle the mobile breakpoint.
-        boxes = page.evaluate("""async nodes => {
-            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-            return nodes.map(node => node.getBoundingClientRect().toJSON())
-        }""", [el.element_handle() for el in (heading, status, switch, records)])
+        boxes = layout(heading, status, switch, records)
         record = boxes.pop()
         centers = [box['y'] + box['height'] / 2 for box in boxes]
         assert max(centers) - min(centers) < 1, boxes
@@ -101,8 +105,11 @@ def check(browser, url, password, client):
     debug.click()
     expect(debug).to_be_enabled()
     assert clicks == [expected]
-    # Change only the maintenance result, without a new console sync or a page reload.
+    # Refresh the analysis and maintenance status independently without reloading the page.
     result = dict(label='T3 排错中', busy=True, has_thread=True)
+
+    report = "【日报】任务失败，在【Kuaiche_Report】中第42行：出错：2026-01-02 商品效果报表等待生成超时，已检查 6 次"
+    database.execute("UPDATE automation_jobs SET reason=? WHERE job_uuid=?", (report, job))
 
     def show_result(route):
         response = route.fetch()
@@ -118,6 +125,44 @@ def check(browser, url, password, client):
     refresh = "document.dispatchEvent(new Event('visibilitychange'))"
     page.evaluate(refresh)
     check_status('维护中')
+    business_day = drawer.locator('.failure-reason time')
+    expect(business_day).to_have_text('业务日期 2026-01-02')
+    expect(business_error).to_have_text('等待商品效果报表超时，已检查 6 次（下载管理里没找到可用的新报表，这不代表当天没数据）')
+    expect(business_error.locator('small')).to_have_count(1)
+    for width in (1280, 390, 320):
+        page.set_viewport_size({'width': width, 'height': 840})
+        assert drawer.evaluate('el => el.scrollWidth <= el.clientWidth')
+        title, date_box, message = layout(analysis, business_day, business_error)
+        assert title['x'] + title['width'] <= date_box['x'] and abs(title['y']-date_box['y']) < 2
+        assert message['y'] >= title['y'] + title['height'] and abs(message['x']-title['x']) < 1
+    page.set_viewport_size({'width': 1280, 'height': 840})
+    daily = ("【日报】任务失败，在【JD_Daily_Runner】中第45行：出错："
+             "2026-01-03 10 关键词详情:部分数据未入库；16 店铺词下商品:请检查登录和权限")
+    database.execute("UPDATE automation_jobs SET reason=? WHERE job_uuid=?", (daily, job))
+    database.execute("UPDATE automation_watches SET tables_json=? WHERE id=?",
+                     ('["daily_a","daily_b","daily_c","daily_d"]', watch))
+    page.evaluate(refresh)
+    expect(business_day).to_have_text('业务日期 2026-01-03', timeout=23000)
+    steps = drawer.locator('.failure-reason dl')
+    expect(steps.locator('dt')).to_have_text(['关键词详情', '店铺词下商品'])
+    expect(steps.locator('dd')).to_have_text(['部分数据未入库', '请确认账号已登录，并有权查看这张报表'])
+    expect(steps).to_have_attribute('title', daily.split('出错：')[1])
+    expect(business_error).to_have_count(0)
+    tables = drawer.locator('.related-tables')
+    expand = tables.locator('summary')
+    expect(expand).to_have_text('共 4 张表')
+    expect(tables.get_by_text('daily_d')).to_be_hidden()
+    expand.click()
+    expect(tables.get_by_text('daily_d')).to_be_visible()
+    expand.press('Enter')
+    expect(tables.get_by_text('daily_d')).to_be_hidden()
+    page.set_viewport_size({'width': 320, 'height': 840})
+    assert drawer.evaluate('el => el.scrollWidth <= el.clientWidth')
+    page.set_viewport_size({'width': 1280, 'height': 840})
+    database.execute("UPDATE automation_jobs SET reason=? WHERE job_uuid=?", (original_error, job))
+    page.evaluate(refresh)
+    expect(business_error).to_have_text(original_error, timeout=23000)
+    expect(business_day).to_have_count(0)
     timeline = drawer.get_by_role('button', name='今日运行记录')
     expect(timeline).to_have_attribute('aria-expanded', 'false')
     expect(drawer).not_to_contain_text('今日失败')

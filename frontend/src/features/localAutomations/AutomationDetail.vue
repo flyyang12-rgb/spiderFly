@@ -391,7 +391,13 @@ onBeforeUnmount(() => {
         <dt>日志来源</dt>
         <dd>{{ personal ? '当前电脑的影刀客户端' : '影刀控制台' }}<template v-if="watchItem.synced_at"> · {{ compactTime(watchItem.synced_at, { showToday: false }) }} 同步</template></dd>
         <dt>关联数据表</dt>
-        <dd v-if="watchItem.tables.length" class="related-tables" :title="watchItem.tables.join('、')">{{ tableLabel(watchItem.tables) }}</dd>
+        <dd v-if="watchItem.tables.length > 3" class="related-tables">
+          <details :key="watchItem.app_uuid">
+            <summary>共 {{ watchItem.tables.length }} 张表</summary>
+            <div v-for="table in watchItem.tables" :key="table" :title="table">{{ tableLabel(table) }}</div>
+          </details>
+        </dd>
+        <dd v-else-if="watchItem.tables.length" class="related-tables" :title="watchItem.tables.join('、')">{{ tableLabel(watchItem.tables) }}</dd>
         <dd v-else class="meta-empty">-</dd>
         <dt>项目目录</dt>
         <dd v-if="projectName && row.link.url" class="project-name">
@@ -407,8 +413,8 @@ onBeforeUnmount(() => {
         <p v-if="watchItem.plan_error">{{ watchItem.plan_error }}</p>
       </details>
       <IssueResolutionBanner :entry="row.today" :name="row.name" />
-      <FailureAdvice v-if="watchItem && row.today.issue" :reason="initialAnalysis"
-        :pending="watchItem.latest?.failure_pending" />
+      <FailureAdvice v-if="watchItem && row.today.issue" watch-layout :reason="initialAnalysis"
+        :detail="watchItem.latest?.failure_detail" :pending="watchItem.latest?.failure_pending" />
       <p v-else-if="!badge && row.state.hint && (!row.time || row.today.time) && (!watchItem || !row.today.issueRunKey || row.state.kind !== 'failed')"
         class="hint" :class="{danger:row.today.issue}">{{ row.state.hint }}</p>
       <RepairObservation v-if="canConfigure || showRetry || badge"
@@ -579,6 +585,9 @@ footer .danger:not(.unfollow):hover:not(:disabled){background:var(--coral-soft);
 .meta-project-link:hover{text-decoration:underline;text-underline-offset:3px}
 .meta-project-link svg{width:15px;height:15px;flex:none}
 .related-tables{font-family:Consolas,"SFMono-Regular",monospace;font-size:13px;color:#2a4034}
+.related-tables summary{cursor:pointer;color:var(--brand-strong);font-family:var(--font-sans, sans-serif);font-size:13.5px}
+.related-tables details[open] summary{margin-bottom:6px}
+.related-tables details div{user-select:all}
 .drawer-body{padding:20px 24px 24px;min-height:0;overflow:auto;overflow-wrap:anywhere}
 h2{font-size:var(--workspace-item-title);margin:0;overflow-wrap:anywhere}
 .section-heading{margin:16px 0 0;border-top:1px solid var(--border-soft);font-size:14.5px;font-weight:600;line-height:1.45;color:#1c3327}

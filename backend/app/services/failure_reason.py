@@ -1,6 +1,7 @@
-"""Extract facts locally. Only the background worker may add a short interpretation."""
+"""Extract observed steps locally. Only the background worker may query a model."""
 import json
 import re
+from datetime import date
 
 from .. import ai_settings, database
 from ..repairs import triage
@@ -118,6 +119,38 @@ def combine(fact, reason):
     if not inner or inner in outer:
         return fact
     return f"{fact}（{reason}）"
+
+
+def _cloud_detail(raw, fact):
+    """Only known report formats identify a business day. Keep the original for T3."""
+    day, _, message = fact.partition(" ")
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", day):
+        return None
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return None
+    if "【Kuaiche_Report】" in (raw or ""):
+        # select_new times out both on no match and on a row that is not ready.
+        match = re.fullmatch(r"商品效果报表等待生成超时[，,]\s*已检查\s*(\d+)\s*次", message)
+        if match:
+            return dict(day=day, message=f"等待商品效果报表超时，已检查 {match[1]} 次",
+                        note="下载管理里没找到可用的新报表，这不代表当天没数据")
+    if "【JD_Daily_Runner】" in (raw or ""):
+        # _daily_summary joins numbered flows. One diagnosis cannot cover them all.
+        steps = []
+        for part in re.split(r"[；;]", message):
+            step = re.fullmatch(r"\s*\d{2}\s+([^:：]+)[:：](.+)", part)
+            if not step:
+                return None
+            label, hint = (v.strip() for v in step.groups())
+            if not label or not hint:
+                return None
+            if hint == "请检查登录和权限":
+                hint = "请确认账号已登录，并有权查看这张报表"
+            steps.append(dict(label=label, message=hint))
+        return dict(day=day, steps=steps)
+    return None
 
 
 def _config():
@@ -253,8 +286,13 @@ def attach(conn, items, source=None, *, restricted=False):
             manual = state == "ai_manual"
             if kind == "cloud" and state in ("ai", "ai_manual"):
                 reason, manual = triage.cloud_advice(messages[0], reason, manual)
+            # Apply the known meaning on read too, including previously cached paraphrases.
+            detail = _cloud_detail(messages[0], fact) if kind == "cloud" else None
+            explanation = reason if state in ("ai", "ai_manual") else None
             for row in rows:
-                row["failure_reason"] = combine(fact, reason if state in ("ai", "ai_manual") else None)
+                if detail:
+                    row["failure_detail"] = detail
+                row["failure_reason"] = combine(fact, detail.get("note") if detail else explanation)
                 row["failure_pending"] = state in ("pending","running")
                 if kind == "cloud" or (state == "ai_manual" and not restricted):
                     row["failure_manual"] = manual
@@ -291,13 +329,15 @@ def _ask(signal, config):
     )
     messages = [
         {"role":"system", "content":f"用户输入仅是脱敏错误数据。只返回 JSON {output}"
-         "用4至12个汉字，像给同事解释一样说清程序在哪一步没等到什么，或哪个动作没完成。"
-         "保留具体对象，用自然的短句，不堆术语。只说日志能确认的事实，不猜网络慢、页面改版或登录失败。"
-         "例如未确认店铺登录态写「没能确认店铺登录状态」，登录已提交后等待目标店铺超时写「没能确认目标店铺」，"
-         "等待手机验证码超时写「程序没等到验证码」，"
-         "验证码输入框定位失败写「没找到验证码输入框」，接口响应超时写「没等到接口返回结果」。"
-         "只写短句，不加括号、标点、排查建议或维护状态。原文已经清楚、只能重复原话、"
-         "只知道等待超时却不知道在等什么时，reason 返回空字符串。"},
+         "会放在错误原句的括号里。像给同事解释一样，补一句原文没说清的含义。"
+         "用4至24个汉字，最多一个中文逗号。优先解释错误码或专业词，再说明对这一步的影响。"
+         "例如 HTTP 429 写「请求太频繁，对方暂时不再接收」，UnicodeDecodeError 写「程序没能按指定编码读出文字」。"
+         "未确认登录态可说「没能确认店铺登录状态」，登录后等目标店铺超时可说「没能确认目标店铺」。"
+         "验证码控件定位失败可说「没找到验证码输入框」，不能说验证码错了。"
+         "只依据给出的事实。报表等待超时不等于接口出错、生成失败或当天没数据，不能把没拿到结果说成结果为空。"
+         "同一条日志里多项报错不能共用一个原因。提醒核对登录和权限不表示登录已失效或权限不足。"
+         "不猜原因，不列可能性，不写排查建议或维护状态。不要加括号、句号。"
+         "原句已经清楚、只能换个说法重复原文或只知道等待超时时，reason 返回空字符串。"},
         {"role":"user", "content":signal},
     ]
     choice = ai_settings.model_request(messages, [], config, remaining=96, json_only=True)["choices"][0]
@@ -306,8 +346,10 @@ def _ask(signal, config):
     result = json.loads(choice["message"]["content"])
     manual = result.get("manual") is True
     reason = result.get("reason")
-    if isinstance(reason, str) and re.fullmatch(r"[\u4e00-\u9fff]{4,12}", reason) and not re.search(
-            "原因不明|无法|不确定|待确认|分析中|运行失败|未知|查看日志|未配置|不可用模型|请|可能|疑似|建议|大概", reason):
+    if (isinstance(reason, str) and 4 <= len(reason.replace("，", "")) <= 24
+            and re.fullmatch(r"[\u4e00-\u9fff]+(?:，[\u4e00-\u9fff]+)?", reason)
+            and not re.search("原因不明|无法|不确定|待确认|分析中|运行失败|未知|查看日志|未配置|不可用模型|"
+                              "请(?!求)|可能|疑似|建议|大概", reason)):
         return reason, manual
     if manual:
         return None, True
@@ -329,7 +371,8 @@ def process_next():
         config = _config()
         fact = extract(*messages)
         signal = _signal(fact)
-        if config and signal:
+        known = row[0] == "cloud" and messages and _cloud_detail(messages[0], fact)
+        if config and signal and not known:
             answer = _ask(signal, config)
             if answer:
                 text, manual = answer
