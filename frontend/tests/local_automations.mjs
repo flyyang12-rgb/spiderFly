@@ -24,7 +24,7 @@ try {
         header + '\n日志：\n' + details.excerpt)
     }
   })
-  const { watchDebugDetails, maintenanceRows, maintenanceBadge, maintenanceAnalysis, watchRow } =
+  const { watchDebugDetails, maintenanceRows, maintenanceBadge, maintenanceNote, watchRow } =
     await server.ssrLoadModule('/src/features/localAutomations/watches.js')
   const { automationEntry } = await server.ssrLoadModule('/src/lib/today.js')
   await test('云维护只消除已成功的异常提醒，保留失败日志与新一轮异常', () => {
@@ -51,36 +51,44 @@ try {
     const login = { label: '需人工处理', note: '请重新登录', busy: false }
     assert.equal(maintenanceBadge(waiting.label), null)
     assert.equal(maintenanceBadge(login.label), null)
-    assert.equal(maintenanceAnalysis('尚未获取报表', waiting), '尚未获取报表')
-    assert.equal(maintenanceAnalysis('登录已过期', login), '登录已过期。请重新登录')
-    assert.equal(maintenanceAnalysis('登录已过期，请重新登录', login), '登录已过期，请重新登录')
+    assert.equal(maintenanceNote('尚未获取报表', waiting), '')
+    assert.equal(maintenanceNote('登录已过期', login), '请重新登录')
+    assert.equal(maintenanceNote('登录已过期，请重新登录', login), '')
   })
   await test('影刀只显示三种维护状态，不用操作锁推算结果', () => {
     for (const label of ['等待排错', 'T3 排错中', '待核验']) {
       assert.deepEqual(maintenanceBadge(label), { text: '维护中', tone: 'running' })
-      assert.equal(maintenanceAnalysis('缺少记录', { label, note: '原对话已结束，待核对修改、业务、版本及群回执' }), '缺少记录')
+      assert.equal(maintenanceNote('缺少记录', { label, note: '原对话已结束，待核对修改、业务、版本及群回执' }), '')
     }
     assert.deepEqual(maintenanceBadge('维护成功'), { text: '维护成功', tone: 'success' })
     assert.deepEqual(maintenanceBadge('失败'), { text: '维护失败', tone: 'failed' })
-    assert.equal(maintenanceAnalysis('缺少记录', { label: '失败', note: '超时', busy: true }), '缺少记录。超时')
+    assert.equal(maintenanceNote('缺少记录', { label: '失败', note: '超时', busy: true }), '超时')
     for (const label of [undefined, '已停止', '需人工处理', '需核对原对话', '待核对维护状态', '账号封禁，任务已停用']) {
       assert.equal(maintenanceBadge(label), null)
     }
   })
-  await test('人工处理只在原有分析中提示，保留具体原因且不重复', () => {
+  await test('影刀维护说明与原业务分析分开，后续维护不沿用旧说明', () => {
+    const reason = '等待示例店超时（没核对到店名）'
+    const note = '远程排查中断，未完成验证。'
+    assert.equal(maintenanceNote(reason, {label: '失败', note}), note)
+    assert.equal(maintenanceNote('缺少记录', {label: '需核对原对话', note: '请核对原对话'}), '请核对原对话')
+    assert.equal(maintenanceNote(reason, {label: '维护成功', note}), '')
+    assert.equal(maintenanceNote(reason, null), '')
+  })
+  await test('维护区保留人工操作提示，原分析已包含的不重复', () => {
     const login = { label: '需人工处理', note: '账号、登录验证、审批或限流问题，请人工处理' }
-    assert.equal(maintenanceAnalysis('登录失效，请重新登录', login), '登录失效，请重新登录')
-    assert.equal(maintenanceAnalysis('登录失效', login), '登录失效。请人工处理')
+    assert.equal(maintenanceNote('登录失效，请重新登录', login), '')
+    assert.equal(maintenanceNote('登录失效', login), '请人工处理')
     const verify = { label: '需人工处理', note: '请完成验证' }
-    assert.equal(maintenanceAnalysis('请本人扫码完成登录', verify), '请本人扫码完成登录')
-    assert.equal(maintenanceAnalysis('等待店铺超时', verify), '等待店铺超时。请完成验证')
+    assert.equal(maintenanceNote('请本人扫码完成登录', verify), '')
+    assert.equal(maintenanceNote('等待店铺超时', verify), '请完成验证')
     const sms = '等待手机验证码超过120秒（程序没等到验证码）'
     const checked = { label: '失败', note: '程序没等到验证码。本次只排查了日志和代码，未重跑' }
-    assert.equal(maintenanceAnalysis(sms, checked), sms + '。本次只排查了日志和代码，未重跑')
+    assert.equal(maintenanceNote(sms, checked), '本次只排查了日志和代码，未重跑')
     const review = { label: '需核对原对话', note: '原对话等待回答或审批', busy: true }
-    assert.equal(maintenanceAnalysis('原因待确认，请查看日志', review), review.note)
-    assert.equal(maintenanceAnalysis('缺少记录。', review), '缺少记录。原对话等待回答或审批')
-    assert.equal(maintenanceAnalysis('缺少记录', { label: '待核验', note: '回执不符，请核对' }), '缺少记录。回执不符，请核对')
+    assert.equal(maintenanceNote('原因待确认，请查看日志', review), review.note)
+    assert.equal(maintenanceNote('缺少记录。', review), review.note)
+    assert.equal(maintenanceNote('缺少记录', { label: '待核验', note: '回执不符，请核对' }), '回执不符，请核对')
   })
   await test('同一维护结果随展开的日志切换，独立故障分别显示，失败不出绿卡', () => {
     const summary = { cause: '日期错误', fix: '修正日期', verification: '核对通过' }

@@ -9,7 +9,7 @@ import { resolutionKey, recoveryActive, failureText } from '../../lib/today'
 import { tableLabel, compactTime } from '../../lib/format'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection'
-import { base, runLogs, runDay, dailyLogPage, isLogError, states, plainText, planLabel, maintenanceAnalysis, maintenanceRows } from './watches'
+import { base, runLogs, runDay, dailyLogPage, isLogError, states, plainText, planLabel, maintenanceNote, maintenanceRows } from './watches'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import IssueResolutionBanner from '../../components/IssueResolutionBanner.vue'
 import HarnessIcon from './HarnessIcon.vue'
@@ -57,7 +57,15 @@ const failureLabel = computed(() => ready(watchItem.value?.project) ? debugLabel
 const resolveKey = computed(() => resolutionKey(props.row.today?.issueSource, props.row.today?.issueRunKey))
 const resolving = computed(() => Boolean(resolveKey.value && today.resolvingKey === resolveKey.value))
 const inMaintenance = computed(() => !!watchItem.value?.latest?.maintenance?.busy)
-const initialAnalysis = computed(() => maintenanceAnalysis(props.row.today.hint, watchItem.value?.latest?.maintenance))
+const initialAnalysis = computed(() => failureText(watchItem.value?.latest, props.row.state.hint))
+// The recovery belongs to the failed attempt. It never proves an automatic repair succeeded.
+const handled = computed(() => !!(props.row.today.recovered || props.row.today.resolved))
+const activeMaintenance = computed(() => {
+  const repair = watchItem.value?.latest?.maintenance
+  if (handled.value && !repair?.busy && repair?.label !== '维护成功') return null
+  return repair
+})
+const repairNote = computed(() => maintenanceNote(initialAnalysis.value, activeMaintenance.value))
 const canOffer = computed(() => !inMaintenance.value && watchItem.value && props.row.today.issue && props.row.today.issueRunKey && today.canLocalRerun)
 const recovery = computed(() => props.row.today.recovery)
 const running = computed(() => recoveryActive(recovery.value))
@@ -157,7 +165,7 @@ const current = ref(null), logs = ref([]), logPage = ref(1), logError = ref(''),
 const hasErrorLogs = computed(() => logs.value.some(isLogError))
 const activeRun = computed(() => runs.value.find(r => r.job_uuid === current.value) || null)
 const repaired = run => run?.maintenance?.label === '维护成功' || run?.maintenance_succeeded
-const showFailure = computed(() => watchItem.value && !props.row.today.resolved && !repaired(watchItem.value.latest) &&
+const showFailure = computed(() => watchItem.value && !handled.value && !repaired(watchItem.value.latest) &&
   (props.row.today.issue || (hasErrorLogs.value && activeRun.value && activeRun.value.state !== 'success')))
 const runItems = computed(() => maintenanceRows(runs.value, current.value))
 const canDebugRun = run => !repaired(run) && ((run.state === 'failed' && run.job_uuid !== watchItem.value?.latest?.job_uuid) ||
@@ -249,6 +257,8 @@ async function readLogs(run, mode = 'open') {
   }
 }
 const attempt = run => JSON.stringify([run?.job_uuid, run?.started || run?.triggered, run?.ended, run?.state])
+const pastFailure = run => run.maintenance?.label === '失败' &&
+  (attempt(run) !== attempt(watchItem.value?.latest) || activeMaintenance.value?.label !== '失败')
 watch([() => watchItem.value?.synced_at, () => watchItem.value?.latest], async ([sync, run], [lastSync, previous]) => {
   const changed = attempt(run) !== attempt(previous)
   const finished = run?.maintenance?.label !== previous?.maintenance?.label &&
@@ -342,7 +352,7 @@ onBeforeUnmount(() => {
       </details>
       <IssueResolutionBanner :entry="row.today" :name="row.name" />
       <FailureAdvice v-if="watchItem && row.today.issue" :reason="initialAnalysis"
-        :pending="!recovery && watchItem.latest?.failure_pending" />
+        :pending="watchItem.latest?.failure_pending" />
       <p v-else-if="row.state.hint && (!row.time || row.today.time) && (!watchItem || !row.today.issueRunKey || row.state.kind !== 'failed')"
         class="hint" :class="{danger:row.today.issue}">{{ row.state.hint }}</p>
       <div v-if="recovery" ref="progress" class="recovery" :class="{running, success: recovery.state === 'success'}"
@@ -355,7 +365,7 @@ onBeforeUnmount(() => {
           <span v-if="running">{{ recovery.started_at ? '开始于' : '提交于' }} {{ compactTime(recovery.started_at || recovery.created_at, {showToday:false}) }}</span>
           <span v-else-if="recovery.ended_at">结束于 {{ compactTime(recovery.ended_at, {showToday:false}) }}</span>
         </div>
-        <p v-if="!row.today.issue && !running && recovery.state !== 'success' && recovery.reason">{{ plainText(recovery.reason) }}</p>
+        <p v-if="!running && recovery.state !== 'success' && recovery.reason">{{ failureText(recovery) }}</p>
         <div v-if="today.canLocalRerun" class="progress-actions">
           <button class="plain" :disabled="offline || reading" :aria-expanded="!!rerunLogs" @click="readRerunLogs()">{{ rerunLogs ? '收起重跑日志' : '查看重跑日志' }}</button>
           <button v-if="running" ref="stopButton" class="plain stop" :disabled="offline || !!today.rerunningKey" @click="confirmAction('stop')">停止重跑</button>
@@ -377,7 +387,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <RepairObservation v-if="watchItem?.can_maintain && !personal" :endpoint="base + '/' + watchItem.id + '/maintenance'"
-        :enabled="watchItem.maintenance_enabled" :revision="watchItem.revision" :label="watchItem.latest?.maintenance?.label"
+        :key="attempt(watchItem.latest)" :note="repairNote"
+        :enabled="watchItem.maintenance_enabled" :revision="watchItem.revision" :label="activeMaintenance?.label"
         @refresh="emit('refresh')" @expired="emit('expired')" />
       <template v-if="watchItem">
         <h3 class="section-heading">{{ row.multiple ? '今日应用运行记录' : '今日运行记录' }} <small v-if="row.failures && !personal">今日失败 {{ row.failures }} 次</small></h3>
@@ -387,12 +398,12 @@ onBeforeUnmount(() => {
           <div class="record"><span class="run-time">{{ compactTime(run.started || run.triggered,{showToday:false}) }}</span>
             <span class="run-badge" :class="run.state">{{ states[run.state] || run.label || '待确认' }}</span>
             <span v-if="run.machine && !personal" class="run-machine" title="实际执行机器">{{ plainText(run.machine) }}</span>
-            <span v-if="run.maintenance?.label === '失败' && run.job_uuid !== watchItem.latest?.job_uuid"
-              class="past-maintenance-failure">维护失败</span>
             <button class="plain" :aria-expanded="current===run.job_uuid" @click="readLogs(run)">{{ current === run.job_uuid ? '收起' : '查看日志' }}</button></div>
           <p v-if="run.reason && run.job_uuid !== watchItem.latest?.job_uuid" class="run-reason">{{ run.state === 'failed' ? failureText(run) : plainText(run.reason) }}</p>
-          <p v-if="run.maintenance?.label === '失败' && run.maintenance.note && run.job_uuid !== watchItem.latest?.job_uuid"
-            class="run-reason">{{ run.maintenance.note }}</p>
+          <details v-if="pastFailure(run)" class="past-maintenance-failure">
+            <summary>上次维护失败</summary>
+            <p class="run-reason">{{ plainText(run.maintenance.note) || '未记录失败原因' }}</p>
+          </details>
           <div v-if="current===run.job_uuid" class="log">
             <p v-if="logError" role="alert">{{ logError }}</p>
             <div v-else class="log-box" tabindex="0">
@@ -514,7 +525,8 @@ article{border-top:1px solid var(--border-soft);padding:12px 0;font-size:14px}
 .record button{margin-left:auto}
 .run-time{font-variant-numeric:tabular-nums;color:var(--ink)}
 .run-machine{color:var(--muted);font-size:13px}
-.past-maintenance-failure{font-size:12.5px;color:var(--state-failed)}
+.past-maintenance-failure{margin-top:6px;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.past-maintenance-failure summary{cursor:pointer;width:fit-content}
 .run-reason{margin:6px 0 0;font-size:13px;line-height:1.55;color:var(--muted);white-space:pre-wrap}
 .log{margin-top:10px;padding:0;background:none}
 .log > button{margin:6px 10px 0 0}

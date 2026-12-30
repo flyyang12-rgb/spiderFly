@@ -32,8 +32,9 @@ export function maintenanceBadge(label) {
   return null
 }
 
-export function maintenanceAnalysis(reason, repair) {
-  if (!repair) return reason
+// Never add controller messages to the business failure or its T3 prompt.
+export function maintenanceNote(reason, repair) {
+  if (!repair) return ''
   const { label } = repair
   const note = plainText(repair.note)
   let action
@@ -43,12 +44,13 @@ export function maintenanceAnalysis(reason, repair) {
   else if (label === '待核对维护状态') action = note || '请核对本次维护结果'
   else if (label === '账号封禁，任务已停用') action = note || label
   else if (label === '待核验' && note.includes('请核对')) action = note
-  else return reason
+  else return ''
 
-  if (!reason || reason === unknownFailure || action.includes(reason)) return action
+  if (!reason || reason === unknownFailure) return action
+  if (action.startsWith(reason + '。')) return action.slice(reason.length + 1)
   if (label === '需人工处理' && action === '请完成验证' &&
       /(?:请|需要?|必须|等待)(?:本人|用户|手动|先)?(?:扫码|扫描二维码|刷脸|完成人脸验证|输入.{0,6}验证码)/.test(reason)) {
-    return reason
+    return ''
   }
   if (label === '失败' && action.includes('。')) {
     const first = action.slice(0, action.indexOf('。'))
@@ -56,11 +58,10 @@ export function maintenanceAnalysis(reason, repair) {
   }
   // A specific login error is clearer than the controller's list of possible blockers.
   if (label === '需人工处理' && action.includes('审批或限流') && /登录|验证码/.test(reason)) {
-    if (/请.*登录|请.*验证/.test(reason)) return reason
+    if (/请.*登录|请.*验证/.test(reason)) return ''
     action = '请人工处理'
   }
-  if (reason.includes(action)) return reason
-  return reason + (/[。！？]$/.test(reason) ? '' : '。') + action
+  return reason.includes(action) ? '' : action
 }
 
 // A verified retry and the original failure can both be in today's history.

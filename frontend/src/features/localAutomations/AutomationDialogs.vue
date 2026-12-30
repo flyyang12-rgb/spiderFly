@@ -77,7 +77,7 @@ async function openFailure(row, run = row.watch.latest, loadedLogs = null, openO
   const useT3 = ready(projectPath)
   const originalKey = selectedKey.value
   copying.value = true
-  const hint = row.today?.hint
+  const hint = row.today?.recovery ? '' : row.today?.hint
   let logs = loadedLogs || []
   let details = watchDebugDetails(row.watch, run, logs, hint)
   try {

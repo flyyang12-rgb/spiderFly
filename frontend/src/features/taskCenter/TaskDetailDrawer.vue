@@ -16,7 +16,7 @@ import { useToday } from '../../workspace/useToday'
 import FailureAdvice from '../executions/FailureAdvice.vue'
 import { resolutionKey, failureText } from '../../lib/today'
 import IssueResolutionBanner from '../../components/IssueResolutionBanner.vue'
-import { copyText, maintenanceAnalysis, plainText, projectUrl } from '../localAutomations/watches'
+import { copyText, maintenanceNote, plainText, projectUrl } from '../localAutomations/watches'
 import RepairObservation from '../localAutomations/RepairObservation.vue'
 import { localErrorLog, remoteLogBlocks } from '../executions/runLog.js'
 import { taskDetailFields } from './taskDescription'
@@ -81,7 +81,7 @@ const maintenance = computed(() => matchingFailure.value?.local_repair)
 const setting = computed(() => activity.value?.maintenance)
 const reason = computed(() => matchingFailure.value?.failure_reason || current.value?.run?.failure_reason ||
   failureText(matchingFailure.value, current.value?.hint))
-const analysis = computed(() => maintenanceAnalysis(reason.value, maintenance.value))
+const repairNote = computed(() => maintenanceNote(reason.value, maintenance.value))
 const showRepairAction = computed(() => {
   const repair = maintenance.value
   if (!repair?.label) return false
@@ -361,9 +361,10 @@ onBeforeUnmount(() => {
             <dd v-else class="meta-empty">-</dd>
           </dl>
           <IssueResolutionBanner :entry="current" :name="task.name" />
-          <FailureAdvice v-if="current.issue" :reason="analysis"
+          <FailureAdvice v-if="current.issue" :reason="reason"
             :pending="matchingFailure?.failure_pending ?? current.run?.failure_pending" />
           <RepairObservation v-if="setting" :key="task.id" :endpoint="'/local-t3/tasks/' + task.id + '/maintenance'"
+            :note="current.issue ? repairNote : ''"
             :revision="setting.revision" :enabled="setting.enabled" :disabled="setting.version !== task.version"
             :label="current.issue ? maintenance?.label : undefined" @refresh="refreshMaintenance" @expired="handleSessionExpired">
             <template v-if="current.issue && maintenance?.label === '失败'" #default>
