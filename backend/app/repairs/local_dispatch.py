@@ -171,7 +171,10 @@ def start_one(factory=None):
             with db.connection() as conn:
                 if reason := local_cases.check(conn, case):
                     raise linked_t3.Manual(reason)
-            if binding['t3_environment'] == linked_t3.LOCAL:
+            if is_remote:
+                if linked_t3.agent_id(binding['t3_environment']) != binding['remote_host_id']:
+                    raise linked_t3.Manual('维护电脑与授权不一致')
+            elif binding['t3_environment'] == linked_t3.LOCAL:
                 call = factory(path)
                 target = workspace(call, root, allow_empty=binding['workspace'] == str(root))
                 if binding['workspace'] not in (target, str(root)):
@@ -216,7 +219,7 @@ def start_one(factory=None):
             return local_guard.stop(conn, case, str(exc))
         if info is None:
             return
-        direct = binding.get('t3_environment') == linked_t3.LOCAL
+        direct = linked_t3.controller_source(binding.get('t3_environment'))
         if (not linked or (direct and not any(info.values()))) and '异常' not in info and triage.clean(message_hint) and message_hint.strip() != failure_reason.UNKNOWN:
             info = {'异常': triage.clean(message_hint)}
         if not any(info.values()):
@@ -448,7 +451,8 @@ def check_threads(*, overdue=False, factory=transport):
     with db.connection() as conn:
         inflight = conn.execute("""SELECT r.*,c.id,c.thread_id,c.run_id,c.state,c.job,c.baseline,c.owner FROM local_t3_runs r
             JOIN repair_cases c ON c.id=r.case_id WHERE r.kind IN ('local','remote')
-            AND (c.machine='controller' OR c.machine LIKE 't3:%') AND (
+            AND (c.machine='controller' OR c.machine LIKE 't3:%')
+            AND json_extract(r.binding,'$.remote_host_id') IS NULL AND (
             (c.state IN ('analyzing','uncertain') AND ?=0) OR (r.thread_pending=1 AND ?=1))""",
             (overdue, overdue)).fetchall()
     for item in inflight:

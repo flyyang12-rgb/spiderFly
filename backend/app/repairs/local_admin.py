@@ -70,7 +70,7 @@ def prepare(task_id, selection=None, factory=dispatcher.transport, account=notic
     remote_host = None
     from . import linked_t3
     target = linked_t3.environment()
-    if remote_t3.configured_host() and not target:
+    if remote_t3.configured_host():
         with db.connection() as conn:
             try:
                 remote_host = remote_t3.require_host(conn)
@@ -85,7 +85,7 @@ def prepare(task_id, selection=None, factory=dispatcher.transport, account=notic
     try:
         identity, _ = notice.account(account)
     except Exception:
-        if target == linked_t3.LOCAL:
+        if linked_t3.controller_source(target):
             identity = ''
         else:
             raise ValueError('请核对主控飞书 CLI 机器人和本人账号') from None
@@ -149,7 +149,7 @@ def setting(conn, task_id):
     package = project_packages.for_task(conn, task_id)
     snapshot = (task_id, task['version'], cases.identity(task), task['generation'],
                 task['mode'], task['active_version_id'], package and package['digest'])
-    from .linked_t3 import LOCAL, environment
+    from .linked_t3 import controller_source, environment
     target = environment()
     result = dict(enabled=bool(task['generation']), revision=sha256(json.dumps((*snapshot, target)).encode()).hexdigest(),
                   version=task['version'])
@@ -158,7 +158,7 @@ def setting(conn, task_id):
         if cases.identity(task) != saved['task']:
             result['hint'] = '任务绑定已变化，请核对项目目录和执行电脑，重新确认自动维护'
             return result
-        if target == LOCAL:
+        if controller_source(target):
             result['hint'] = ''
         else:
             result['hint'] = 'T3 关联电脑排错，原机核验后有修改才发版，完成后发飞书'
@@ -175,7 +175,7 @@ def setting(conn, task_id):
                                          'human':'需人工处理', 'failed':'维护失败'}[recent['state']]
                 result['hint'] = recent['note']
                 if recent['state'] == 'succeeded':
-                    if target == LOCAL:
+                    if controller_source(target):
                         result['hint'] = ''
                     else:
                         sent = {'sent':'飞书已送达', 'uncertain':'飞书送达待核对'}.get(recent['delivery'], '飞书待发送')

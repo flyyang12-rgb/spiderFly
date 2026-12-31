@@ -251,7 +251,7 @@ def status(conn, kind, run):
 
 
 def inbox(user: dict, *, today_only: bool = True) -> tuple[list[dict], int]:
-    """In-app SpiderFly maintenance-reminder items for direct local-T3 auto-maintenance."""
+    """In-app SpiderFly maintenance-reminder items for controller projects maintained locally or via an Agent."""
     from ..scheduling import shanghai_day_utc_bounds
     with db.connection() as conn:
         if not db.table_exists(conn, 'repair_cases') or not db.table_exists(conn, 'local_t3_runs'):
@@ -273,7 +273,7 @@ def inbox(user: dict, *, today_only: bool = True) -> tuple[list[dict], int]:
             JOIN tasks t ON t.id=r.task_id
             LEFT JOIN t3_trials tr ON tr.case_id=c.id
             LEFT JOIN t3_notice_reads nr ON nr.case_id=c.id AND nr.user_id=?
-            WHERE c.machine='t3:local' AND c.state IN ('succeeded','failed','human','banned')
+            WHERE (c.machine='t3:local' OR c.machine LIKE 't3:agent:%') AND c.state IN ('succeeded','failed','human','banned')
               AND (c.owner=? OR ?=1){day_filter}"""
         rows = conn.execute(
             """SELECT c.id, r.task_id, t.name AS task_name, c.state, c.note,
@@ -327,7 +327,7 @@ def mark_notice_read(conn, case_id: str, user: dict) -> int:
     is_admin = int(user.get('role') in {'admin', 'super_admin'})
     row = conn.execute(
         """SELECT c.id FROM repair_cases c JOIN local_t3_runs r ON r.case_id=c.id
-           WHERE c.id=? AND c.machine='t3:local' AND c.state IN ('succeeded','failed','human','banned')
+           WHERE c.id=? AND (c.machine='t3:local' OR c.machine LIKE 't3:agent:%') AND c.state IN ('succeeded','failed','human','banned')
              AND (c.owner=? OR ?=1)""",
         (case_id, user['id'], is_admin),
     ).fetchone()

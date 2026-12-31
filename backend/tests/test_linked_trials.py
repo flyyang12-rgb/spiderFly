@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 from app import config, database as db, execution_results, maintenance, project_packages, remote_maintenance, runner
 from app.repairs import local_admin, local_cases, local_dispatch, local_notice, linked_t3, trials, repair_sources
-from app.repairs import project_finish
+from app.repairs import project_finish, remote_t3
 from app.services import execution_queue
 from tests import test_local_maintenance as fixtures
 
@@ -127,6 +127,115 @@ class LinkedTrial(TestCase):
                    (db.utc_now(),db.utc_now()))
         self.c.result(run=2, outcome_name='success', code='VERIFIED', message=day+' 核验通过')
         trials.advance()
+
+    def use_agent(self):
+        self.enterContext(patch.dict('os.environ', SPIDERFLY_T3_ENVIRONMENT_ID='agent:4'))
+        self.enterContext(patch.object(linked_t3, 'dispatcher', side_effect=AssertionError('unexpected relay')))
+        db.execute("""UPDATE agent_hosts SET agent_version='2.0.1',dispatch_enabled=1,agent_dispatch_enabled=1,
+                      interactive_session=1,last_seen_at=? WHERE id=4""", (db.utc_now(),))
+
+    def agent_finish(self, reply, source=None, *, host=4):
+        case = self.case()
+        self.assertEqual(case['state'], 'analyzing', case['note'])
+        self.assertEqual(case['machine'], f't3:agent:{host}')
+        self.assertFalse(self.c.starts)
+        self.assertIsNone(remote_t3.poll(5 if host == 4 else 4)['dispatch'])
+        job = remote_t3.poll(host)['dispatch']
+        self.assertEqual(job['case_id'], case['id'])
+        self.assertIn('｜评价采集', job['title'])
+        self.assertIn('Obsidian', job['prompt'])
+        self.assertIn(str(self.c.path), job['prompt'])
+        self.assertIn('反向委派', job['prompt'])
+        self.assertNotIn('private fixture', job['prompt'])
+        ids = dict(request=case['id'], thread_id='thread-B', run_id='run-B')
+        remote_t3.report(host, case['id'], dict(ids, event='started', status='running'))
+        local_dispatch.check_threads(factory=self.factory)
+        self.assertEqual(self.case()['state'], 'analyzing')
+        if source:
+            (self.c.path / 'demo.py').write_bytes(source.encode())
+        event = dict(ids, event='finished', status='completed', assistant_text=reply)
+        remote_t3.report(host, case['id'], event)
+        remote_t3.report(host, case['id'], event)
+        trials.advance()
+
+    def test_agent_uses_existing_grant_and_releases_on_original_host(self):
+        self.use_agent()
+        self.remote()
+        self.agent_finish('已在 A 修改 demo.py。\n已修复', FIX)
+        self.verify('remote')
+        self.assertEqual(db.fetch_one('SELECT host_id FROM remote_runs WHERE id=2')['host_id'], 4)
+        self.remote_success()
+        self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
+        self.assertEqual(db.fetch_one('SELECT active_version_id FROM maintenance_policies')['active_version_id'], 2)
+        user = dict(id=self.case()['owner'], role='admin')
+        items, unread = local_cases.inbox(user, today_only=False)
+        self.assertEqual(unread, 1)
+        self.assertEqual(items[0]['trial_run_id'], 2)
+        with db.transaction() as conn:
+            self.assertEqual(local_cases.mark_notice_read(conn, self.case()['id'], user), 1)
+        self.assertEqual(local_notice.deliver(self.c.lark), 'sent')
+        self.assertIsNone(local_notice.deliver(self.c.lark))
+
+    def test_agent_and_execution_host_can_differ_without_result_json(self):
+        self.use_agent()
+        self.enterContext(patch.dict('os.environ', SPIDERFLY_T3_ENVIRONMENT_ID='agent:5'))
+        db.execute("""INSERT INTO agent_hosts(id,machine_id,name,public_key,approval_status,created_at,updated_at,
+                        agent_version,dispatch_enabled,agent_dispatch_enabled,interactive_session,last_seen_at)
+                      VALUES(5,'other','maintenance','test2','approved',?,?,'2.0.1',1,1,1,?)""",
+                   (self.c.now, self.c.now, db.utc_now()))
+        self.c.remote(digest=self.digest)
+        local_dispatch.start_one(self.factory)
+        self.agent_finish('已修复', FIX, host=5)
+        self.verify('remote')
+        self.assertEqual(db.fetch_one('SELECT host_id FROM remote_runs WHERE id=2')['host_id'], 4)
+
+    def test_agent_retry_stays_on_controller_for_local_task(self):
+        self.use_agent()
+        self.local()
+        self.agent_finish('原版可安全重跑')
+        self.verify('local')
+        self.assertEqual(execution_queue._claim_next_execution(), 2)
+        db.execute("UPDATE executions SET started_at=?,ended_at=?,status='success',exit_code=0 WHERE id=2",
+                   (db.utc_now(), db.utc_now()))
+        trials.advance()
+        self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
+        self.assertEqual(db.fetch_one('SELECT active_version_id FROM maintenance_policies')['active_version_id'], 1)
+
+    def test_agent_offline_waits_without_local_fallback(self):
+        self.use_agent()
+        db.execute('UPDATE agent_hosts SET last_seen_at=NULL WHERE id=4')
+        self.remote()
+        self.assertEqual(self.case()['state'], 'queued', self.case()['note'])
+        self.assertFalse(self.c.starts)
+        db.execute('UPDATE agent_hosts SET last_seen_at=? WHERE id=4', (db.utc_now(),))
+        local_dispatch.start_one(self.factory)
+        self.agent_finish('无法连接 A\n需人工')
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertIsNone(db.fetch_one('SELECT id FROM remote_runs WHERE id=2'))
+
+    def test_agent_drawer_and_ambiguous_result_do_not_start_local_t3_or_retry(self):
+        self.use_agent()
+        client = self.c.drawer()
+        current = client.get(self.c.activity_url).json()['maintenance']
+        reply = client.post(self.c.setting_url, json=dict(enabled=True, revision=current['revision']))
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.remote()
+        self.agent_finish('未取得主控项目，无法修复')
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertIsNone(db.fetch_one('SELECT id FROM remote_runs WHERE id=2'))
+
+    def test_agent_id_never_resolves_to_another_hosts_name(self):
+        self.use_agent()
+        db.execute("UPDATE agent_hosts SET name='5' WHERE id=4")
+        with patch.dict('os.environ', SPIDERFLY_T3_ENVIRONMENT_ID='agent:5'):
+            self.assertFalse(remote_t3.is_target_host_id(4))
+
+    def test_agent_requires_controller_edit_for_repair(self):
+        self.use_agent()
+        self.remote()
+        self.agent_finish('已修复')
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertIsNone(db.fetch_one('SELECT id FROM remote_runs WHERE id=2'))
 
     def direct(self, assistant_text=None):
         self.enterContext(patch.dict('os.environ', SPIDERFLY_T3_ENVIRONMENT_ID='local'))

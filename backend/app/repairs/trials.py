@@ -32,7 +32,7 @@ def _guard(conn, case, trial=None):
     if reason:
         raise Manual(reason)
     binding = json.loads(case['binding'])
-    direct = binding.get('t3_environment') == linked_t3.LOCAL
+    direct = linked_t3.controller_source(binding.get('t3_environment'))
     task = maintenance.task_record(conn, case['task_id'])
     policy = conn.execute('SELECT * FROM maintenance_policies WHERE task_id=?', (task['id'],)).fetchone()
     if (not policy or policy['active_version_id'] != binding['base_id'] or policy['runtime'] != 'native'
@@ -202,7 +202,7 @@ def _successful(conn, case, trial, result):
         receipt = local_guard._result({'kind': 'local'}, result)
     else:
         receipt = local_outcome.remote_result(trial['run'])
-    direct = json.loads(case['binding']).get('t3_environment') == linked_t3.LOCAL
+    direct = linked_t3.controller_source(json.loads(case['binding']).get('t3_environment'))
     if direct:
         if receipt and (receipt.outcome != 'success' or receipt.manual_action_url or receipt.manual_code
                         or receipt.retryable):
@@ -302,5 +302,5 @@ def advance():
                                 ('failed' if failed else 'human', note, case['id'], case['state'])).rowcount:
                     conn.execute('UPDATE local_t3_runs SET finished=? WHERE case_id=?', (db.utc_now(), case['id']))
                     local_notice.alert(conn, case['id'], note, '未切换版本', '请核对原机验证和维护记录', failed=failed)
-                    if json.loads(case['binding']).get('t3_environment') == linked_t3.LOCAL:
+                    if linked_t3.controller_source(json.loads(case['binding']).get('t3_environment')):
                         project_finish.cleanup_backup(case['id'])

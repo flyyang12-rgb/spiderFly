@@ -8,7 +8,7 @@ import re
 from .. import database as db
 from ..execution_results import StructuredResult
 from ..services import interval_schedules
-from . import local_cases, local_notice, local_outcome, triage
+from . import linked_t3, local_cases, local_notice, local_outcome, triage
 
 LIMIT = timedelta(minutes=15)
 BAN_CODES = {'ACCOUNT_BANNED', 'ACCOUNT_PERMANENTLY_BANNED'}
@@ -57,8 +57,8 @@ def _result(case, row):
     if case['kind'] == 'remote':
         result = local_outcome.remote_result(case['run'])
         if not result and row['package']:
-            binding = json.loads(case.get('binding') or '{}')
-            if binding.get('t3_environment') != 'local':
+            binding = json.loads(case['binding'])
+            if not linked_t3.controller_source(binding.get('t3_environment')):
                 raise ValueError('项目包缺少重试终态')
         return result
     if row['result_source'] == 'result_json':
