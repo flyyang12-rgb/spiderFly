@@ -499,7 +499,7 @@ def check(browser, url, password):
 
     # The recipient sees the assigned task and its new failure but cannot transfer it.
     reason = "Ego 空间 43 需要验证码，在原空间完成后用 --resume 继续。诊断文件 private.png"
-    database.execute("""INSERT INTO executions(task_id,status,created_at,ended_at,stderr,result_code,
+    failed_run = database.execute("""INSERT INTO executions(task_id,status,created_at,ended_at,stderr,result_code,
                         business_outcome,result_source,result_message)
                         VALUES(?, 'failed',?,?,?,'JD_LOGIN_REQUIRED','manual_required','result_json',?)""",
                      (task_id, now, now, reason, reason))
@@ -517,15 +517,28 @@ def check(browser, url, password):
     expect(page.locator('.plan-expanded .owner-name')).to_have_text('测试成员')
     expect(page.locator('.plan-expanded button[aria-haspopup="dialog"]')).to_have_count(0)
     expect(page.locator('.plan-expanded .transfer')).to_have_count(0)
-    page.locator('.header-actions').get_by_text('运行提醒').click()
-    notice = page.get_by_role('dialog', name='运行提醒').locator('article')
+    bell = page.get_by_role('button', name='维护提醒')
+    bell.click()
+    expect(page.locator('.notices-body')).to_have_text('今日暂无维护提醒')
+    page.keyboard.press('Escape')
+    # A normal failure stays out of the bell. Only the linked maintenance result is shown.
+    with database.transaction() as conn:
+        owner_id = conn.execute('SELECT COALESCE(owner_id,created_by) FROM tasks WHERE id=?', (task_id,)).fetchone()[0]
+        conn.execute("""INSERT INTO repair_cases(id,asset,department,job,batch,baseline,category,machine,owner,state,note,created)
+            VALUES('notice-case','test','测试部',?,'','base','execution','t3:local',?,'human','需要验证码',?)""",
+            (f'local:{failed_run}', owner_id, database.utc_now()))
+        conn.execute("""INSERT INTO local_t3_runs(kind,run,task_id,generation,binding,version,case_id,evidence,finished)
+            VALUES('local',?,?,'test','{}',1,'notice-case',json_object('kind','local','run',?),?)""",
+            (failed_run, task_id, failed_run, database.utc_now()))
+    bell.click()
+    notice = page.get_by_role('dialog', name='维护提醒').locator('article')
     expect(notice).to_have_count(1)
-    expect(notice).to_contain_text('本机运行失败')
-    expect(notice.locator('.notice-reason')).to_contain_text('需要验证码')
+    expect(notice).to_contain_text('自动维护需人工处理')
+    expect(notice.locator('p')).to_contain_text('需要验证码')
     expect(notice).not_to_contain_text('private.png')
     notice.get_by_text('标为已读').click()
     expect(notice.get_by_text('已读', exact=True)).to_be_visible()
-    notice.get_by_text('查看运行日志').click()
+    notice.get_by_text('查看重跑日志').click()
     detail = page.get_by_role('dialog', name='执行日志')
     expect(detail.get_by_label('初步分析')).to_contain_text('需要验证码')
     expect(detail.locator('.error-log')).to_contain_text('private.png')

@@ -48,7 +48,7 @@ def accept(report):
     with db.transaction() as conn:
         row = conn.execute("""SELECT c.*,r.task_id,r.kind,r.run,r.binding FROM local_t3_runs r
             JOIN repair_cases c ON r.case_id=c.id JOIN local_t3_grants g ON r.generation=g.generation
-            WHERE c.id=? AND r.kind IN ('local','remote') AND c.state='review' AND c.thread_id IS NOT NULL AND c.run_id IS NOT NULL""",
+            WHERE c.id=? AND c.machine NOT LIKE 't3:%' AND r.kind IN ('local','remote') AND c.state='review' AND c.thread_id IS NOT NULL AND c.run_id IS NOT NULL""",
             (report.case,)).fetchone()
         if not row:
             return False
@@ -103,7 +103,7 @@ def inspect_reports():
         return
     with db.connection() as conn:
         keys = [r[0] for r in conn.execute("""SELECT case_id FROM local_t3_runs r
-             JOIN repair_cases c ON c.id=r.case_id WHERE c.state='review' AND r.kind IN ('local','remote')""")]
+             JOIN repair_cases c ON c.id=r.case_id WHERE c.state='review' AND c.machine NOT LIKE 't3:%' AND r.kind IN ('local','remote')""")]
     for key in keys:
         path = folder / (key + '.json')
         if not path.exists():

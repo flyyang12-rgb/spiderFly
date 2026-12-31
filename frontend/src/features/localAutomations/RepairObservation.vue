@@ -46,6 +46,7 @@ async function toggle() {
       <slot>
         <span v-if="badge" class="status-pill" :class="badge.tone" role="status">{{ badge.text }}</span>
       </slot>
+      <slot name="action"></slot>
       <button v-if="endpoint" type="button" role="switch" aria-label="自动维护" :aria-checked="enabled"
         :disabled="busy || offline || disabled" :aria-busy="busy" @click="toggle">
         <span class="switch-label">{{ busy ? '正在核对…' : enabled ? '开启' : '关闭' }}</span>
@@ -66,6 +67,7 @@ async function toggle() {
 }
 .setting {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 9px;
 }

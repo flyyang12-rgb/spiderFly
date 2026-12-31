@@ -18,13 +18,14 @@ def check_unsent_inputs(page, password):
                     turns=[], drafts=[]) for n in (1, 2)]
     page.route('**/api/ai/settings', lambda r: r.fulfill(json={'key_configured': True}))
     page.route('**/api/ai/threads', lambda r: r.fulfill(json=threads))
-    # Exercise the standalone composer with a synthetic notice unbound to any task.
-    notice = dict(id=1, task_id=None, task_name='模拟任务', status='review', ended_at=database.utc_now())
-    page.route('**/api/maintenance/notices', lambda r: r.fulfill(json=dict(items=[notice], unread_count=1)))
-
     def open_assistant():
-        page.get_by_role('button', name='运行提醒').first.click()
-        click('查看维护记录')
+        # Exercise the standalone composer independently of the T3-only bell.
+        page.evaluate("""() => {
+            const providers = document.querySelector('#app')._vnode.component.provides
+            const workspace = Reflect.ownKeys(providers).map(key => providers[key]).find(item => item?.openAi)
+            workspace.openAi()
+        }""")
+
     page.route('**/api/ai/threads/*', lambda r: r.fulfill(json=threads[int(r.request.url.split('/')[-1])-1]))
     sent = []
     page.route('**/api/ai/threads/*/messages', lambda route: sent.append(route))

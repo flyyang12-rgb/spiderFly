@@ -44,6 +44,9 @@ def init(conn) -> None:
 
 
 def configured_host() -> str:
+    # Linked T3 environments and SpiderFly execution hosts have separate identities.
+    if os.getenv('SPIDERFLY_T3_ENVIRONMENT_ID', '').strip():
+        return ''
     return os.getenv('SPIDERFLY_T3_REMOTE_HOST', '').strip()
 
 
@@ -83,15 +86,28 @@ def is_target_host_id(host_id: int) -> bool:
         return bool(host and host['id'] == host_id)
 
 
+def _title_exists(conn, title: str) -> bool:
+    if db.table_exists(conn, 'remote_t3_jobs') and conn.execute(
+        "SELECT 1 FROM remote_t3_jobs WHERE title=? LIMIT 1", (title,)
+    ).fetchone():
+        return True
+    if db.table_exists(conn, 'local_t3_runs') and conn.execute(
+        "SELECT 1 FROM local_t3_runs WHERE json_extract(binding, '$.title')=? LIMIT 1", (title,)
+    ).fetchone():
+        return True
+    return False
+
+
 def format_title(conn, name: str, when_iso: str | None = None) -> str:
     when = datetime.fromisoformat(when_iso or db.utc_now()).astimezone(yingdao_read.CN)
     clean_name = ' '.join((name or '').splitlines()).strip() or '未命名任务'
     base = f"维护 {when.strftime('%m-%d')}｜{clean_name}"
-    if db.table_exists(conn, 'remote_t3_jobs') and conn.execute(
-        "SELECT 1 FROM remote_t3_jobs WHERE title=? LIMIT 1", (base,)
-    ).fetchone():
-        return f"维护 {when.strftime('%m-%d %H:%M')}｜{clean_name}"
-    return base
+    if not _title_exists(conn, base):
+        return base
+    minute = f"维护 {when.strftime('%m-%d %H:%M')}｜{clean_name}"
+    if not _title_exists(conn, minute):
+        return minute
+    return f"维护 {when.strftime('%m-%d %H:%M:%S')}｜{clean_name}"
 
 
 def enqueue_job(conn, case_id: str, host_id: int, binding: dict, prompt_text: str) -> None:

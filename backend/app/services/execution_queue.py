@@ -154,6 +154,12 @@ def _claim_next_execution() -> int | None:
         if not row:
             return None
         now = utc_now()
+        from ..repairs import trials
+        if not trials.valid_before_start(conn, 'local', row['id']):
+            conn.execute("""UPDATE executions SET status='cancelled',ended_at=?,error_message=?
+                         WHERE id=? AND status='pending'""", (now, '维护条件已失效，未执行候选', row['id']))
+            conn.execute("UPDATE tasks SET last_status='cancelled',updated_at=? WHERE id=?", (now, row['task_id']))
+            return None
         cursor = conn.execute(
             """
             UPDATE executions

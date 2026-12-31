@@ -40,8 +40,10 @@ def check(browser, url, password):
     with database.transaction() as conn:
         conn.execute("UPDATE tasks SET archived=1")
         owner = conn.execute("SELECT id FROM users WHERE username='trend-qa'").fetchone()[0]
-        task = conn.execute("""INSERT INTO tasks(name,script_path,trigger_type,created_by,enabled,created_at,updated_at)
-            VALUES ('日期测试','demo.py','manual',?,1,?,?)""", (owner,now,now)).lastrowid
+        app_id = conn.execute("INSERT INTO rpa_apps(name,environment_status,created_at,updated_at) VALUES (?,'ready',?,?)",
+                              ('日期测试',now,now)).lastrowid
+        task = conn.execute("""INSERT INTO tasks(name,app_id,script_path,trigger_type,created_by,enabled,created_at,updated_at)
+            VALUES ('日期测试',?,'demo.py','manual',?,1,?,?)""", (app_id,owner,now,now)).lastrowid
         watch = conn.execute("""INSERT INTO automation_watches(owner,app_uuid,name,project,tables_json,synced_at)
             VALUES (?,'test','报表测试','','[]',?)""",(owner,now)).lastrowid
         conn.execute("""INSERT INTO automation_jobs VALUES (?,'test',?,?,?,'failed',?,'QA')""",
@@ -52,8 +54,12 @@ def check(browser, url, password):
         assert not conn.execute("SELECT 1 FROM failure_reasons").fetchone()
     with patch.object(failure_reason.ai_settings,'settings',return_value={'key_configured': True}):
         failure_reason.refresh_settings()
-        database.execute("""INSERT INTO executions(task_id,status,created_at,started_at,ended_at,stderr)
-            VALUES (?,'failed',?,?,?,?)""",(task,now,now,now,'[09:12:03] RuntimeError: '+fact))
+        failed_id = database.execute("""INSERT INTO executions(task_id,status,created_at,started_at,ended_at,stderr,trigger_source)
+            VALUES (?,'failed',?,?,?,?,'schedule')""",(task,now,now,now,'[09:12:03] RuntimeError: '+fact))
+        # A cancelled retry stays in the timeline but cannot clear the scheduled failure.
+        retry_time = database.utc_now()
+        database.execute("""INSERT INTO executions(task_id,status,created_at,started_at,ended_at,trigger_source)
+            VALUES (?,'cancelled',?,?,?,'manual')""", (task,retry_time,retry_time,retry_time))
         context = browser.new_context(viewport={'width':1440,'height':900})
         assert context.request.post(url+'/api/auth/login',data={'username':'trend-qa','password':password}).ok
         page = context.new_page()
@@ -66,7 +72,11 @@ def check(browser, url, password):
         page.route('**/api/my-automations/personal-apps*',lambda r:r.fulfill(json=dict(watches=[])))
         calls = []
         available = False
+        maintenance_reads = []
         def fake_t3(route):
+            if '/maintenance/' in route.request.url:
+                maintenance_reads.append(route.request.url)
+                return route.continue_()
             action = route.request.url.rsplit('/', 1)[-1]
             if action == 'capabilities':
                 return route.fulfill(json={'can_launch': available, 'cli_available': True})
@@ -151,12 +161,35 @@ def check(browser, url, password):
             '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。', '任务：日期测试', '异常：' + fact]
         assert len(reads) == before and not calls and not page.evaluate('window.openedUrl')
         database.execute("UPDATE tasks SET description=? WHERE id=?", ("项目目录　"+project, task))
+        # Use the cloud failure footer as the layout reference. Only the left action differs.
+        def footer_geometry(drawer, left):
+            footer = drawer.locator('footer.issue-actions')
+            expect(footer.locator('.button')).to_have_text([left, '标记已处理', '重新运行', '去 T3 排错'])
+            drawer.evaluate("el => Promise.all(el.getAnimations().map(a => a.finished))")
+            page.mouse.move(1, 1)
+            layout = {}
+            for width in [320, 390, 534, 535, 1920]:
+                page.set_viewport_size({'width':width, 'height':865})
+                boxes = footer.locator('.button').evaluate_all("""els => els.map(el => {
+                    const box = el.getBoundingClientRect(), style = getComputedStyle(el)
+                    return [box.x, box.y, box.width, box.height, style.color, style.backgroundColor,
+                            style.borderColor, style.fontSize, style.borderRadius, el.scrollWidth - el.clientWidth]
+                })""")
+                assert all(b[0] >= 0 and b[0] + b[2] <= width and b[-1] <= 1 for b in boxes), (width, boxes)
+                assert len({b[1] for b in boxes[1:]}) == 1
+                layout[width] = boxes
+            footer.screenshot(path=case / (left + '.png'), animations='disabled')
+            page.set_viewport_size({'width':1440, 'height':900})
+            return layout
+
         available = True
+        page.route('**/api/issue-recoveries?*', lambda r: r.fulfill(json=dict(can_local_rerun=True, items=[])))
         page.reload()
         shot('01-home')
         cloud.click()
         bar(watch_fact)
         shot('02-cloud-no-key')
+        reference = footer_geometry(page.locator('.automation-drawer'), '取消关注')
         link = page.locator('.automation-drawer .meta-project-link')
         assert link.get_attribute('href').startswith('codex://new?path=')
         link.click()
@@ -184,6 +217,18 @@ def check(browser, url, password):
         local.click()
         expect(page.locator('.task-log .log-error')).to_contain_text(fact)
         bar(fact)
+        python = page.locator('.task-drawer')
+        buttons = python.locator('footer button')
+        expect(python.locator('.run-badge')).to_have_text(['已取消', '失败'])
+        expect(python.locator('article.opened .run-badge')).to_have_text('失败')
+        expect(buttons).to_have_text(['标记已处理', '重新运行', '去 T3 排错'])
+        expect(python.locator('footer .secondary')).to_have_text(['标记已处理', '重新运行'])
+        expect(python.locator('footer .primary')).to_have_text('去 T3 排错')
+        expect(buttons.nth(1)).to_be_enabled()
+        actual = footer_geometry(python, '打开项目')
+        for width, boxes in reference.items():
+            assert actual[width] == boxes, (width, actual[width], boxes)
+        expect(python.locator('footer a svg')).to_have_count(0)
         shot('03-python')
         before = len(reads)
         page.evaluate('window.denyCopy = true')
@@ -205,7 +250,7 @@ def check(browser, url, password):
         python_link.click()
         expect(page.locator('.task-drawer .toast strong')).to_have_text('已切「公共」频道，路径复制失败')
         page.evaluate('window.denyCopy = false')
-        python_link.click()
+        python.locator('footer').get_by_role('link', name='打开项目').click()
         expect(page.locator('.task-drawer .toast strong')).to_have_text(success)
         assert page.evaluate('window.copied') == '先读 AGENTS.md\n目录：' + project
         with patch.object(failure_reason.ai_settings,'model_request',return_value={'choices':[
@@ -218,9 +263,12 @@ def check(browser, url, password):
         page.get_by_role('button',name='标记已处理',exact=True).click()
         expect(page.get_by_text('今日已处理',exact=True)).to_be_visible()
         expect(page.locator('.failure-reason')).to_have_count(0)
+        expect(buttons).to_have_text(['运行任务'])
+        expect(python.locator('article.opened .run-badge')).to_have_text('失败')
         shot('05-handled')
         page.keyboard.press('Escape')
         expect(page.locator('.task-drawer')).to_have_count(0)
+        page.unroute('**/api/issue-recoveries?*')
         # A local recovery is represented by a read-only fixture, never a rerun action.
         page.route('**/api/issue-recoveries?*', lambda r: r.fulfill(json={'items':[{
             'source':'yingdao_cloud', 'run_key':f'{watch}:test', 'state':'success', 'id':8, 'ended_at':now}]}))
@@ -239,8 +287,9 @@ def check(browser, url, password):
         shot('06-recovered')
         page.keyboard.press('Escape')
         expect(page.locator('.automation-drawer')).to_have_count(0)
+        repeat = database.utc_now()
         database.execute("""INSERT INTO executions(task_id,status,created_at,started_at,ended_at,stderr)
-            VALUES (?,'failed',?,?,?,'Python 退出码 1')""",(task,now,now,now))
+            VALUES (?,'failed',?,?,?,'Python 退出码 1')""",(task,repeat,repeat,repeat))
         page.reload()
         expect(local.locator('.message')).to_have_text(failure_reason.UNKNOWN)
         local.click()
@@ -336,6 +385,55 @@ def check(browser, url, password):
         drawer.get_by_role('button', name='撤销', exact=True).click()
         expect(footer.get_by_text('去 T3 排错')).to_be_visible()
         expect(open_project).to_have_count(0)
+        page.keyboard.press('Escape')
+        expect(drawer).to_have_count(0)
+
+        # Open by task name. An expanded older failure may only debug its own run.
+        page.locator('.sidebar-nav button').filter(has_text='Python 任务').click()
+        row = page.locator(f'tr[data-object-key="task:{task}"]')
+        expect(row.locator('.auto-status')).to_contain_text('失败')
+        row.locator('.task-detail-link').click()
+        expect(python.locator('.task-log')).to_contain_text('Python 退出码 1')
+        previous = python.locator('article').last
+        previous.get_by_text('查看日志').click()
+        expect(previous.locator('.task-log')).to_contain_text(fact)
+        expect(buttons).to_have_text(['去 T3 排错'])
+        buttons.click()
+        expect(python).to_have_count(0)
+        assert maintenance_reads[-1].endswith(f'/maintenance/local/{failed_id}')
+        check_prompt(page.evaluate('window.copied'), project, result)
+
+        # Intercept the normal Python run endpoint. No job is submitted.
+        row.locator('.task-detail-link').click()
+        expect(python.locator('.task-log')).to_contain_text('Python 退出码 1')
+        run_url = url + f'/api/tasks/{task}/run'
+        page.route(run_url, lambda route: route.fulfill(json={'queue_position':1}))
+        with page.expect_request(run_url) as submitted:
+            python.get_by_role('button', name='重新运行', exact=True).click()
+        assert submitted.value.method == 'POST' and submitted.value.post_data_json['request_id']
+        expect(python).to_have_count(0)
+
+        success_time = database.utc_now()
+        database.execute("""INSERT INTO executions(task_id,status,created_at,started_at,ended_at)
+            VALUES (?,'success',?,?,?)""", (task,success_time,success_time,success_time))
+        page.reload()
+        page.locator('.sidebar-nav button').filter(has_text='Python 任务').click()
+        expect(row.locator('.auto-status')).to_contain_text('成功')
+        row.locator('.task-detail-link').click()
+        expect(buttons).to_have_text(['运行任务'])
+        expect(python.locator('article.opened .run-badge')).to_have_text('成功')
+        previous.get_by_text('查看日志').click()
+        expect(buttons).to_have_text(['去 T3 排错'])
+        # A managed historical run must reuse its conversation, even after a success.
+        page.route(f'**/api/local-t3/maintenance/local/{failed_id}', lambda route: route.fulfill(
+            json={'repair': {'label':'维护中', 'title':'原维护对话'}}))
+        count = len(calls)
+        buttons.click()
+        expect(python.get_by_label('原对话标题')).to_have_value('原维护对话')
+        assert len(calls) == count
+        previous.get_by_text('收起').click()
+        expect(python.get_by_label('原对话标题')).to_have_count(0)
+        expect(buttons).to_have_text(['运行任务'])
         assert not errors, errors
         context.close()
 

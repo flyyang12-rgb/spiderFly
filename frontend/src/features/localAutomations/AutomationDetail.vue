@@ -481,7 +481,7 @@ onBeforeUnmount(() => {
       <button class="button secondary danger" :disabled="offline" @click="emit('remove',watchItem)">确认移除</button>
     </footer>
     <footer v-else :class="{'issue-actions':canOffer && row.today.issue}">
-      <button v-if="watchItem && !personal" class="button danger unfollow" @click="removing=true">取消关注</button>
+      <button v-if="watchItem && !personal" class="button danger unfollow footer-link" @click="removing=true">取消关注</button>
       <button v-if="running && today.canLocalRerun" ref="stopButton" class="button secondary" :disabled="offline || !!today.rerunningKey"
         @click="confirmAction('stop')">停止重跑</button>
       <button v-if="row.today.issue && row.today.issueRunKey && !debugRun" class="button secondary"
@@ -577,7 +577,6 @@ a{text-decoration:none}
 .hint.danger {color:#61261a;background:#fff8f6;border:1px solid #f3d6cf;border-left:3px solid #d4523d;margin-top:12px;font-size:13.5px;line-height:1.65}
 summary {cursor:pointer}
 summary span {float:right}
-.issue-actions .button {padding-inline:12px;font-size:13.5px}
 .confirm-rerun{font-size:14px;line-height:1.5;max-height:50dvh;overflow:auto}
 .confirm-rerun>span{flex:1 1 160px;min-width:0;overflow-wrap:anywhere;margin-right:auto}
 .confirm-target strong{color:var(--brand-strong);margin-right:10px;font-weight:600}
@@ -588,9 +587,6 @@ summary span {float:right}
 .rerun-toast {position:absolute;top:8px;bottom:auto;left:50%;right:auto;translate:-50% 0;min-width:0;width:max-content;padding:7px 12px;font-size:14px;pointer-events:none}
 @media(max-width:534px){
   .rerun-toast {left:auto;right:49px;translate:none}
-  .issue-actions {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
-  .issue-actions .button {padding-inline:6px}
-  .issue-actions .unfollow {grid-column:1/-1;justify-self:start}
 }
 @media(max-width:355px){
   .automation-drawer:has(.rerun-toast) header h2 {visibility:hidden}

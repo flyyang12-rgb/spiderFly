@@ -38,14 +38,21 @@ def init_tables(conn):
 def for_owner(user):
     # A maintenance result replaces the original failure. Remote administrators
     # already have an independent inbox which includes the complete error summary.
-    scope = """FROM task_failure_notices n JOIN tasks t ON t.id=n.task_id
-               WHERE n.owner_id=? AND (
-                 (n.source='remote' AND ?=0) OR
-                 (n.source='local' AND NOT EXISTS (
-                   SELECT 1 FROM maintenance_jobs j WHERE j.execution_id=n.run_id OR j.rerun_execution_id=n.run_id
-                 )))"""
-    args = (user["id"], int(user["role"] in {"admin", "super_admin"}))
     with connection() as conn:
+        has_t3 = table_exists(conn, "local_t3_runs") and table_exists(conn, "repair_cases")
+        t3_filter = (
+            " AND NOT EXISTS (SELECT 1 FROM local_t3_runs lr JOIN repair_cases rc ON rc.id=lr.case_id "
+            "WHERE lr.kind='local' AND lr.run=n.run_id AND rc.machine='t3:local' "
+            "AND rc.state IN ('succeeded','failed','human','banned'))"
+            if has_t3 else ""
+        )
+        scope = f"""FROM task_failure_notices n JOIN tasks t ON t.id=n.task_id
+                   WHERE n.owner_id=? AND (
+                     (n.source='remote' AND ?=0) OR
+                     (n.source='local' AND NOT EXISTS (
+                       SELECT 1 FROM maintenance_jobs j WHERE j.execution_id=n.run_id OR j.rerun_execution_id=n.run_id
+                     ){t3_filter}))"""
+        args = (user["id"], int(user["role"] in {"admin", "super_admin"}))
         items = conn.execute("""SELECT n.id,n.task_id,t.name AS task_name,n.source,n.status,n.occurred_at,n.read_at,
                                  n.run_id """ + scope + " ORDER BY n.read_at IS NULL DESC,n.id DESC LIMIT 50", args)
         unread = conn.execute("SELECT COUNT(*) " + scope + " AND n.read_at IS NULL", args).fetchone()[0]

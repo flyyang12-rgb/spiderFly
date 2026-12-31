@@ -2,8 +2,8 @@
 工具：platform
 接入状态：参考索引，不授予执行能力
 主题：知识库定位、工具选型、目录
-版本：SpiderFly 工作区 2026-09-11
-核对日期：2026-09-11
+版本：SpiderFly 工作区 2026-12-31
+核对日期：2026-12-31
 适用范围：AI 技术问答与文档导航
 
 ## 知识库定位
@@ -16,6 +16,9 @@
 | DrissionPage / DP | [概览](drissionpage/overview.md)、[59 篇本地技术文档](drissionpage/catalog.md) | [drissionpage-v1 原生可选方案](drissionpage/runtime.md)，需固定依赖 |
 | Ego Lite | [持久登录态与分身规范](ego/overview.md) | 宿主机原生 Python 模板（`examples/ego_profile_template.py`），不走 WSL 沙箱或 AI 试跑 |
 | Playwright | [动态页面](scrapling/dynamic.md) | 已有浏览器相关能力，以实际工具为准；暂无独立完整专题 |
+
+## SpiderFly 任务管理
+- [Python 任务自动维护](maintenance.md#python-任务自动维护) · 查 T3 授权、故障分流、原机重跑、发版和维护提醒。旧脚本见[独立验收](maintenance.md#旧本机脚本的独立验收)。
 
 ## 浏览器连接问题
 DP 创建与试跑先读 [当前平台执行规则](drissionpage/runtime.md)。默认端口、接管任务浏览器、保留登录、与 Playwright 对接再读 [任务浏览器与端口](drissionpage/ports.md)，再按需查 [原生连接文档](drissionpage/reference/browser_control/connect_browser.md)。不要默认把任务浏览器和 DP 的默认 9222 当成同一个浏览器。

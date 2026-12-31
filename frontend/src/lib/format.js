@@ -68,7 +68,7 @@ export function runCaption(run) {
 }
 
 export function sourceLabel(source) {
-  return { schedule: '定时调度', maintenance: '修复重跑' }[source] || '手动运行'
+  return { schedule: '定时调度', maintenance: '重跑调度' }[source] || '手动运行'
 }
 
 export function programStatusLabel(status) {

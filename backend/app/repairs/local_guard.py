@@ -57,7 +57,9 @@ def _result(case, row):
     if case['kind'] == 'remote':
         result = local_outcome.remote_result(case['run'])
         if not result and row['package']:
-            raise ValueError('项目包缺少重试终态')
+            binding = json.loads(case.get('binding') or '{}')
+            if binding.get('t3_environment') != 'local':
+                raise ValueError('项目包缺少重试终态')
         return result
     if row['result_source'] == 'result_json':
         return StructuredResult(row['business_outcome'], row['result_code'], row['result_message'],
@@ -132,7 +134,7 @@ def sweep():
     now = datetime.fromisoformat(db.utc_now())
     with db.transaction() as conn:
         rows = conn.execute("""SELECT c.id,c.state,r.kind FROM repair_cases c JOIN local_t3_runs r ON c.id=r.case_id
-            WHERE c.state IN ('queued','analyzing','uncertain','review')
+            WHERE c.state IN ('queued','analyzing','uncertain','review','verifying')
             AND r.kind IN ('local','remote') AND julianday(c.created)<=julianday(?)""",
             ((now-LIMIT).isoformat(),)).fetchall()
         for case in rows:

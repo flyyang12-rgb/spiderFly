@@ -11,7 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_runtime import app, database as db, seed
 from app import project_packages
-from app.repairs import local_admin
+from app.repairs import linked_t3, local_admin, local_cases
 
 
 def prepare(password):
@@ -64,6 +64,32 @@ def check_switch(page, drawer, task):
     page.set_viewport_size(dict(width=1280, height=850))
 
 
+def check_version_note(page, drawer, task, run):
+    original = '项目源码或执行版本与确认时不同，请核对'
+    expected = '版本不一致，未启动自动修复，请人工处理。'
+    db.execute("UPDATE repair_cases SET note=? WHERE id='unit'", (original,))
+    with patch.object(linked_t3, 'environment', return_value='test'), db.connection() as conn:
+        repair = local_cases.status(conn, 'local', run)
+        assert repair['label'] == '需人工处理' and repair['note'] == expected
+    # A running controller can still return the previous wording on both reads.
+    legacy = dict(repair, note='该次运行因旧版源码检查转人工。新运行按实际执行版本排错。')
+    with patch.object(local_cases, 'status', return_value=legacy):
+        drawer.get_by_role('button', name='关闭任务详情').click()
+        expect(drawer).to_have_count(0)
+        page.locator(f'[data-object-key="task:{task}"] .auto-title').click()
+        expect(drawer.locator('.maintenance-note')).to_have_text(expected)
+        expect(drawer.get_by_label('初步分析')).to_contain_text('合成失败')
+        # No thread was created for this historical failure. Allow a manual launch.
+        page.route('**/api/local-t3/open', lambda r: r.fulfill(json={}), times=1)
+        with page.expect_request('**/api/local-t3/open') as launch:
+            drawer.locator('footer .primary').click()
+        assert launch.value.post_data_json == {'project_path': r'D:\Workspace\市场部\示例'}
+        expect(drawer).not_to_be_visible()
+        assert '合成失败' in page.evaluate('window.copied')
+        page.evaluate('window.copied = null')
+    assert db.fetch_one("SELECT note FROM repair_cases WHERE id='unit'")['note'] == original
+
+
 def check(browser, url, password, task, run):
     unsafe, errors = [], []
     clients = []
@@ -78,6 +104,7 @@ def check(browser, url, password, task, run):
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.route('**/api/local-t3/open', lambda r: (unsafe.append(r.request.url), r.abort()))
             page.add_init_script("Object.defineProperty(navigator,'clipboard',{value:{writeText:async s=>window.copied=s}})")
+            page.route('**/api/local-t3/capabilities', lambda r: r.fulfill(json={'can_launch':True, 'cli_available':True}))
             page.goto(url)
             page.locator('.sidebar-nav button').filter(has_text='Python 任务').click()
             page.locator('.center-query input').fill('维护测试')
@@ -85,11 +112,17 @@ def check(browser, url, password, task, run):
             drawer = page.get_by_role('dialog', name='任务详情')
             if index == 0:
                 check_switch(page, drawer, task)
+                check_version_note(page, drawer, task, run)
                 db.execute("UPDATE repair_cases SET state='analyzing',note='' WHERE id='unit'")
-                drawer.get_by_role('button',name='关闭任务详情').click()
-                expect(drawer).not_to_be_visible()
                 page.locator(f'[data-object-key="task:{task}"] .auto-title').click()
             expect(drawer.locator('.maintenance-switch').get_by_role('status')).to_have_text('维护中')
+            footer = drawer.locator('footer.issue-actions')
+            expect(footer.locator('.button')).to_have_text(['打开项目', '标记已处理', '重新运行', '去 T3 排错'])
+            expect(drawer.locator('.maintenance-switch').get_by_role('button', name='查看原对话标题')).to_be_visible()
+            with page.expect_request(f'**/api/local-t3/maintenance/local/{run}') as request:
+                footer.get_by_role('button', name='去 T3 排错').click()
+            assert request.value.method == 'GET'
+            expect(drawer.get_by_label('原对话标题')).to_have_value('自动修复 unit')
             clients.append((page, drawer))
             with page.expect_request(f'**/api/local-t3/maintenance/local/{run}') as check_request:
                 drawer.get_by_role('button', name='查看原对话标题').click()
@@ -97,6 +130,11 @@ def check(browser, url, password, task, run):
             expect(drawer.get_by_label('原对话标题')).to_have_value('自动修复 unit')
             assert page.evaluate('window.copied') is None
         from app.repairs import local_guard
+        db.execute("UPDATE repair_cases SET state='verifying' WHERE id='unit'")
+        for page, drawer in clients:
+            drawer.get_by_role('button', name='查看原对话标题').click()
+            expect(drawer.locator('.maintenance-switch').get_by_role('status')).to_have_text('原机验证中')
+        db.execute("UPDATE repair_cases SET state='analyzing' WHERE id='unit'")
         db.execute("UPDATE repair_cases SET created=datetime('now','-15 minutes') WHERE id='unit'")
         local_guard.sweep()
         assert db.fetch_one("SELECT state FROM repair_cases WHERE id='unit'")['state'] == 'failed'
@@ -105,6 +143,7 @@ def check(browser, url, password, task, run):
             detail = drawer.get_by_role('button', name='维护失败，查看详情')
             badge = detail.locator('.run-badge.failed')
             expect(badge).to_have_text('失败')
+            expect(drawer.locator('footer .primary')).to_have_text('去 T3 排错')
             expect(badge.locator('svg')).to_be_visible()
             expect(badge).to_have_css('background-color', 'rgb(255, 231, 227)')
             expect(detail).to_have_attribute('title', '15 分钟内未完成维护，请先核对原对话')
@@ -112,6 +151,50 @@ def check(browser, url, password, task, run):
                 detail.click()
             assert check_request.value.method == 'GET'
             assert page.evaluate('window.copied') is None
+        # Remote viewers have no switch. Their single failure badge stays outside the footer.
+        def no_switch(route):
+            response = route.fetch()
+            activity = response.json()
+            activity.pop('maintenance', None)
+            route.fulfill(response=response, json=activity)
+        page.route(f'**/api/tasks/{task}/activity', no_switch)
+        drawer.get_by_role('button', name='关闭任务详情').click()
+        expect(drawer).to_have_count(0)
+        page.locator(f'[data-object-key="task:{task}"] .auto-title').click()
+        record = drawer.get_by_label('维护记录', exact=True)
+        expect(record.get_by_role('button')).to_have_count(1)
+        expect(record.get_by_role('button', name='维护失败，查看详情')).to_be_visible()
+        expect(drawer.locator('footer .button')).to_have_text(['打开项目', '标记已处理', '重新运行', '去 T3 排错'])
+        # Check the successful path with a normal execution row and its real stdout.
+        page, drawer = clients[0]
+        drawer.get_by_role('button', name='关闭任务详情').click()
+        now = db.utc_now()
+        with db.transaction() as conn:
+            rerun = conn.execute("""INSERT INTO executions(task_id,status,trigger_source,created_at,started_at,
+                ended_at,duration_ms,stdout) VALUES(?,'success','maintenance',?,?,?,42000,'新增 2 条')""",
+                (task, now, now, now)).lastrowid
+            conn.execute("UPDATE repair_cases SET machine='t3:local',state='succeeded',note='' WHERE id='unit'")
+            conn.execute("""UPDATE local_t3_runs SET finished=?,binding=json_object('title','维护 12-31｜维护测试'),
+                evidence=json_object('kind','local','run',?) WHERE case_id='unit'""", (now, rerun))
+        page.reload()
+        page.locator('.sidebar-nav button').filter(has_text='Python 任务').click()
+        page.locator(f'[data-object-key="task:{task}"] .auto-title').click()
+        rows = drawer.locator('.run-row')
+        expect(rows.first).to_contain_text('成功')
+        expect(rows.first).to_contain_text('42秒 · 重跑调度')
+        expect(rows.nth(1)).to_contain_text('失败')
+        expect(rows.first.locator('.task-log')).to_contain_text('新增 2 条')
+        rows.first.get_by_role('button', name='收起').click()
+        rows.first.get_by_role('button', name='查看日志').click()
+        expect(rows.first.locator('.task-log')).to_contain_text('新增 2 条')
+        drawer.get_by_role('button', name='关闭任务详情').click()
+        page.get_by_role('button', name='维护提醒').click()
+        notice = page.get_by_role('dialog', name='维护提醒').locator('article')
+        expect(notice).to_have_count(1)
+        expect(notice.locator('p')).to_have_text('「维护 12-31｜维护测试」重跑成功了，请查收')
+        expect(notice.locator('.notice-dot.succeeded')).to_be_visible()
+        notice.get_by_role('button', name='查看重跑日志').click()
+        expect(page.get_by_role('dialog', name='执行日志')).to_contain_text('新增 2 条')
     assert not errors and not unsafe, (errors,unsafe)
     assert len(db.fetch_all('SELECT * FROM repair_cases')) == 1
 

@@ -246,6 +246,8 @@ def record_failure(execution_id):
     with transaction() as conn:
         from .project_packages import for_execution
         from .repairs import local_cases
+        if local_cases.is_trial(conn, 'local', execution_id):
+            return _failure_decision(conn, execution_id, 'repair_rerun', 'T3 原机验证不重复触发维护')
         if for_execution(conn, execution_id):
             if local_cases.offer(conn, 'local', execution_id):
                 return _failure_decision(conn, execution_id, 'local_t3', '主控 T3 已接收本次维护判断')
@@ -719,12 +721,23 @@ def rollback(task_id:int,version_id:int,request:Request,user:dict=Depends(admin_
 def notices(user:dict=Depends(ready_user)):
     # Results survive closing the browser and restarting the host. Each recipient
     # has their own receipt; an administrator reading never clears the owner's copy.
+    from .repairs import local_cases
     args = (user['id'],user['id'],int(user['role']=='super_admin'))
     scope = "FROM maintenance_jobs j JOIN tasks t ON t.id=j.task_id LEFT JOIN executions e ON e.id=j.rerun_execution_id LEFT JOIN maintenance_notice_reads r ON r.job_id=j.id AND r.user_id=? WHERE j.ended_at IS NOT NULL AND (COALESCE(j.notice_owner_id,t.owner_id,t.created_by)=? OR ?=1)"
     items = fetch_all('SELECT j.id,j.task_id,t.name AS task_name,j.status,j.note,j.ended_at,j.rerun_execution_id,j.rerun_reason,e.status AS rerun_status,r.read_at '+scope+' ORDER BY (r.read_at IS NULL) DESC,j.id DESC LIMIT 50',args)
     count = fetch_one('SELECT COUNT(*) AS count '+scope+' AND r.read_at IS NULL',args)['count']
     failures, unread = task_notices.for_owner(user)
-    return {'items': items, 'failures': failures, 'unread_count': count + unread}
+    t3_items, t3_unread = local_cases.inbox(user, today_only=True)
+    return {'items': items, 'failures': failures, 't3': t3_items, 't3_unread': t3_unread, 'unread_count': count + unread + t3_unread}
+
+
+@router.post('/t3-notices/{case_id}/read')
+def read_t3_notice(case_id: str, user: dict = Depends(ready_user)):
+    from .repairs import local_cases
+    with transaction() as conn:
+        if not local_cases.mark_notice_read(conn, case_id, user):
+            raise HTTPException(404, '通知不存在')
+    return {'read': True}
 
 
 @router.post('/failures/{notice_id}/read')

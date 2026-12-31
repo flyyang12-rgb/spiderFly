@@ -9,10 +9,15 @@ import re
 
 from .. import database as db
 from ..services import failure_reason, local_t3
-from . import codex, desktop, local_cases, local_guard, local_notice, local_outcome, queue, remote_t3, triage
+from . import codex, desktop, linked_t3, local_cases, local_guard, local_notice, local_outcome, queue, remote_t3, repair_sources, triage
 
 log = logging.getLogger(__name__)
 _ID = re.compile(r'[\w][\w:%.+-]{0,511}')
+_LOCAL_MANUAL_RE = re.compile(
+    r'需要人工|需人工|请本人|需要本人|人工处理|人工介入|人工扫码|等待人工|请先扫码|需要扫码|需扫码|'
+    r'请手动|请先登录|请重新登录|无法自动登录|无法自动修复|无法修复|未能修复|已停止维护|放弃修复',
+    re.I,
+)
 
 
 def details(conn, kind, run):
@@ -134,10 +139,27 @@ def start_one(factory=None):
     key = case['id']
     binding = json.loads(case['binding'])
     is_remote = bool(binding.get('remote_host_id'))
+    linked = bool(binding.get('t3_environment'))
     try:
         from .local_admin import source_digest
         path, root = local_cases.project(binding['task']['path'])
-        if binding['baseline'] != case['baseline'] or source_digest(path) != binding['source']:
+        if linked:
+            with db.connection() as conn:
+                if reason := local_cases.check(conn, case):
+                    raise linked_t3.Manual(reason)
+            if binding['t3_environment'] == linked_t3.LOCAL:
+                call = factory(path)
+                target = workspace(call, root, allow_empty=binding['workspace'] == str(root))
+                if binding['workspace'] not in (target, str(root)):
+                    raise linked_t3.Manual('已绑定的部门工作台已变化，请核对')
+                binding['workspace'] = target
+            else:
+                dispatch_root = linked_t3.dispatcher()
+                call = factory(dispatch_root)
+                linked_t3.require_link(call, binding)
+                binding['workspace'] = workspace(call, dispatch_root, allow_empty=True)
+            repair_sources.stage(binding, case)
+        elif binding['baseline'] != case['baseline'] or source_digest(path) != binding['source']:
             with db.transaction() as conn:
                 local_guard.stop(conn, case, '项目源码或执行版本与确认时不同，请核对')
             return
@@ -148,13 +170,15 @@ def start_one(factory=None):
                     raise ValueError()
                 if not remote_t3.available(conn, remote_host):
                     return
-        else:
+        elif not linked:
             call = factory(path)
             target = workspace(call, root, allow_empty=binding['workspace'] == str(root))
             if target != binding['workspace'] and binding['workspace'] != str(root):
                 raise ValueError()
     except Exception as exc:
-        msg = exc.detail if hasattr(exc, 'detail') and isinstance(exc.detail, str) else '请核对主控项目目录、AGENTS.md 和部门工作台'
+        msg = str(exc) if isinstance(exc, linked_t3.Manual) else '请核对主控项目目录、AGENTS.md 和部门工作台'
+        if not linked and hasattr(exc, 'detail') and isinstance(exc.detail, str):
+            msg = exc.detail
         with db.transaction() as conn:
             local_guard.stop(conn, case, msg)
         return
@@ -168,16 +192,29 @@ def start_one(factory=None):
             return local_guard.stop(conn, case, str(exc))
         if info is None:
             return
-        if '异常' not in info and triage.clean(message_hint) and message_hint.strip() != failure_reason.UNKNOWN:
+        direct = binding.get('t3_environment') == linked_t3.LOCAL
+        if (not linked or (direct and not any(info.values()))) and '异常' not in info and triage.clean(message_hint) and message_hint.strip() != failure_reason.UNKNOWN:
             info = {'异常': triage.clean(message_hint)}
         if not any(info.values()):
-            return local_guard.stop(conn, case, '缺少可安全发送的异常或日志，请人工核对')
-        message = prompt(binding, case, info)
+            if direct:
+                info = {'异常': '任务执行失败，请结合最近一次运行日志与源码排查修复'}
+            else:
+                return local_guard.stop(conn, case, '缺少可安全发送的异常或日志，请人工核对')
+        message = linked_t3.prompt(binding, case, info) if linked else prompt(binding, case, info)
         if local_guard.expired(case['created'], db.utc_now()):
             return local_guard.expire(conn, case)
         if not queue.take(conn, case_id=key):
             return
         conn.execute('UPDATE repair_cases SET batch=? WHERE id=?', (batch, key))
+        if linked:
+            try:
+                linked_t3.instructions(binding, case, message)
+            except (OSError, ValueError):
+                # Undo this transaction's claim before reporting the pre-dispatch failure.
+                conn.execute("UPDATE repair_cases SET state='queued' WHERE id=?", (key,))
+                return local_guard.stop(conn, case, '无法写入本单维护说明，请核对项目工作目录')
+            conn.execute('UPDATE local_t3_runs SET binding=? WHERE case_id=?',
+                         (json.dumps(binding, ensure_ascii=False), key))
         if is_remote:
             remote_t3.enqueue_job(conn, key, binding['remote_host_id'], binding, message)
             return
@@ -195,13 +232,87 @@ def start_one(factory=None):
     _set(key, 'analyzing', '', reply['threadId'], reply['runId'])
 
 
+def _local_has_edits(binding) -> bool:
+    from hashlib import sha256
+    project = Path(binding['task']['path'])
+    for local, metadata in (binding.get('workspace_files') or {}).items():
+        try:
+            current = repair_sources._read(project / local)
+        except Exception:
+            return False
+        if sha256(current).hexdigest() != metadata['before']:
+            return True
+    return False
+
+
+def _last_assistant_text(snapshot) -> str:
+    messages = snapshot.get('messages') if isinstance(snapshot, dict) else None
+    if not isinstance(messages, list):
+        return ''
+    for item in reversed(messages):
+        if isinstance(item, dict) and item.get('role') == 'assistant':
+            text = item.get('text')
+            if isinstance(text, str) and text.strip():
+                return text[-4000:]
+    return ''
+
+
+def _newer_success(conn, case):
+    if case['kind'] == 'local':
+        return conn.execute(
+            """SELECT id FROM executions WHERE task_id=? AND id>? AND status='success' AND exit_code=0
+               ORDER BY id DESC LIMIT 1""",
+            (case['task_id'], case['run']),
+        ).fetchone()
+    return conn.execute(
+        """SELECT id FROM remote_runs WHERE task_id=? AND id>? AND status='succeeded' AND exit_code=0
+           ORDER BY id DESC LIMIT 1""",
+        (case['task_id'], case['run']),
+    ).fetchone()
+
+
+def _sync_published_for_direct(conn, case, binding) -> bool:
+    """Allow an unattended T3 thread that already published a new version to still run and sync UI status."""
+    from .. import project_packages
+    task = conn.execute(
+        """SELECT t.* FROM tasks t JOIN local_t3_grants g ON g.task_id=t.id
+           WHERE t.id=? AND g.generation=? AND t.enabled=1 AND t.archived=0""",
+        (case['task_id'], case['generation']),
+    ).fetchone()
+    if not task or local_cases.identity(task) != binding['task']:
+        return False
+    package = project_packages.for_task(conn, task['id'])
+    version = conn.execute(
+        """SELECT v.id,v.digest FROM maintenance_policies p JOIN task_code_versions v
+           ON v.task_id=p.task_id AND v.id=p.active_version_id WHERE p.task_id=? AND v.approved=1""",
+        (task['id'],),
+    ).fetchone()
+    if not version:
+        return False
+    new_digest = package['digest'] if package else version['digest']
+    if task['version'] == case['version'] and new_digest == case['baseline']:
+        return False
+    binding['base_id'] = version['id']
+    binding['baseline'] = new_digest
+    binding['already_published'] = True
+    case['version'] = task['version']
+    case['baseline'] = new_digest
+    case['binding'] = json.dumps(binding, ensure_ascii=False)
+    conn.execute('UPDATE local_t3_runs SET version=?,binding=? WHERE case_id=?',
+                 (task['version'], case['binding'], case['id']))
+    conn.execute('UPDATE repair_cases SET baseline=? WHERE id=?', (new_digest, case['id']))
+    return True
+
+
 def reconcile(case, factory=transport):
     binding = json.loads(case['binding'])
     key, thread, run = case['id'], case['thread_id'], case['run_id']
     title = binding.get('title') or '自动修复 ' + key
+    direct = binding.get('t3_environment') == linked_t3.LOCAL
+    reply_text = ''
     try:
         path, _ = local_cases.project(binding['task']['path'])
-        call = factory(path)
+        call = factory(linked_t3.dispatcher() if binding.get('t3_environment') and not direct else path)
         if not thread:
             rows = _read(call, ['list','--project',binding['workspace']])
             matches = [r for r in rows if r.get('title') == title and (
@@ -211,14 +322,17 @@ def reconcile(case, factory=transport):
             thread, run = matches[0]['threadId'], matches[0]['latestRunId']
         if not _ID.fullmatch(thread):
             raise ValueError()
-        snapshot = _read(call, ['show','--messages','0',thread])
+        snapshot = _read(call, ['show','--messages','5' if direct else '0',thread])
         meta = snapshot['thread']
         latest = meta['latestRunId']
+        valid_run = (meta['runCount'] >= 1) if direct else (meta['runCount'] == 1 and latest == run)
         if (not _ID.fullmatch(latest) or meta['threadId'] != thread
                 or not _matches_project(call, binding, meta['projectId'], thread) or meta['title'] != title
                 or meta['providerInstanceId'] != binding['provider'] or meta['model'] != binding['model']
-                or meta['runCount'] != 1 or latest != run or meta.get('movedTo')):
+                or not valid_run or meta.get('movedTo')):
             raise ValueError()
+        if direct:
+            run = latest
         if not _ID.fullmatch(run):
             raise ValueError()
         if meta['pendingRequestCount'] or meta.get('waitingForInput') or meta['status'] == 'waiting':
@@ -232,13 +346,15 @@ def reconcile(case, factory=transport):
             return
         if meta.get('activeRunId') or meta['status'] not in ('completed','failed','cancelled','interrupted','rolled_back'):
             raise ValueError()
+        if direct:
+            reply_text = _last_assistant_text(snapshot)
     except Exception:
         if case['state'] == 'analyzing':
             _set(key, 'uncertain', '未能唯一确认原对话、授权步骤或后台任务状态，请核对原对话，勿重复发送')
         return
     with db.transaction() as conn:
         # A late result releases the original project's editing guard, never reopens a failed case.
-        current = conn.execute("SELECT id,state,created FROM repair_cases WHERE id=?", (key,)).fetchone()
+        current = conn.execute("SELECT id,state,created,baseline,owner FROM repair_cases WHERE id=?", (key,)).fetchone()
         if (current and current['state'] in ('analyzing', 'uncertain')
                 and local_guard.expired(current['created'], db.utc_now())):
             local_guard.expire(conn, dict(current, kind=case['kind']))
@@ -248,24 +364,64 @@ def reconcile(case, factory=transport):
             return
         if not current or current['state'] not in ('analyzing','uncertain'):
             return
+        case = dict(case, baseline=current['baseline'], owner=current['owner'])
+        if direct and meta['status'] == 'completed':
+            binding['workspace'] = meta['projectId']
+            conn.execute('UPDATE local_t3_runs SET binding=? WHERE case_id=?',
+                         (json.dumps(binding, ensure_ascii=False), key))
+            newer = _newer_success(conn, case)
+            if newer:
+                from . import project_finish
+                now = db.utc_now()
+                ver = conn.execute(
+                    """SELECT v.sequence,v.digest FROM maintenance_policies p JOIN task_code_versions v
+                       ON v.id=p.active_version_id WHERE p.task_id=?""",
+                    (case['task_id'],),
+                ).fetchone()
+                version_label = f"V{ver['sequence']}" if ver else '当前版本'
+                evidence = json.dumps(dict(kind=case['kind'], run=newer['id'], version=version_label,
+                                           outcome='原机运行已成功', changed=bool(_local_has_edits(binding))),
+                                      ensure_ascii=False)
+                conn.execute("UPDATE repair_cases SET thread_id=?,run_id=? WHERE id=?", (thread, run, key))
+                conn.execute('UPDATE local_t3_runs SET finished=?,evidence=? WHERE case_id=?', (now, evidence, key))
+                local_notice.cancel_attention(conn, key)
+                queue.record_success(conn, case, '原程序执行失败', '对话已直接完成修复并运行',
+                                     f"原机运行 #{newer['id']} 已成功，当前 {version_label}。")
+                project_finish.cleanup_local(key, binding)
+                return
+            _sync_published_for_direct(conn, case, binding)
         reason = local_cases.check(conn, case)
         state = 'human' if reason else 'review'
         if meta['status'] != 'completed':
             state, reason = 'failed', '原对话未正常完成'
+        if state == 'review' and direct:
+            if not binding.get('already_published') and not _local_has_edits(binding) and reply_text and _LOCAL_MANUAL_RE.search(reply_text):
+                state, reason = 'human', '对话提示需要人工处理或无法自动修复，未重跑'
+            else:
+                reason = '原对话已结束，准备在原执行机重跑'
+        elif state == 'review' and binding.get('t3_environment'):
+            reason = '正在核对关联电脑的修改和原执行版本'
         changed = conn.execute("""UPDATE repair_cases SET state=?,note=?,thread_id=?,run_id=?
             WHERE id=? AND state IN ('analyzing','uncertain')""",
             (state, reason or '原对话已结束，待核对修改、业务、版本及群回执', thread, run, key)).rowcount
         if changed and state == 'failed':
             conn.execute('UPDATE local_t3_runs SET finished=? WHERE case_id=?', (db.utc_now(), key))
             local_notice.alert(conn, key, reason, '本次自动维护已停止', '请核对原对话和项目修改', failed=True)
+            if direct:
+                from . import project_finish
+                project_finish.cleanup_backup(key)
         elif changed and state == 'human':
             local_notice.alert(conn, key, reason, '原对话已结束', '请核对任务和原对话')
+            if direct:
+                from . import project_finish
+                project_finish.cleanup_backup(key)
 
 
 def check_threads(*, overdue=False, factory=transport):
     with db.connection() as conn:
-        inflight = conn.execute("""SELECT r.*,c.id,c.thread_id,c.run_id,c.state,c.job FROM local_t3_runs r
-            JOIN repair_cases c ON c.id=r.case_id WHERE r.kind IN ('local','remote') AND c.machine='controller' AND (
+        inflight = conn.execute("""SELECT r.*,c.id,c.thread_id,c.run_id,c.state,c.job,c.baseline,c.owner FROM local_t3_runs r
+            JOIN repair_cases c ON c.id=r.case_id WHERE r.kind IN ('local','remote')
+            AND (c.machine='controller' OR c.machine LIKE 't3:%') AND (
             (c.state IN ('analyzing','uncertain') AND ?=0) OR (r.thread_pending=1 AND ?=1))""",
             (overdue, overdue)).fetchall()
     for item in inflight:
@@ -285,10 +441,12 @@ async def _periodic(operation, interval=15):
 
 
 async def loop():
+    from . import trials
     with db.transaction() as conn:
         conn.execute("""UPDATE repair_notices SET state='uncertain' WHERE state='sending'
                     AND case_id IN (SELECT case_id FROM local_t3_runs)""")
     # No slow T3 query or private delivery may block deadline checks or admissions.
     await asyncio.gather(_periodic(local_guard.sweep), _periodic(start_one), _periodic(check_threads),
                          _periodic(lambda: check_threads(overdue=True), 120),
-                         _periodic(local_outcome.inspect_reports), _periodic(local_notice.deliver, 5))
+                         _periodic(trials.advance, 5), _periodic(local_outcome.inspect_reports),
+                         _periodic(local_notice.deliver, 5))

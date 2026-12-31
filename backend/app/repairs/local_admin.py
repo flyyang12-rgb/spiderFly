@@ -66,7 +66,9 @@ def prepare(task_id, selection, factory=dispatcher.transport, account=notice.cli
     if from_drawer and root.parent != cases.controller_workspace():
         raise ValueError('请绑定主控 Workspace 下的部门项目')
     remote_host = None
-    if remote_t3.configured_host():
+    from . import linked_t3
+    target = linked_t3.environment()
+    if remote_t3.configured_host() and not target:
         with db.connection() as conn:
             try:
                 remote_host = remote_t3.require_host(conn)
@@ -81,11 +83,16 @@ def prepare(task_id, selection, factory=dispatcher.transport, account=notice.cli
     try:
         identity, _ = notice.account(account)
     except Exception:
-        raise ValueError('请核对主控飞书 CLI 机器人和本人账号') from None
+        if target == linked_t3.LOCAL:
+            identity = ''
+        else:
+            raise ValueError('请核对主控飞书 CLI 机器人和本人账号') from None
     binding = dict(task=task, department=root.name, workspace=workspace, baseline=baseline,
                    source=source_digest(path), account=identity, **selection.model_dump())
     if remote_host:
         binding['remote_host_id'] = remote_host['id']
+    if target:
+        binding['t3_environment'] = target
     return binding
 
 
@@ -134,8 +141,40 @@ def setting(conn, task_id):
     package = project_packages.for_task(conn, task_id)
     snapshot = (task_id, task['version'], cases.identity(task), task['generation'],
                 task['mode'], task['active_version_id'], package and package['digest'])
-    return dict(enabled=bool(task['generation']), revision=sha256(json.dumps(snapshot).encode()).hexdigest(),
-                version=task['version'])
+    from .linked_t3 import LOCAL, environment
+    target = environment()
+    result = dict(enabled=bool(task['generation']), revision=sha256(json.dumps((*snapshot, target)).encode()).hexdigest(),
+                  version=task['version'])
+    if target and task['generation']:
+        saved = json.loads(conn.execute('SELECT binding FROM local_t3_grants WHERE task_id=?', (task_id,)).fetchone()[0])
+        if cases.identity(task) != saved['task']:
+            result['hint'] = '任务绑定已变化，请核对项目目录和执行电脑，重新确认自动维护'
+            return result
+        if target == LOCAL:
+            result['hint'] = ''
+        else:
+            result['hint'] = 'T3 关联电脑排错，原机核验后有修改才发版，完成后发飞书'
+        recent = conn.execute("""SELECT c.state,c.published,c.note,t.run,t.kind,n.state AS delivery,
+            json_extract(r.evidence,'$.version') AS version
+            FROM local_t3_runs r JOIN repair_cases c ON c.id=r.case_id
+            JOIN t3_trials t ON t.case_id=c.id
+            LEFT JOIN repair_notices n ON n.case_id=c.id AND n.event='succeeded'
+            WHERE r.generation=? ORDER BY c.rowid DESC LIMIT 1""", (task['generation'],)).fetchone()
+        if recent and recent['state'] in ('verifying','succeeded','human','failed'):
+            table = 'executions' if recent['kind'] == 'local' else 'remote_runs'
+            if recent['run'] == conn.execute(f'SELECT MAX(id) FROM {table} WHERE task_id=?', (task_id,)).fetchone()[0]:
+                result['trial_label'] = {'verifying':'原机验证中', 'succeeded':'维护成功',
+                                         'human':'需人工处理', 'failed':'维护失败'}[recent['state']]
+                result['hint'] = recent['note']
+                if recent['state'] == 'succeeded':
+                    if target == LOCAL:
+                        result['hint'] = ''
+                    else:
+                        sent = {'sent':'飞书已送达', 'uncertain':'飞书送达待核对'}.get(recent['delivery'], '飞书待发送')
+                        version = ('已启用 ' + recent['published'] if recent['published'] else
+                                   '沿用 ' + (recent['version'] or '原版'))
+                        result['hint'] = f"验证运行 #{recent['run']} 通过，{version}，{sent}"
+    return result
 
 
 def configure(task_id, enabled, revision, actor, audit):

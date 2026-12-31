@@ -26,6 +26,7 @@ export function runDay(run) {
 
 // Presentation only. The controller's busy flag still governs manual actions.
 export function maintenanceBadge(label) {
+  if (label === '原机验证中') return { text: label, tone: 'running' }
   if (['等待排错', 'T3 排错中', '待核验', '维护中'].includes(label)) return { text: '维护中', tone: 'running' }
   if (label === '维护成功') return { text: label, tone: 'success' }
   if (label === '失败' || label === '维护失败') return { text: '维护失败', tone: 'failed' }

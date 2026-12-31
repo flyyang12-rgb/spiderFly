@@ -712,6 +712,11 @@ def heartbeat(host_id: int, payload: dict) -> dict:
             row = conn.execute("""SELECT id FROM remote_runs WHERE host_id=? AND status='queued'
                 AND (project_digest IS NULL OR ?) ORDER BY id LIMIT 1""",
                 (host_id, supports_project_zip(host["agent_version"]))).fetchone()
+            from ..repairs import trials
+            if row and not trials.valid_before_start(conn, 'remote', row['id']):
+                conn.execute("""UPDATE remote_runs SET status='cancelled',stop_requested=1,finished_at=?
+                             WHERE id=? AND status='queued'""", (database.utc_now(), row['id']))
+                row = None
             if row:
                 active_id = row["id"]
                 conn.execute("UPDATE remote_runs SET status='preparing' WHERE id=?", (active_id,))
@@ -744,6 +749,10 @@ def claim_run(host_id: int, run_id: int) -> dict:
         if run["status"] not in {"preparing", "uncertain"} or run["started_at"] is not None:
             raise HTTPException(409, "任务已经开始或状态不允许确认领取")
         if run["claimed_at"] is None:
+            from ..repairs import trials
+            if not trials.valid_before_start(conn, 'remote', run_id):
+                conn.execute("UPDATE remote_runs SET status='stopping',stop_requested=1 WHERE id=?", (run_id,))
+                return {"stop_requested": True}
             required = (_version_tuple(host['agent_version']) or (0, 0, 0)) >= _version_tuple(ENVIRONMENT_AGENT_VERSION)
             conn.execute("UPDATE remote_runs SET claimed_at=?,status='preparing',environment_report_required=? WHERE id=?",
                          (database.utc_now(), int(required), run_id))

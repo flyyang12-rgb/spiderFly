@@ -718,5 +718,25 @@ label.center-query input[type=search] { width: 0; height: 100%; min-width: 0; fl
 .editor-disclosure-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; padding-top: 16px; }
 summary:focus-visible { outline: 2px solid rgba(0,145,57,.34); outline-offset: 4px; border-radius: 4px; }
 .modal > footer .button { min-width: 82px; }
+
+/* Python 任务和影刀应用共用同一套失败操作栏布局。 */
+dialog[open] > footer.issue-actions .button { min-width: 0; padding-inline: 12px; }
+dialog[open] > footer.issue-actions .footer-link {
+  margin-right: auto; min-height: 34px; background: transparent; border-color: transparent;
+  color: var(--muted); text-decoration: none;
+}
+dialog[open] > footer.issue-actions a.footer-link:hover { background: #f2faf5; color: var(--brand-strong); }
+@media (max-width: 534px) {
+  dialog[open] > footer.issue-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  dialog[open] > footer.issue-actions .button { padding-inline: 6px; }
+  dialog[open] > footer.issue-actions .footer-link { grid-column: 1 / -1; justify-self: start; }
+}
+@media (max-width: 500px) {
+  dialog[open] > footer.issue-actions { padding: 14px; }
+}
+@media (max-width: 360px) {
+  dialog[open] > footer.issue-actions .footer-icon-btn svg { display: none; }
+}
+
 @media (max-width: 850px) { .editor-layout { grid-template-columns: minmax(0, 1fr); gap: 22px; } }
 @media (max-width: 420px) { .editor-aside { padding: 16px; } .editor-disclosure > summary small { max-width: 130px; } }

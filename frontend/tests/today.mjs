@@ -69,6 +69,32 @@ test('按北京时间排除昨天和明天，按实际时刻比较主控与远�
   }
 })
 
+test('取消重跑保留同日最近一次异常和原处理标记，后续成功或运行中不回退', () => {
+  const at = (id, status) => ({ task_id:1, kind:'local', id, status, started_at:`${day}T0${id}:00:00+08:00` })
+  const cancelled = [at(4, 'cancelled'), at(5, 'cancelled')]
+  const entry = (rows, resolutions) => pythonEntry(task, latestRuns(rows, day).get(1), day, resolutions)
+  for (const status of ['failed', 'timeout', 'uncertain']) {
+    const failed = { ...at(2, status), kind:'remote', failure_reason:'原失败' }
+    const rows = [at(1, 'failed'), failed, ...cancelled]
+    for (const input of [rows, [...rows].reverse()]) {
+      const item = entry(input)
+      assert.equal(item.issueRunKey, 'remote:2')
+      assert.equal(item.time, failed.started_at)
+      assert.equal(item.hint, '原失败')
+      assert.ok(item.issue)
+      const handled = entry(input, new Map([[resolutionKey('task', 'remote:2'), { note:'已核对' }]]))
+      assert.equal(handled.label, '已处理')
+      assert.ok(!handled.issue)
+    }
+    assert.equal(entry([...rows, at(3, 'success')]).state, 'cancelled')
+    assert.equal(entry([...rows, at(6, 'success')]).state, 'success')
+    assert.equal(entry([...rows, at(6, 'running')]).state, 'running')
+    assert.equal(entry([...rows, at(6, 'failed')]).issueRunKey, 'local:6')
+  }
+  assert.equal(entry(cancelled).run.id, 5)
+  assert.equal(entry([{ ...at(1,'failed'), started_at:'2026-12-13T15:59:59Z' }, ...cancelled]).state, 'cancelled')
+})
+
 test('今日重跑成功后清除异常，失败和超时各计一项', () => {
   const success = automationEntry(row,day)
   assert.ok(success.success && !success.issue)

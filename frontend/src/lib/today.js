@@ -24,13 +24,21 @@ export function failureText(run, fallback = '') {
 
 export function latestRuns(items, day) {
   const byTask = new Map()
+  const cancelled = new Map()
+  function keepLatest(target, run, time) {
+    const last = target.get(run.task_id)
+    const diff = timestampOf(time) - timestampOf(last?.time)
+    if (last && (diff < 0 || (diff === 0 && last.id >= run.id))) return
+    target.set(run.task_id, { ...run, time })
+  }
   for (const run of items) {
     const time = run.started_at || run.created_at
     if (!run.task_id || shanghaiDateKey(time) !== day) continue
-    const last = byTask.get(run.task_id)
-    const diff = timestampOf(time) - timestampOf(last?.time)
-    if (last && (diff < 0 || (diff === 0 && last.id >= run.id))) continue
-    byTask.set(run.task_id, { ...run, time })
+    keepLatest(run.status === 'cancelled' ? cancelled : byTask, run, time)
+  }
+  // 取消重跑不会处理上一次失败。保留原运行的时间、日志和处理标记。
+  for (const [id, run] of cancelled) {
+    if (!isFailureStatus(byTask.get(id)?.status)) keepLatest(byTask, run, run.time)
   }
   return byTask
 }
@@ -47,12 +55,12 @@ function scheduled(task, day) {
   return false
 }
 
-const abnormal = state => ['failed', 'timeout', 'uncertain'].includes(state)
+export const isFailureStatus = state => ['failed', 'timeout', 'uncertain'].includes(state)
 export const resolutionKey = (source, runKey) => (source && runKey ? source + '|' + runKey : '')
 export function pythonEntry(task, run, day, resolutions) {
   const due = scheduled(task, day)
   const next = task.enabled && task.trigger_type !== 'manual' ? task.next_run_at : null
-  const rawIssue = abnormal(run?.status)
+  const rawIssue = isFailureStatus(run?.status)
   const issueSource = 'task'
   const issueRunKey = run ? (run.kind || 'local') + ':' + run.id : ''
   const resolved = rawIssue && issueRunKey ? resolutions?.get(resolutionKey(issueSource, issueRunKey)) || null : null
@@ -97,7 +105,7 @@ export function automationEntry(row, day, resolutions, recoveries) {
   const issueRunKey = row.watch
     ? (row.watch.latest?.job_uuid ? (row.watch.origin === 'personal' ? row.watch.app_uuid : row.watch.id) + ':' + row.watch.latest.job_uuid : '')
     : (row.task?.latest_run?.id ? row.task.id + ':' + row.task.latest_run.id : '')
-  const rawIssue = !!time && abnormal(row.state.kind)
+  const rawIssue = !!time && isFailureStatus(row.state.kind)
   const originalSuccess = !!time && row.state.kind === 'success'
   const key = (rawIssue || originalSuccess) && resolutionKey(issueSource, issueRunKey)
   // Cloud retries sometimes reuse the job id. Earlier actions only resolve their own attempt.
