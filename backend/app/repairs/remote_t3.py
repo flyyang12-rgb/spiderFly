@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from .. import database as db
 from ..services import yingdao_read
-from . import linked_t3, local_cases, local_notice
+from . import local_cases, local_notice
 
 _MANUAL_RE = re.compile(
     r'需要本人|请本人|需人工|需要人工|人工处理|人工介入|人工扫码|等待人工|请先扫码|请手动|请先登录|请重新登录|无法自动登录|需要扫码|需扫码',
@@ -44,9 +44,9 @@ def init(conn) -> None:
 
 
 def configured_host() -> str:
-    target = linked_t3.environment()
-    if target:
-        return str(linked_t3.agent_id(target) or '')
+    # Linked T3 environments and SpiderFly execution hosts have separate identities.
+    if os.getenv('SPIDERFLY_T3_ENVIRONMENT_ID', '').strip():
+        return ''
     return os.getenv('SPIDERFLY_T3_REMOTE_HOST', '').strip()
 
 
@@ -59,9 +59,8 @@ def target_host(conn) -> dict | None:
             "SELECT * FROM agent_hosts WHERE id=? AND approval_status='approved' AND deleted_at IS NULL",
             (int(target),),
         ).fetchone()
-        if row or linked_t3.environment():
-            # A pinned Agent ID must never fall back to a display name.
-            return dict(row) if row else None
+        if row:
+            return dict(row)
     row = conn.execute(
         """SELECT * FROM agent_hosts
            WHERE (name=? OR machine_id=?) AND approval_status='approved' AND deleted_at IS NULL
@@ -166,9 +165,6 @@ def _end(conn, case, state, note):
     if state != 'review':
         conn.execute("UPDATE local_t3_runs SET finished=?,thread_pending=0 WHERE case_id=?", (now, key))
     if state in ('failed', 'human'):
-        if linked_t3.agent_id(json.loads(case['binding']).get('t3_environment')):
-            from . import project_finish
-            project_finish.cleanup_backup(key)
         local_notice.alert(conn, key, note, '本次维护已停止', '请核对原维护对话', failed=state == 'failed')
 
 
@@ -204,21 +200,6 @@ def poll(host_id: int, *, ready=True) -> dict:
                          (db.utc_now(), key))
             response['dispatch'] = dict(_item(job), prompt=job['prompt'])
         return response
-
-
-def _agent_result(conn, row, binding, text):
-    if reason := local_cases.check(conn, row):
-        return 'human', reason
-    conclusion = text.strip().rsplit('\n', 1)[-1].strip(' *。')
-    if conclusion == '需人工':
-        return 'human', '需本人处理，请查看原维护对话'
-    action = {'已修复': 'repair', '原版可安全重跑': 'retry'}.get(conclusion)
-    if not action:
-        return 'failed', '维护电脑未确认修复结果，未重跑'
-    binding['agent_action'] = action
-    conn.execute('UPDATE local_t3_runs SET binding=? WHERE case_id=?',
-                 (json.dumps(binding, ensure_ascii=False), row['id']))
-    return 'review', '排错已完成，准备在原执行机重跑'
 
 
 def report(host_id: int, case_id: str, payload: dict) -> dict:
@@ -270,11 +251,8 @@ def report(host_id: int, case_id: str, payload: dict) -> dict:
             local_guard.expire(conn, row, pending=False)
             conn.execute("UPDATE remote_t3_jobs SET state='failed',updated_at=? WHERE case_id=?", (now, case_id))
             return {'ok': True, 'state': 'failed'}
-        binding = json.loads(row['binding'])
         if event == 'error' or status != 'completed':
             state, note = 'failed', '未确认维护电脑上的对话，请核对原记录'
-        elif linked_t3.agent_id(binding.get('t3_environment')) == host_id:
-            state, note = _agent_result(conn, row, binding, text)
         elif not text.strip() or _FAIL_RE.search(text):
             state, note = 'failed', '远程排查未完成或没有返回结果，请核对原对话'
         elif _MANUAL_RE.search(text):

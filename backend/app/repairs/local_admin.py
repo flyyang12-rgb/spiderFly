@@ -70,7 +70,7 @@ def prepare(task_id, selection=None, factory=dispatcher.transport, account=notic
     remote_host = None
     from . import linked_t3
     target = linked_t3.environment()
-    if remote_t3.configured_host():
+    if remote_t3.configured_host() and not target:
         with db.connection() as conn:
             try:
                 remote_host = remote_t3.require_host(conn)
@@ -85,7 +85,7 @@ def prepare(task_id, selection=None, factory=dispatcher.transport, account=notic
     try:
         identity, _ = notice.account(account)
     except Exception:
-        if linked_t3.controller_source(target):
+        if target == linked_t3.LOCAL:
             identity = ''
         else:
             raise ValueError('请核对主控飞书 CLI 机器人和本人账号') from None
@@ -149,7 +149,7 @@ def setting(conn, task_id):
     package = project_packages.for_task(conn, task_id)
     snapshot = (task_id, task['version'], cases.identity(task), task['generation'],
                 task['mode'], task['active_version_id'], package and package['digest'])
-    from .linked_t3 import controller_source, environment
+    from .linked_t3 import LOCAL, environment
     target = environment()
     result = dict(enabled=bool(task['generation']), revision=sha256(json.dumps((*snapshot, target)).encode()).hexdigest(),
                   version=task['version'])
@@ -158,7 +158,7 @@ def setting(conn, task_id):
         if cases.identity(task) != saved['task']:
             result['hint'] = '任务绑定已变化，请核对项目目录和执行电脑，重新确认自动维护'
             return result
-        if controller_source(target):
+        if target == LOCAL:
             result['hint'] = ''
         else:
             result['hint'] = 'T3 关联电脑排错，原机核验后有修改才发版，完成后发飞书'
@@ -175,7 +175,7 @@ def setting(conn, task_id):
                                          'human':'需人工处理', 'failed':'维护失败'}[recent['state']]
                 result['hint'] = recent['note']
                 if recent['state'] == 'succeeded':
-                    if controller_source(target):
+                    if target == LOCAL:
                         result['hint'] = ''
                     else:
                         sent = {'sent':'飞书已送达', 'uncertain':'飞书送达待核对'}.get(recent['delivery'], '飞书待发送')
@@ -225,8 +225,91 @@ def close(key):
         notice.cancel_attention(conn, key)
 
 
+def refresh_department(task_ids, project_id, factory=dispatcher.transport):
+    """Rebind only the T3 ID for an existing, unchanged department path."""
+    from . import linked_t3
+    from ..services import cron_runs
+
+    if linked_t3.environment() != linked_t3.LOCAL:
+        raise ValueError('仅支持主控部门对话')
+    updates = []
+    for task_id in task_ids:
+        grant = db.fetch_one('SELECT * FROM local_t3_grants WHERE task_id=?', (task_id,))
+        if not grant:
+            raise ValueError('未授权的任务')
+        binding = json.loads(grant['binding'])
+        path, root = cases.project(binding['task']['path'])
+        if (root.parent != cases.controller_workspace() or root.name != binding['department']
+                or dispatcher.workspace(factory(path), root) != project_id):
+            raise ValueError('部门或工作台不匹配')
+        binding['workspace'] = project_id
+        updates.append((grant, binding))
+    with db.transaction() as conn:
+        for grant, binding in updates:
+            task_id = grant['task_id']
+            if (current(conn, task_id)[0] != binding['task'] or cron_runs._busy_reason(conn, task_id)
+                    or cases.project_busy(conn, cases.project_asset(binding['task']['path']))):
+                raise ValueError('任务已变化或正在运行')
+            if not conn.execute("""UPDATE local_t3_grants SET binding=?
+                    WHERE task_id=? AND generation=? AND binding=?""",
+                    (json.dumps(binding, ensure_ascii=False), task_id, grant['generation'], grant['binding'])).rowcount:
+                raise ValueError('维护授权已变化')
+            conn.execute("""INSERT INTO audit_logs(username,action,target_type,target_id,summary,ip_address,created_at)
+                VALUES('system','t3_refresh_department','task',?,?,'',?)""",
+                (task_id, f"已核对主控部门工作台 {binding['department']} · {project_id}", db.utc_now()))
+
+
+def resume_local(run, latest, sequence):
+    """Explicit same-day retry of a package failure stopped before a T3 thread was started."""
+    from . import linked_t3
+    from ..services import cron_runs
+
+    if linked_t3.environment() != linked_t3.LOCAL:
+        raise ValueError('仅支持主控部门对话')
+    with db.transaction() as conn:
+        now = db.utc_now()
+        row = conn.execute("""SELECT r.*,c.created,c.asset,c.baseline,c.note,g.binding AS grant_binding,
+                t.version AS task_version,date(e.ended_at,'+8 hours') AS day
+            FROM local_t3_runs r JOIN repair_cases c ON c.id=r.case_id
+            JOIN local_t3_grants g ON g.generation=r.generation AND g.task_id=r.task_id
+            JOIN tasks t ON t.id=r.task_id JOIN executions e ON e.id=r.run AND e.task_id=t.id
+            JOIN project_executions pe ON pe.execution_id=e.id
+            WHERE r.kind='local' AND r.run=? AND e.status='failed' AND t.target_host_id IS NULL
+              AND date(e.ended_at,'+8 hours')=date(?,'+8 hours')
+              AND c.state='human' AND c.thread_id IS NULL AND c.run_id IS NULL
+              AND r.thread_pending=0 AND r.evidence IS NULL
+              AND NOT EXISTS (SELECT 1 FROM t3_trials WHERE case_id=c.id)
+              AND (SELECT max(id) FROM executions WHERE task_id=t.id)=?""", (run, now, latest)).fetchone()
+        if not row:
+            raise ValueError('仅能重试今日未开对话的本机项目失败，或最新运行已变化')
+        task_id, key = row['task_id'], row['case_id']
+        task, digest, active = current(conn, task_id)
+        previous = json.loads(row['binding'])
+        binding = linked_t3.freeze(conn, task_id, json.loads(row['grant_binding']))
+        if (previous.get('manual_resume') or previous['task'] != task or binding['task'] != task
+                or digest != binding['baseline'] or sequence != active or not binding['base_id']
+                or cases.project_asset(task['path']) != row['asset'] or cases.project_busy(conn, row['asset'])
+                or cron_runs._busy_reason(conn, task_id)):
+            raise ValueError('维护授权、项目、运行或版本已变化')
+        binding['manual_resume'] = dict(latest=latest, day=row['day'], sequence=sequence,
+                                        original_digest=row['baseline'], original_time=row['created'])
+        payload = json.dumps(binding, ensure_ascii=False)
+        frozen = dict(row, binding=payload, version=row['task_version'])
+        if reason := cases.check(conn, frozen):
+            raise ValueError(reason)
+        conn.execute("UPDATE local_t3_runs SET binding=?,version=?,finished=NULL WHERE case_id=?",
+                     (payload, row['task_version'], key))
+        conn.execute("""UPDATE repair_cases SET state='queued',machine='t3:local',created=?,baseline=?,note=''
+                     WHERE id=?""", (now, digest, key))
+        notice.cancel_attention(conn, key)
+        conn.execute("""INSERT INTO audit_logs(username,action,target_type,target_id,summary,ip_address,created_at)
+            VALUES('system','t3_resume_local','task',?,?,'',?)""",
+            (task_id, f"原运行 #{run}，已核对至 #{latest}，指定 V{sequence} 重试，原状态：{row['note']}", now))
+        return key
+
+
 def main():
-    parser = argparse.ArgumentParser(description='主控本机维护。只管理已核对的任务，不触发业务执行。')
+    parser = argparse.ArgumentParser(description='主控本机维护。resume 会触发一次真实的自动维护。')
     commands = parser.add_subparsers(dest='command', required=True)
     add = commands.add_parser('enable')
     add.add_argument('tasks', type=int, nargs='+')
@@ -234,6 +317,13 @@ def main():
     add.add_argument('--provider', default='codex')
     commands.add_parser('pause').add_argument('task', type=int)
     commands.add_parser('close').add_argument('case')
+    refresh = commands.add_parser('refresh-department', help='核对并更新同一路径的 T3 部门项目编号')
+    refresh.add_argument('project_id')
+    refresh.add_argument('tasks', type=int, nargs='+')
+    retry = commands.add_parser('resume', help='按指定的当前版本恢复今日未派发的维护')
+    retry.add_argument('execution', type=int)
+    retry.add_argument('--latest', required=True, type=int)
+    retry.add_argument('--version', required=True, type=int)
     commands.add_parser('status')
     args = parser.parse_args()
     if not db.DB_PATH.is_file():
@@ -245,6 +335,11 @@ def main():
             print('原版本摘要', binding['baseline'], '工作台', binding['workspace'])
             if input('已核对源码与版本、部门权限、内部重试和当前飞书 CLI 本人账号？输入任务号确认：') == str(task_id):
                 enable(task_id, binding)
+    elif args.command == 'refresh-department':
+        refresh_department(args.tasks, args.project_id)
+        print('已核对部门工作台', args.tasks)
+    elif args.command == 'resume':
+        print('已提交原机维护', resume_local(args.execution, args.latest, args.version))
     elif args.command == 'pause':
         pause(args.task)
     elif args.command == 'close':

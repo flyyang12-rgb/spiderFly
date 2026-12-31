@@ -130,7 +130,7 @@ def _work_snapshot(project: Path) -> list[str] | None:
 def stage(binding, case):
     """Index the actual A project, retaining its pre-edit source separately for conflict checks."""
     snapshot = original(binding, case)
-    direct = linked_t3.controller_source(binding['t3_environment'])
+    direct = binding['t3_environment'] == linked_t3.LOCAL
     project = Path(binding['task']['path'])
     found = _workspace_files(project)
     mapping = {}
@@ -244,7 +244,7 @@ def _validate(before, after, name, *, direct=False):
 
 
 def build(binding, case):
-    direct = linked_t3.controller_source(binding.get('t3_environment'))
+    direct = binding.get('t3_environment') == linked_t3.LOCAL
     doc = linked_t3.decision(binding, case)
     snapshot = original(binding, case)
     if direct and binding.get('already_published'):
@@ -275,8 +275,6 @@ def build(binding, case):
     if direct:
         doc['files'] = sorted(modified)
         doc['action'] = 'repair' if modified else 'retry'
-        if linked_t3.agent_id(binding['t3_environment']) and binding.get('agent_action') != doc['action']:
-            raise Manual('维护结论与主控项目实际改动不一致，未重跑')
     elif set(doc['files']) != modified:
         raise Manual('A 项目实际修改范围与 T3 回执不同，未重跑')
     doc['workspace_sha256'] = checked

@@ -150,12 +150,25 @@ def check(conn, frozen, *, trial=None):
             AND source='task' AND run_key=?""", (f'{kind}:{run}',)).fetchone():
         return '原故障已处理'
     table = 'remote_runs' if kind == 'remote' else 'executions'
+    after = run
+    resume = binding.get('manual_resume') if kind == 'local' else None
+    if resume:
+        # An operator may acknowledge cancelled attempts, never a newer result or a live run.
+        after = resume['latest']
+        if (after < run or conn.execute("""SELECT 1 FROM executions e
+                LEFT JOIN execution_settlements s ON s.execution_id=e.id
+                WHERE e.task_id=? AND e.id>? AND e.id<=? AND
+                  (e.status<>'cancelled' OR e.ended_at IS NULL OR s.cleanup_confirmed IS NOT 1) LIMIT 1""",
+                (task['id'], run, after)).fetchone()):
+            return '后续运行未全部取消并收尾，未重跑'
+        if conn.execute("SELECT date(?,'+8 hours')<>?", (db.utc_now(), resume['day'])).fetchone()[0]:
+            return '已跨业务日，未重跑'
     if conn.execute(f"SELECT 1 FROM {table} WHERE task_id=? AND id>? AND id<>? LIMIT 1",
-                    (task['id'], run, trial or 0)).fetchone():
+                    (task['id'], after, trial or 0)).fetchone():
         return '已有更新的运行，请核对原批次'
     if row['package']:
         current = project_packages.for_task(conn, task['id'])
-        expected_digest = binding['baseline'] if binding.get('already_published') else row['package']
+        expected_digest = binding['baseline'] if resume or binding.get('already_published') else row['package']
         if not current or current['digest'] != expected_digest:
             return '项目包已变化'
     else:
@@ -251,7 +264,7 @@ def status(conn, kind, run):
 
 
 def inbox(user: dict, *, today_only: bool = True) -> tuple[list[dict], int]:
-    """In-app SpiderFly maintenance-reminder items for controller projects maintained locally or via an Agent."""
+    """In-app SpiderFly maintenance-reminder items for direct local-T3 auto-maintenance."""
     from ..scheduling import shanghai_day_utc_bounds
     with db.connection() as conn:
         if not db.table_exists(conn, 'repair_cases') or not db.table_exists(conn, 'local_t3_runs'):
@@ -273,7 +286,7 @@ def inbox(user: dict, *, today_only: bool = True) -> tuple[list[dict], int]:
             JOIN tasks t ON t.id=r.task_id
             LEFT JOIN t3_trials tr ON tr.case_id=c.id
             LEFT JOIN t3_notice_reads nr ON nr.case_id=c.id AND nr.user_id=?
-            WHERE (c.machine='t3:local' OR c.machine LIKE 't3:agent:%') AND c.state IN ('succeeded','failed','human','banned')
+            WHERE c.machine='t3:local' AND c.state IN ('succeeded','failed','human','banned')
               AND (c.owner=? OR ?=1){day_filter}"""
         rows = conn.execute(
             """SELECT c.id, r.task_id, t.name AS task_name, c.state, c.note,
@@ -327,7 +340,7 @@ def mark_notice_read(conn, case_id: str, user: dict) -> int:
     is_admin = int(user.get('role') in {'admin', 'super_admin'})
     row = conn.execute(
         """SELECT c.id FROM repair_cases c JOIN local_t3_runs r ON r.case_id=c.id
-           WHERE c.id=? AND (c.machine='t3:local' OR c.machine LIKE 't3:agent:%') AND c.state IN ('succeeded','failed','human','banned')
+           WHERE c.id=? AND c.machine='t3:local' AND c.state IN ('succeeded','failed','human','banned')
              AND (c.owner=? OR ?=1)""",
         (case_id, user['id'], is_admin),
     ).fetchone()

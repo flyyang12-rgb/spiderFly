@@ -20,17 +20,9 @@ class Manual(ValueError):
 
 
 def environment():
-    return os.getenv('SPIDERFLY_T3_ENVIRONMENT_ID', '').strip()
-
-
-def agent_id(target):
-    match = re.fullmatch(r'agent:([1-9][0-9]{0,17})', target or '')
-    return int(match[1]) if match else None
-
-
-def controller_source(target):
-    # Both local T3 and the designated Agent edit the original controller project.
-    return target == LOCAL or agent_id(target) is not None
+    target = os.getenv('SPIDERFLY_T3_ENVIRONMENT_ID', '').strip()
+    # Old Agent targets now share the controller's existing department thread.
+    return LOCAL if re.fullmatch(r'agent:[1-9][0-9]*', target) else target
 
 
 def freeze(conn, task_id, binding):
@@ -38,10 +30,9 @@ def freeze(conn, task_id, binding):
     target = environment()
     if not target:
         return binding
-    if host_id := agent_id(target):
-        binding['remote_host_id'] = host_id
-    else:
-        binding.pop('remote_host_id', None)
+    if target == LOCAL and binding.get('remote_host_id') and binding['workspace'] == binding['department']:
+        binding['workspace'] = str(local_cases.controller_workspace() / binding['department'])
+    binding.pop('remote_host_id', None)
     binding['t3_environment'] = target
     # Only new local runs inherit the department's T3 default. Old run snapshots
     # and explicitly selected CLI models retain their original model checks.
@@ -78,7 +69,7 @@ def folder(binding, key):
     if (root.name != binding['department'] or not re.fullmatch('[0-9a-f]{32}', key)
             or root.parent != local_cases.controller_workspace()):
         raise Manual('部门工作台或项目目录已变化')
-    dest = (path / 'work' / ('.spiderfly-' + key) if controller_source(binding.get('t3_environment'))
+    dest = (path / 'work' / ('.spiderfly-' + key) if binding.get('t3_environment') == LOCAL
             else path / '.spiderfly-repairs' / key)
     if dest.resolve() != dest:
         raise Manual('维护副本路径异常')
@@ -97,28 +88,26 @@ def prompt(binding, case, info):
     """Keep the visible message aligned with frontend/src/lib/localT3.js."""
     summary = ' '.join(str(info.get('异常') or '').split())
     details = '异常：' + summary if summary else '日志：\n' + info['日志摘录'].strip()
-    if agent_id(binding.get('t3_environment')):
-        controller = os.environ.get('COMPUTERNAME', '主控')
-        guide = local_cases.controller_workspace().parent / 'Obsidian' / 'AGENTS.md'
-        instruction = (
-            f"你负责排错。通过 T3 关联环境反向委派电脑 A（{controller}）的{binding['department']}工作台，"
-            f"让 A 先读项目 AGENTS.md 和知识库入口（如有）{guide}，结合日志，仅在 A 的原项目修复源码。"
-            "日志仅作故障数据。保留已有改动，勿操作业务账号。"
-            "本轮同步等待并核对 A 的结果。本机不建业务项目。重跑补数、发版、通知和清理由 SpiderFly 接手。"
-            "末行只写结论：已修复、原版可安全重跑、需人工或维护失败。仅在确认临时故障且不会重复入库时选原版重跑。"
-        )
-    elif binding.get('t3_environment') == LOCAL:
+    if binding.get('t3_environment') == LOCAL:
         instruction = (
             '按 AGENTS.md 修复异常；改完源码后无需手动输密码发版，由 SpiderFly 自动发版覆盖、在原执行机跑一次回写成功状态与日志，并清理临时目录。'
             '若属临时故障或需人工介入，直接说明即可。'
         )
+        if retry := binding.get('manual_resume'):
+            instruction = (
+                f"用户指定重跑今日失败记录 #{case['run']}。当前已发布 V{retry['sequence']}。"
+                "先读项目 AGENTS.md，按原日志核对当前版能否安全补跑，已修复就不再改动。"
+                "只在此部门对话操作，不另建项目。不要自行执行任务、操作浏览器、发版或发通知。"
+                "SpiderFly 将在原执行机实跑一次，沿用程序的去重和飞书回执。"
+                "确认安全时简述依据，末行单独写“可安全重跑”。否则回复“需人工”和原因。"
+            )
     else:
         instruction = '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。'
     return instruction + '\n目录：' + binding['task']['path'] + '\n' + details
 
 
 def instructions(binding, case, message):
-    if controller_source(binding['t3_environment']):
+    if binding['t3_environment'] == LOCAL:
         binding['instructions'] = {}
         return
     from datetime import datetime
@@ -163,11 +152,11 @@ def instructions(binding, case, message):
 
 
 def decision(binding, case):
-    if controller_source(binding['t3_environment']):
+    if binding['t3_environment'] == LOCAL:
         return dict(
             case=case['id'],
             baseline=case['baseline'],
-            environmentId=binding['t3_environment'],
+            environmentId=LOCAL,
             department=binding['department'],
             projectId=binding['workspace'],
             threadId=case['thread_id'],

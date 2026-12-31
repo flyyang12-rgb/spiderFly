@@ -171,10 +171,7 @@ def start_one(factory=None):
             with db.connection() as conn:
                 if reason := local_cases.check(conn, case):
                     raise linked_t3.Manual(reason)
-            if is_remote:
-                if linked_t3.agent_id(binding['t3_environment']) != binding['remote_host_id']:
-                    raise linked_t3.Manual('维护电脑与授权不一致')
-            elif binding['t3_environment'] == linked_t3.LOCAL:
+            if binding['t3_environment'] == linked_t3.LOCAL:
                 call = factory(path)
                 target = workspace(call, root, allow_empty=binding['workspace'] == str(root))
                 if binding['workspace'] not in (target, str(root)):
@@ -219,7 +216,7 @@ def start_one(factory=None):
             return local_guard.stop(conn, case, str(exc))
         if info is None:
             return
-        direct = linked_t3.controller_source(binding.get('t3_environment'))
+        direct = binding.get('t3_environment') == linked_t3.LOCAL
         if (not linked or (direct and not any(info.values()))) and '异常' not in info and triage.clean(message_hint) and message_hint.strip() != failure_reason.UNKNOWN:
             info = {'异常': triage.clean(message_hint)}
         if not any(info.values()):
@@ -419,16 +416,20 @@ def reconcile(case, factory=transport):
                                      f"原机运行 #{newer['id']} 已成功，当前 {version_label}。")
                 project_finish.cleanup_local(key, binding)
                 return
-            _sync_published_for_direct(conn, case, binding)
+            if not binding.get('manual_resume'):
+                _sync_published_for_direct(conn, case, binding)
         reason = local_cases.check(conn, case)
         state = 'human' if reason else 'review'
         if meta['status'] != 'completed':
             state, reason = 'failed', '原对话未正常完成'
         if state == 'review' and direct:
-            if not binding.get('already_published') and not _local_has_edits(binding) and reply_text and _LOCAL_MANUAL_RE.search(reply_text):
+            reason = '原对话已结束，准备在原执行机重跑'
+            if binding.get('manual_resume'):
+                if reply_text.strip().rsplit('\n', 1)[-1].strip(' *。') != '可安全重跑':
+                    state, reason = 'human', '原对话未确认可安全重跑，请核对'
+            elif (not binding.get('already_published') and not _local_has_edits(binding)
+                  and reply_text and _LOCAL_MANUAL_RE.search(reply_text)):
                 state, reason = 'human', '对话提示需要人工处理或无法自动修复，未重跑'
-            else:
-                reason = '原对话已结束，准备在原执行机重跑'
         elif state == 'review' and binding.get('t3_environment'):
             reason = '正在核对关联电脑的修改和原执行版本'
         changed = conn.execute("""UPDATE repair_cases SET state=?,note=?,thread_id=?,run_id=?
@@ -451,8 +452,7 @@ def check_threads(*, overdue=False, factory=transport):
     with db.connection() as conn:
         inflight = conn.execute("""SELECT r.*,c.id,c.thread_id,c.run_id,c.state,c.job,c.baseline,c.owner FROM local_t3_runs r
             JOIN repair_cases c ON c.id=r.case_id WHERE r.kind IN ('local','remote')
-            AND (c.machine='controller' OR c.machine LIKE 't3:%')
-            AND json_extract(r.binding,'$.remote_host_id') IS NULL AND (
+            AND (c.machine='controller' OR c.machine LIKE 't3:%') AND (
             (c.state IN ('analyzing','uncertain') AND ?=0) OR (r.thread_pending=1 AND ?=1))""",
             (overdue, overdue)).fetchall()
     for item in inflight:

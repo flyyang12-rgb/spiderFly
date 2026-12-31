@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 from app import config, database as db, execution_results, maintenance, project_packages, remote_maintenance, runner
 from app.repairs import local_admin, local_cases, local_dispatch, local_notice, linked_t3, trials, repair_sources
-from app.repairs import project_finish, remote_t3
+from app.repairs import project_finish
 from app.services import execution_queue
 from tests import test_local_maintenance as fixtures
 
@@ -66,7 +66,7 @@ class LinkedTrial(TestCase):
         self.c.result()
         local_dispatch.start_one(self.factory)
 
-    def local(self, single=False):
+    def local(self, single=False, *, dispatch=True):
         self.job = 'local:1'
         with db.transaction() as conn:
             conn.execute('UPDATE tasks SET target_host_id=NULL')
@@ -84,7 +84,8 @@ class LinkedTrial(TestCase):
                 conn.execute("INSERT INTO project_executions VALUES(1,7,'demo.py',?)", (self.digest,))
             local_cases.capture(conn,'local',1,28)
         maintenance.record_failure(1)
-        local_dispatch.start_one(self.factory)
+        if dispatch:
+            local_dispatch.start_one(self.factory)
 
     def case(self):
         return self.c.case(self.job)
@@ -128,115 +129,6 @@ class LinkedTrial(TestCase):
         self.c.result(run=2, outcome_name='success', code='VERIFIED', message=day+' 核验通过')
         trials.advance()
 
-    def use_agent(self):
-        self.enterContext(patch.dict('os.environ', SPIDERFLY_T3_ENVIRONMENT_ID='agent:4'))
-        self.enterContext(patch.object(linked_t3, 'dispatcher', side_effect=AssertionError('unexpected relay')))
-        db.execute("""UPDATE agent_hosts SET agent_version='2.0.1',dispatch_enabled=1,agent_dispatch_enabled=1,
-                      interactive_session=1,last_seen_at=? WHERE id=4""", (db.utc_now(),))
-
-    def agent_finish(self, reply, source=None, *, host=4):
-        case = self.case()
-        self.assertEqual(case['state'], 'analyzing', case['note'])
-        self.assertEqual(case['machine'], f't3:agent:{host}')
-        self.assertFalse(self.c.starts)
-        self.assertIsNone(remote_t3.poll(5 if host == 4 else 4)['dispatch'])
-        job = remote_t3.poll(host)['dispatch']
-        self.assertEqual(job['case_id'], case['id'])
-        self.assertIn('｜评价采集', job['title'])
-        self.assertIn('Obsidian', job['prompt'])
-        self.assertIn(str(self.c.path), job['prompt'])
-        self.assertIn('反向委派', job['prompt'])
-        self.assertNotIn('private fixture', job['prompt'])
-        ids = dict(request=case['id'], thread_id='thread-B', run_id='run-B')
-        remote_t3.report(host, case['id'], dict(ids, event='started', status='running'))
-        local_dispatch.check_threads(factory=self.factory)
-        self.assertEqual(self.case()['state'], 'analyzing')
-        if source:
-            (self.c.path / 'demo.py').write_bytes(source.encode())
-        event = dict(ids, event='finished', status='completed', assistant_text=reply)
-        remote_t3.report(host, case['id'], event)
-        remote_t3.report(host, case['id'], event)
-        trials.advance()
-
-    def test_agent_uses_existing_grant_and_releases_on_original_host(self):
-        self.use_agent()
-        self.remote()
-        self.agent_finish('已在 A 修改 demo.py。\n已修复', FIX)
-        self.verify('remote')
-        self.assertEqual(db.fetch_one('SELECT host_id FROM remote_runs WHERE id=2')['host_id'], 4)
-        self.remote_success()
-        self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
-        self.assertEqual(db.fetch_one('SELECT active_version_id FROM maintenance_policies')['active_version_id'], 2)
-        user = dict(id=self.case()['owner'], role='admin')
-        items, unread = local_cases.inbox(user, today_only=False)
-        self.assertEqual(unread, 1)
-        self.assertEqual(items[0]['trial_run_id'], 2)
-        with db.transaction() as conn:
-            self.assertEqual(local_cases.mark_notice_read(conn, self.case()['id'], user), 1)
-        self.assertEqual(local_notice.deliver(self.c.lark), 'sent')
-        self.assertIsNone(local_notice.deliver(self.c.lark))
-
-    def test_agent_and_execution_host_can_differ_without_result_json(self):
-        self.use_agent()
-        self.enterContext(patch.dict('os.environ', SPIDERFLY_T3_ENVIRONMENT_ID='agent:5'))
-        db.execute("""INSERT INTO agent_hosts(id,machine_id,name,public_key,approval_status,created_at,updated_at,
-                        agent_version,dispatch_enabled,agent_dispatch_enabled,interactive_session,last_seen_at)
-                      VALUES(5,'other','maintenance','test2','approved',?,?,'2.0.1',1,1,1,?)""",
-                   (self.c.now, self.c.now, db.utc_now()))
-        self.c.remote(digest=self.digest)
-        local_dispatch.start_one(self.factory)
-        self.agent_finish('已修复', FIX, host=5)
-        self.verify('remote')
-        self.assertEqual(db.fetch_one('SELECT host_id FROM remote_runs WHERE id=2')['host_id'], 4)
-
-    def test_agent_retry_stays_on_controller_for_local_task(self):
-        self.use_agent()
-        self.local()
-        self.agent_finish('原版可安全重跑')
-        self.verify('local')
-        self.assertEqual(execution_queue._claim_next_execution(), 2)
-        db.execute("UPDATE executions SET started_at=?,ended_at=?,status='success',exit_code=0 WHERE id=2",
-                   (db.utc_now(), db.utc_now()))
-        trials.advance()
-        self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
-        self.assertEqual(db.fetch_one('SELECT active_version_id FROM maintenance_policies')['active_version_id'], 1)
-
-    def test_agent_offline_waits_without_local_fallback(self):
-        self.use_agent()
-        db.execute('UPDATE agent_hosts SET last_seen_at=NULL WHERE id=4')
-        self.remote()
-        self.assertEqual(self.case()['state'], 'queued', self.case()['note'])
-        self.assertFalse(self.c.starts)
-        db.execute('UPDATE agent_hosts SET last_seen_at=? WHERE id=4', (db.utc_now(),))
-        local_dispatch.start_one(self.factory)
-        self.agent_finish('无法连接 A\n需人工')
-        self.assertEqual(self.case()['state'], 'human')
-        self.assertIsNone(db.fetch_one('SELECT id FROM remote_runs WHERE id=2'))
-
-    def test_agent_drawer_and_ambiguous_result_do_not_start_local_t3_or_retry(self):
-        self.use_agent()
-        client = self.c.drawer()
-        current = client.get(self.c.activity_url).json()['maintenance']
-        reply = client.post(self.c.setting_url, json=dict(enabled=True, revision=current['revision']))
-        self.assertEqual(reply.status_code, 200, reply.text)
-        self.remote()
-        self.agent_finish('未取得主控项目，无法修复')
-        self.assertEqual(self.case()['state'], 'failed')
-        self.assertIsNone(db.fetch_one('SELECT id FROM remote_runs WHERE id=2'))
-
-    def test_agent_id_never_resolves_to_another_hosts_name(self):
-        self.use_agent()
-        db.execute("UPDATE agent_hosts SET name='5' WHERE id=4")
-        with patch.dict('os.environ', SPIDERFLY_T3_ENVIRONMENT_ID='agent:5'):
-            self.assertFalse(remote_t3.is_target_host_id(4))
-
-    def test_agent_requires_controller_edit_for_repair(self):
-        self.use_agent()
-        self.remote()
-        self.agent_finish('已修复')
-        self.assertEqual(self.case()['state'], 'human')
-        self.assertIsNone(db.fetch_one('SELECT id FROM remote_runs WHERE id=2'))
-
     def direct(self, assistant_text=None):
         self.enterContext(patch.dict('os.environ', SPIDERFLY_T3_ENVIRONMENT_ID='local'))
         self.enterContext(patch.object(linked_t3, 'dispatcher', side_effect=AssertionError('unexpected relay')))
@@ -272,6 +164,87 @@ class LinkedTrial(TestCase):
             (self.c.path / 'demo.py').write_bytes(source.encode())
         local_dispatch.check_threads(factory=self.factory)
         trials.advance()
+
+    def test_refresh_department_checks_current_project_before_rebinding(self):
+        self.direct()
+        original = dict(db.fetch_one('SELECT * FROM local_t3_grants WHERE task_id=28'))
+        self.c.target = 'new-market'
+        with self.assertRaises(ValueError):
+            local_admin.refresh_department([28], 'other', self.factory)
+        self.assertEqual(dict(db.fetch_one('SELECT * FROM local_t3_grants WHERE task_id=28')), original)
+        local_admin.refresh_department([28], 'new-market', self.factory)
+        updated = db.fetch_one('SELECT * FROM local_t3_grants WHERE task_id=28')
+        self.assertEqual(updated['generation'], original['generation'])
+        self.assertEqual(json.loads(updated['binding']), dict(json.loads(original['binding']), workspace='new-market'))
+        self.remote()
+        self.direct_finish()
+        self.verify('remote')
+
+    def test_shared_department_keeps_original_remote_ego_host(self):
+        self.direct()
+        self.enterContext(patch.dict('os.environ', SPIDERFLY_T3_ENVIRONMENT_ID='agent:4'))
+        self.c.remote(digest=self.digest)
+        local_dispatch.start_one(self.factory)
+        self.direct_finish()
+        self.verify('remote')
+        self.assertEqual(db.fetch_one('SELECT host_id FROM remote_runs WHERE id=2')['host_id'], 4)
+        self.assertFalse(db.fetch_one('SELECT * FROM remote_t3_jobs'))
+        self.remote_success()
+        self.assertEqual(self.case()['state'], 'succeeded')
+
+    def stopped_before_dispatch(self, reply='已核对当前版。\n可安全重跑'):
+        self.direct(assistant_text=reply)
+        self.local(dispatch=False)
+        with db.transaction() as conn:
+            conn.execute("UPDATE repair_cases SET state='human' WHERE job='local:1'")
+            conn.execute("UPDATE project_executions SET digest=? WHERE execution_id=1", ('a'*64,))
+            conn.execute("UPDATE tasks SET version=version+1 WHERE id=28")
+            conn.execute("""INSERT INTO executions(id,task_id,status,created_at,ended_at)
+                            VALUES(2,28,'cancelled',?,?)""", (self.c.now, self.c.now))
+            conn.execute("""INSERT INTO execution_settlements(execution_id,job_name,cleanup_confirmed,created_at,updated_at)
+                            VALUES(2,'cancelled',1,?,?)""", (self.c.now, self.c.now))
+
+    def test_resume_current_version_after_cancel_preserves_history(self):
+        self.stopped_before_dispatch()
+        local_admin.resume_local(1, 2, 1)
+        with self.assertRaises(ValueError):
+            local_admin.resume_local(1, 2, 1)
+        local_dispatch.start_one(self.factory)
+        self.direct_finish(source=None)
+        self.assertEqual(self.case()['state'], 'verifying', self.case()['note'])
+        self.assertEqual(execution_queue._claim_next_execution(), 3)
+        db.execute("UPDATE executions SET started_at=?,ended_at=?,status='success',exit_code=0 WHERE id=3",
+                   (db.utc_now(), db.utc_now()))
+        trials.advance()
+        self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
+        self.assertEqual(db.fetch_one('SELECT status FROM executions WHERE id=1')['status'], 'failed')
+        self.assertEqual(db.fetch_one('SELECT status FROM executions WHERE id=2')['status'], 'cancelled')
+        self.assertEqual(db.fetch_one('SELECT digest FROM project_executions WHERE execution_id=3')['digest'], self.digest)
+        self.assertEqual(local_notice.deliver(self.c.lark), 'sent')
+        self.assertIsNone(local_notice.deliver(self.c.lark))
+
+    def test_resume_guards_latest_success_version_and_cleanup(self):
+        self.stopped_before_dispatch()
+        for latest, version in ((1, 1), (2, 2)):
+            with self.assertRaises(ValueError):
+                local_admin.resume_local(1, latest, version)
+        db.execute('UPDATE execution_settlements SET cleanup_confirmed=0')
+        with self.assertRaises(ValueError):
+            local_admin.resume_local(1, 2, 1)
+        db.execute('UPDATE execution_settlements SET cleanup_confirmed=1')
+        db.execute("UPDATE executions SET status='success' WHERE id=2")
+        with self.assertRaises(ValueError):
+            local_admin.resume_local(1, 2, 1)
+        self.assertEqual(self.case()['state'], 'human')
+
+    def test_resume_requires_clear_conclusion(self):
+        self.stopped_before_dispatch(reply='需人工')
+        local_admin.resume_local(1, 2, 1)
+        local_dispatch.start_one(self.factory)
+        local_dispatch.check_threads(factory=self.factory)
+        trials.advance()
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertFalse(db.fetch_one('SELECT * FROM executions WHERE id=3'))
 
     def enable_from_drawer(self):
         self.direct()

@@ -42,7 +42,7 @@ def for_owner(user):
         has_t3 = table_exists(conn, "local_t3_runs") and table_exists(conn, "repair_cases")
         t3_filter = (
             " AND NOT EXISTS (SELECT 1 FROM local_t3_runs lr JOIN repair_cases rc ON rc.id=lr.case_id "
-            "WHERE lr.kind='local' AND lr.run=n.run_id AND (rc.machine='t3:local' OR rc.machine LIKE 't3:agent:%') "
+            "WHERE lr.kind='local' AND lr.run=n.run_id AND rc.machine='t3:local' "
             "AND rc.state IN ('succeeded','failed','human','banned'))"
             if has_t3 else ""
         )

@@ -104,7 +104,7 @@ def _append(path, marker, record):
 def complete(case, trial, result, release):
     binding = json.loads(case['binding'])
     key = case['id']
-    direct = linked_t3.controller_source(binding.get('t3_environment'))
+    direct = binding.get('t3_environment') == linked_t3.LOCAL
     directory = linked_t3.folder(binding, key)
     project = directory.parents[1]
     changes = json.loads(trial['changes'])
