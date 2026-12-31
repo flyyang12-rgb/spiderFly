@@ -18,6 +18,9 @@
 | Playwright | [动态页面](scrapling/dynamic.md) | 已有浏览器相关能力，以实际工具为准；暂无独立完整专题 |
 
 ## SpiderFly 任务管理
+网页助手从本库查平台用法。T3 排错时，跨项目规范查主控接入的 Obsidian 自动化知识库，业务规则查项目 `AGENTS.md` 和 SOP。
+
+- [店铺管理与任务绑定](ego/overview.md#店铺管理与任务绑定) · 核对台账、任务和本机分身。
 - [Python 任务自动维护](maintenance.md#python-任务自动维护) · 查 T3 授权、故障分流、原机重跑、发版和维护提醒。旧脚本见[独立验收](maintenance.md#旧本机脚本的独立验收)。
 
 ## 浏览器连接问题

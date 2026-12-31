@@ -8,6 +8,7 @@
 资料路径：backend/app/repairs/local_admin.py、local_cases.py、project_rules.py、linked_t3.py、repair_sources.py、trials.py、project_checks.py、project_finish.py、local_outcome.py
 
 ## Python 任务自动维护
+- **模型**　本机模式下，任务详情新开启的自动维护跟随 T3 部门项目默认模型。网页助手的模型设置与 T3 无关，旧授权和命令行指定的模型保持原样。
 - **开关**　超级管理员在主控本机的「Python 任务 → 任务详情 → 自动维护」逐项授权。T3 默认关闭，开启只影响后续新建的运行。开关不改任务启停和定时计划。使用 T3 部门项目自动维护后，日常修改源码或更新同项目版本无需重开开关。
 - **分流**　登录、验证、解封、审批和补资料交给人处理。符合条件的代码、定位或计算异常交给 T3。关闭时仍沿用原维护策略，同一故障只走一条流程。
 - **部门项目**　主控在源码电脑对应部门新建一条共享对话，附上目录和异常摘要或日志。T3 按知识库 03、06 和项目 `AGENTS.md` 排错，按需修改项目源码。该模式无需提交知识库哈希或填写 `decision.json`。

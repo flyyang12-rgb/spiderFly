@@ -12,6 +12,7 @@ from . import local_cases
 IDENTIFIER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}')
 T3_ID = re.compile(r'[\w][\w:%.+-]{0,511}')
 LOCAL = 'local'
+LEGACY_MODEL = {'provider': 'codex', 'model': 'gpt-6.3-astra'}
 
 
 class Manual(ValueError):
@@ -29,6 +30,14 @@ def freeze(conn, task_id, binding):
         return binding
     binding.pop('remote_host_id', None)
     binding['t3_environment'] = target
+    # Only new local runs inherit the department's T3 default. Old run snapshots
+    # and explicitly selected CLI models retain their original model checks.
+    if binding.get('model_source') == 'project':
+        if target == LOCAL:
+            binding.pop('provider', None)
+            binding.pop('model', None)
+        else:
+            binding.update(LEGACY_MODEL)
     package = project_packages.for_task(conn, task_id)
     version = conn.execute("""SELECT v.id,v.digest FROM maintenance_policies p JOIN task_code_versions v
         ON v.task_id=p.task_id AND v.id=p.active_version_id WHERE p.task_id=? AND v.approved=1""",

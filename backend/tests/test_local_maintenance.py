@@ -56,6 +56,7 @@ class Controller(TestCase):
         self.account = 'ou_self'
         self.starts, self.sent = [], []
         self.reply = 'completed'
+        self.thread_provider, self.thread_model = 'codex', 'demo'
         self.lose = False
         self.target = 'market'
         self.enable()
@@ -119,9 +120,10 @@ class Controller(TestCase):
         self.assertEqual(path, self.path)
 
         def call(args, stdin):
-            meta = dict(projectId=self.target, threadId='one', latestRunId='turn', providerInstanceId='codex',
-                        runCount=1, title=self.starts[0][0][args_index] if self.starts else 'seed',
-                        pendingRequestCount=0, model='demo', status=self.reply)
+            start = self.starts[0][0] if self.starts else []
+            meta = dict(projectId=self.target, threadId='one', latestRunId='turn', providerInstanceId=self.thread_provider,
+                        runCount=1, title=start[start.index('--title')+1] if start else 'seed',
+                        pendingRequestCount=0, model=self.thread_model, status=self.reply)
             if args[1] == 'start':
                 self.starts.append((args, stdin))
                 if self.lose:
@@ -133,7 +135,6 @@ class Controller(TestCase):
                 self.assertEqual(args[1], 'show')
                 response = {'thread': meta}
             return CompletedProcess(args, 0, json.dumps(response), '')
-        args_index = 8
         return call
 
     def remote(self, run=1, status='failed', error='页面元素缺失', digest=BASE, capture=True):

@@ -164,9 +164,70 @@ class LinkedTrial(TestCase):
         local_dispatch.check_threads(factory=self.factory)
         trials.advance()
 
+    def enable_from_drawer(self):
+        self.direct()
+        client = self.c.drawer()
+        current = client.get(self.c.activity_url).json()['maintenance']
+        reply = client.post(self.c.setting_url, json=dict(enabled=True, revision=current['revision']))
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.c.thread_provider, self.c.thread_model = 'claudeAgent', 'department-model'
+
+    def test_drawer_uses_t3_department_default_for_original_remote_host(self):
+        self.enable_from_drawer()
+        self.remote()
+        args, _ = self.c.starts[0]
+        self.assertNotIn('--provider', args)
+        self.assertNotIn('--model', args)
+        self.direct_finish()
+        self.verify('remote')
+        actual = json.loads(self.case()['binding'])
+        self.assertEqual((actual['provider'], actual['model']), ('claudeAgent', 'department-model'))
+        self.assertEqual(db.fetch_one('SELECT host_id FROM remote_runs WHERE id=2')['host_id'], 4)
+        saved = json.loads(db.fetch_one('SELECT binding FROM local_t3_grants WHERE task_id=28')['binding'])
+        self.assertNotIn('model', saved)
+
+    def test_default_pins_first_thread_model_and_rejects_mid_run_change(self):
+        self.enable_from_drawer()
+        self.remote()
+        self.c.reply = 'waiting'
+        local_dispatch.check_threads(factory=self.factory)
+        self.assertEqual(json.loads(self.case()['binding'])['model'], 'department-model')
+        self.c.reply, self.c.thread_model = 'completed', 'different'
+        local_dispatch.check_threads(factory=self.factory)
+        self.assertEqual(self.case()['state'], 'uncertain')
+        self.assertFalse(db.fetch_all('SELECT * FROM t3_trials'))
+        self.assertEqual(len(self.c.starts), 1)
+
+    def test_default_rejects_missing_model_identity(self):
+        self.enable_from_drawer()
+        self.c.thread_model = ''
+        self.remote()
+        local_dispatch.check_threads(factory=self.factory)
+        self.assertEqual(self.case()['state'], 'uncertain')
+        self.assertFalse(db.fetch_all('SELECT * FROM t3_trials'))
+
+    def test_old_grants_keep_their_selection_until_reenabled(self):
+        self.direct()
+        old = dict(self.c.binding)
+        old.pop('model_source', None)
+        with db.connection() as conn:
+            frozen = linked_t3.freeze(conn, 28, old)
+        self.assertFalse(local_dispatch._use_project_default(frozen))
+        self.assertEqual((frozen['provider'], frozen['model']), ('codex', 'demo'))
+
+    def test_linked_environment_still_uses_an_explicit_model(self):
+        client = self.c.drawer()
+        current = client.get(self.c.activity_url).json()['maintenance']
+        reply = client.post(self.c.setting_url, json=dict(enabled=True, revision=current['revision']))
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.remote()
+        self.assertEqual(self.c.starts[0][0][3:7],
+                         ['--provider', 'codex', '--model', 'gpt-6.3-astra'])
+
     def test_source_pc_opens_one_department_thread_for_existing_remote_grant(self):
         self.direct()
         self.remote()
+        self.assertEqual(self.c.starts[0][0][3:7], ['--provider', 'codex', '--model', 'demo'])
         self.direct_finish()
         self.verify('remote')
         trial = json.loads(db.fetch_one('SELECT changes FROM t3_trials')['changes'])

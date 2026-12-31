@@ -93,6 +93,30 @@ def _matches_project(call, binding, project_id, thread):
                for row in _read(call, ['list', '--project', target]))
 
 
+def _use_project_default(binding):
+    return (binding.get('t3_environment') == linked_t3.LOCAL
+            and binding.get('model_source') == 'project'
+            and 'provider' not in binding and 'model' not in binding)
+
+
+def _check_model(case, binding, meta):
+    provider, model = meta['providerInstanceId'], meta['model']
+    if not _use_project_default(binding):
+        if (provider, model) != (binding['provider'], binding['model']):
+            raise ValueError('维护对话模型已变化')
+        return
+    # A project default is resolved by T3 at thread start. Pin the first confirmed
+    # selection to this run only, including while waiting for a reply or approval.
+    if not all(isinstance(value, str) and value.strip() for value in (provider, model)):
+        raise ValueError('无法确认 T3 实际使用的模型')
+    binding.update(provider=provider, model=model)
+    with db.transaction() as conn:
+        changed = conn.execute('UPDATE local_t3_runs SET binding=? WHERE case_id=? AND binding=?',
+                               (json.dumps(binding, ensure_ascii=False), case['id'], case['binding']))
+        if not changed.rowcount:
+            raise ValueError('维护记录已变化')
+
+
 def _set(key, state, note, thread=None, run=None, *, alert=False):
     with db.transaction() as conn:
         changed = conn.execute("""UPDATE repair_cases SET state=?,note=?,thread_id=COALESCE(thread_id,?),
@@ -220,8 +244,11 @@ def start_one(factory=None):
             return
     # From here on a restart can only recover the original thread, never start a replacement.
     try:
-        result = call(['thread','start','--json','--provider',binding['provider'],'--model',binding['model'],
-                       '--title',binding.get('title') or '自动修复 ' + key,binding['workspace'],'-'], message)
+        args = ['thread', 'start', '--json']
+        if not _use_project_default(binding):
+            args.extend(['--provider', binding['provider'], '--model', binding['model']])
+        args.extend(['--title', binding.get('title') or '自动修复 ' + key, binding['workspace'], '-'])
+        result = call(args, message)
         reply = json.loads(result.stdout)
         if (result.returncode or not _ID.fullmatch(reply['threadId']) or not _ID.fullmatch(reply['runId'])
                 or not _matches_project(call, binding, reply['projectId'], reply['threadId'])):
@@ -328,9 +355,9 @@ def reconcile(case, factory=transport):
         valid_run = (meta['runCount'] >= 1) if direct else (meta['runCount'] == 1 and latest == run)
         if (not _ID.fullmatch(latest) or meta['threadId'] != thread
                 or not _matches_project(call, binding, meta['projectId'], thread) or meta['title'] != title
-                or meta['providerInstanceId'] != binding['provider'] or meta['model'] != binding['model']
                 or not valid_run or meta.get('movedTo')):
             raise ValueError()
+        _check_model(case, binding, meta)
         if direct:
             run = latest
         if not _ID.fullmatch(run):

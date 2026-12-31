@@ -54,7 +54,9 @@ def current(conn, task_id):
     return cases.identity(task), package['digest'] if package else version['digest'], version and version['sequence']
 
 
-def prepare(task_id, selection, factory=dispatcher.transport, account=notice.cli, *, from_drawer=False):
+def prepare(task_id, selection=None, factory=dispatcher.transport, account=notice.cli, *, from_drawer=False):
+    if not from_drawer and selection is None:
+        raise ValueError('命令行授权需要指定模型')
     with db.connection() as conn:
         task, baseline, _ = current(conn, task_id)
         if from_drawer and not project_packages.for_task(conn, task_id) and not conn.execute(
@@ -88,7 +90,13 @@ def prepare(task_id, selection, factory=dispatcher.transport, account=notice.cli
         else:
             raise ValueError('请核对主控飞书 CLI 机器人和本人账号') from None
     binding = dict(task=task, department=root.name, workspace=workspace, baseline=baseline,
-                   source=source_digest(path), account=identity, **selection.model_dump())
+                   source=source_digest(path), account=identity)
+    if from_drawer:
+        binding['model_source'] = 'project'
+        if target != linked_t3.LOCAL:
+            binding.update(linked_t3.LEGACY_MODEL)
+    else:
+        binding.update(selection.model_dump(), model_source='explicit')
     if remote_host:
         binding['remote_host_id'] = remote_host['id']
     if target:
@@ -190,8 +198,7 @@ def configure(task_id, enabled, revision, actor, audit):
         return before
     # Filesystem, T3 and CLI checks never run in a write transaction. Disabling needs none of them.
     if enabled:
-        binding = prepare(task_id, Model(provider='codex', model='gpt-6.3-astra'),
-                          dispatcher.transport, notice.cli, from_drawer=True)
+        binding = prepare(task_id, factory=dispatcher.transport, account=notice.cli, from_drawer=True)
     with db.transaction() as conn:
         checked(conn)
         if not conn.execute("""SELECT 1 FROM users WHERE id=? AND role='super_admin'
