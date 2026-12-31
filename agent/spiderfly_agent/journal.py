@@ -59,6 +59,17 @@ class Journal:
             self.db.execute("UPDATE runs SET state=?,pid=?,birth=?,job_owned=? WHERE id=?",
                             (state, pid, birth, int(job_owned), run_id))
 
+    def record_takeover(self) -> bool:
+        """Commit before signalling stop, so a restart cannot release the lease first."""
+        with self.lock, self.db:
+            row = self.db.execute(
+                "SELECT id FROM runs WHERE state NOT IN ('acked','terminal')"
+            ).fetchone()
+            if not row:
+                return False
+            self._append(row["id"], "takeover", "紧急接管，关闭调度")
+            return True
+
     def append(self, run_id: int, kind: str, text="", **fields) -> int:
         with self.lock, self.db:
             return self._append(run_id, kind, text, **fields)

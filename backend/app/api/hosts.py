@@ -34,11 +34,17 @@ class Registration(Payload):
     reenrollment_signature: str = Field(default='', max_length=200)
 
 
+class DispatchChange(Payload):
+    enabled: bool
+    revision: int = Field(ge=0)
+
+
 class Heartbeat(Payload):
     protocol_version: int
     agent_version: str = Field(max_length=40)
     computer_name: str | None = Field(default=None, max_length=63, pattern=r"^[^\x00-\x1f\x7f]+$")
     dispatch_enabled: bool
+    dispatch_change: DispatchChange | None = None
     interactive_session: bool
     active_run_id: int | None = Field(default=None, gt=0)
     recovery_required: bool = False
@@ -48,6 +54,7 @@ class Heartbeat(Payload):
 
 class Mode(Payload):
     dispatch_enabled: bool
+    revision: int | None = Field(default=None, ge=0)
 
 
 class Dispatch(Payload):
@@ -79,7 +86,7 @@ class EnvironmentReport(Payload):
 
 class Event(Payload):
     seq: int = Field(gt=0)
-    kind: Literal["started", "stdout", "stderr", "finished", "uncertain", "environment"]
+    kind: Literal["started", "stdout", "stderr", "finished", "uncertain", "environment", "takeover"]
     text: str = Field(default="", max_length=16000)
     status: Literal["succeeded", "failed", "cancelled", "timed_out"] | None = None
     exit_code: int | None = None
@@ -237,7 +244,7 @@ def revoke(host_id: int, user: dict = Depends(write_admin)):
 
 @router.patch("/api/hosts/{host_id}/mode")
 def mode(host_id: int, payload: Mode, user: dict = Depends(write_admin)):
-    return service.set_mode(host_id, payload.dispatch_enabled, user)
+    return service.set_mode(host_id, payload.dispatch_enabled, user, payload.revision)
 
 
 @router.delete('/api/hosts/{host_id}')

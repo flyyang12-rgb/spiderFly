@@ -178,7 +178,7 @@ class HostApiTests(unittest.TestCase):
         before = self.host(host_id)
         self.assertTrue(self.heartbeat(host_id)["report_computer_name"])
         for name in ("DESKTOP-TEST01", "OFFICE-02"):
-            self.heartbeat(host_id, agent_version="2.0.0", computer_name=name)
+            self.heartbeat(host_id, agent_version=host_dispatch.CURRENT_AGENT_VERSION, computer_name=name)
             row = self.host(host_id)
             self.assertEqual(row["computer_name"], name)
             for field in ("id", "name", "machine_id"):
@@ -186,6 +186,59 @@ class HostApiTests(unittest.TestCase):
             self.assertFalse(row["agent_update_available"])
         self.heartbeat(host_id, agent_version="0.5.5")
         self.assertIsNone(self.host(host_id)["computer_name"])
+
+    def test_shared_mode_is_host_scoped_survives_reconnect_and_rejects_stale_changes(self):
+        host, other = self.register(), self.register()
+        path = f"/api/hosts/{host}/mode"
+        def beat(**changes):
+            return self.heartbeat(host, agent_version="2.0.1", **changes)["host"]
+        # Startup's legacy argument may contradict the controller. It must never win.
+        before = beat(dispatch_enabled=False)
+        self.assertTrue(before["shared_dispatch"])
+        self.assertEqual(before["state"], "idle")
+        change = dict(revision=before["dispatch_revision"], enabled=False)
+        paused = beat(dispatch_change=change)
+        self.assertFalse(self.host(host)["dispatch_enabled"])
+        self.assertTrue(self.host(other)["dispatch_enabled"])
+        self.assertFalse(beat(dispatch_enabled=True)["agent_dispatch_enabled"])
+        self.assertEqual(self.request("PATCH", path, {"dispatch_enabled": True,
+                         "revision": change["revision"]}).status_code, 409)
+        enabled = self.success(self.request("PATCH", path, {"dispatch_enabled": True,
+                                "revision": paused["dispatch_revision"]}))
+        self.assertTrue(enabled["agent_dispatch_enabled"])
+        self.assertTrue(beat(dispatch_change=change)["dispatch_enabled"])
+        off = self.success(self.request("PATCH", path, {"dispatch_enabled": False}))
+        self.assertFalse(beat()["dispatch_enabled"])
+        self.queue(host)
+        self.assertIsNone(self.heartbeat(host, agent_version="2.0.1")["run"])
+        self.assertEqual(beat(dispatch_change=dict(revision=off["dispatch_revision"], enabled=True),
+                              interactive_session=False)["state"], "non_dispatch")
+        self.assertEqual(beat()["state"], "running")
+
+    def test_pending_and_running_hosts_cannot_toggle_by_heartbeat(self):
+        pending = self.register(approved=False)
+        result = self.heartbeat(pending, agent_version="2.0.1",
+                                dispatch_change={"revision": 0, "enabled": True})
+        self.assertFalse(result["host"]["dispatch_enabled"])
+        host, run = self.leased()
+        rev = self.host(host)["dispatch_revision"]
+        result = self.heartbeat(host, agent_version="2.0.1", active_run_id=run["id"],
+                                dispatch_change={"revision": rev, "enabled": False})
+        self.assertTrue(result["host"]["dispatch_enabled"])
+        self.assertEqual(result["host"]["dispatch_revision"], rev)
+
+    def test_takeover_precedes_release_and_replay_cannot_override_resume(self):
+        host, run = self.leased()
+        self.heartbeat(host, agent_version="2.0.1", active_run_id=run["id"])
+        queued = self.queue(host)
+        events = ({"seq": 1, "kind": "takeover"},
+                  {"seq": 2, "kind": "finished", "status": "cancelled"})
+        self.success(self.events(host, run["id"], *events))
+        self.assertFalse(self.host(host)["dispatch_enabled"])
+        self.assertIsNone(self.heartbeat(host, agent_version="2.0.1")["run"])
+        self.success(self.request("PATCH", f"/api/hosts/{host}/mode", {"dispatch_enabled": True}))
+        self.success(self.events(host, run["id"], *events))
+        self.assertEqual(self.heartbeat(host, agent_version="2.0.1")["run"]["id"], queued["id"])
 
     def test_ego_status_is_signed_temporary_and_scoped_to_an_eligible_host(self):
         host = self.register()

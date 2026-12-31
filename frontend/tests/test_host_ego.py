@@ -26,7 +26,7 @@ def check(browser, url, password):
                 None if state == 'offline' else now, now, now)).lastrowid
             if state in ("ready", "missing"):
                 conn.execute("""UPDATE agent_hosts SET computer_name=?,remote_upgrade_ready=1,agent_version=?
-                             WHERE id=?""", ("DESKTOP-TEST01", "2.0.0" if state == "missing" else "0.5.5", host_id))
+                             WHERE id=?""", ("DESKTOP-TEST01", "2.0.1" if state == "missing" else "0.5.5", host_id))
             host_presence._ego[host_id] = (state if state not in ('old', 'offline') else 'ready', time.monotonic()+60)
     page = context.new_page()
     errors = []
@@ -106,10 +106,17 @@ def check(browser, url, password):
             expect(drawer.locator('.host-identity code')).to_have_text(state)
             drawer.get_by_text('高级信息').click()
         if state == 'ready':
-            upgrade = drawer.get_by_role('button', name='QA-ready：升级至 Agent 2.0')
+            upgrade = drawer.get_by_role('button', name='QA-ready：升级至 Agent 2.0.1')
             expect(upgrade).to_be_enabled()
             expect(upgrade).to_have_css('background-color', 'rgb(255, 218, 89)')
         if state == 'missing':
+            expect(drawer.get_by_text('调度', exact=True)).to_have_count(1)
+            expect(drawer.get_by_text('主控调度', exact=True)).to_have_count(0)
+            expect(drawer.get_by_text('本机调度', exact=True)).to_have_count(0)
+            drawer.get_by_role('button', name='关闭调度', exact=True).click()
+            expect(drawer.get_by_text('已关闭', exact=True)).to_be_visible()
+            drawer.get_by_role('button', name='开启调度', exact=True).click()
+            expect(drawer.get_by_text('已开启', exact=True)).to_be_visible()
             expect(drawer.locator('.source-pill')).to_have_text('Agent 2.0')
             expect(drawer.locator('.host-upgrade')).to_have_count(0)
             drawer.screenshot(path=case / 'agent-2.png', animations='disabled')

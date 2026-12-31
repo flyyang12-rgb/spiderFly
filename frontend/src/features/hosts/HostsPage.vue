@@ -85,11 +85,17 @@ function egoState(host) {
   return host.ego_status || (host.active_run_id ? 'busy' : 'pending')
 }
 
+function hostLabel(host) {
+  if (host.state === 'idle') return '空闲'
+  if (host.state === 'non_dispatch' && !host.dispatch_enabled) return '调度关闭'
+  return hostStateLabels[host.state] || host.state
+}
+
 function hostHint(host) {
   if (host.state !== 'offline' && host.online === false) return '离线'
   if (host.state !== 'non_dispatch') return ''
-  if (!host.dispatch_enabled) return '主控调度已关闭'
-  if (!host.agent_dispatch_enabled) return '本机调度已关闭'
+  if (!host.dispatch_enabled) return ''
+  if (!host.agent_dispatch_enabled) return '旧版 Agent 已暂停接单'
   if (!host.interactive_session) return '桌面会话不可用'
   return ''
 }
@@ -99,7 +105,7 @@ function upgradeReason(host) {
   if (!host.online) return '目标电脑离线'
   if (host.upgrade_pending) return '正在升级或等待结果确认'
   if (host.active_run_id) return '任务结束后可升级'
-  return `升级至 Agent ${agentVersion(host.current_agent_version)}`
+  return `升级至 Agent ${host.current_agent_version}`
 }
 
 function upgradeLabel(job) {
@@ -320,7 +326,7 @@ async function copyCode() {
           <article v-for="host in visibleHosts" :key="host.id" class="host-card" :class="{ selected: selectedHostId === host.id }" @click="openHostDrawer(host.id)">
             <div class="machine-heading">
               <div class="host-name-line"><WorkspaceIcon name="desktop" /><h3>{{ host.name }}</h3><span v-if="host.id === currentHost?.id" class="host-viewer">当前电脑</span></div>
-              <span class="host-badge" :class="tone(host.state)"><i aria-hidden="true"></i>{{ host.state === 'idle' ? '空闲' : hostStateLabels[host.state] || host.state }}</span>
+              <span class="host-badge" :class="tone(host.state)"><i aria-hidden="true"></i>{{ hostLabel(host) }}</span>
             </div>
             <dl class="machine-stats">
               <div><dt>当前任务</dt><dd><button v-if="host.active_run_id" class="host-task-link" type="button" @click.stop="showRun(host.active_run_id)">{{ host.active_task_name || '运行 #' + host.active_run_id }}</button><template v-else>—</template></dd></div>
@@ -351,7 +357,7 @@ async function copyCode() {
                   <h3>{{ selectedHost.name }}</h3>
                   <span v-if="selectedHost.id === currentHost?.id" class="host-viewer">当前电脑</span>
                 </div>
-                <span class="host-badge" :class="tone(selectedHost.state)"><i aria-hidden="true"></i>{{ selectedHost.state === 'idle' ? '空闲' : hostStateLabels[selectedHost.state] || selectedHost.state }}</span>
+                <span class="host-badge" :class="tone(selectedHost.state)"><i aria-hidden="true"></i>{{ hostLabel(selectedHost) }}</span>
                 <span class="source-pill">Agent {{ agentVersion(selectedHost.agent_version) || '未知' }}</span>
               </div>
               <dl class="host-meta-card">
@@ -361,10 +367,11 @@ async function copyCode() {
                 <dd><button v-if="selectedHost.active_run_id" class="host-task-link" type="button" @click="showRun(selectedHost.active_run_id)">{{ selectedHost.active_task_name || '运行 #' + selectedHost.active_run_id }}</button><template v-else>—</template></dd>
                 <dt>Ego 浏览器</dt>
                 <dd><span class="ego-state" :class="egoState(selectedHost)">{{ egoLabels[egoState(selectedHost)] }}</span></dd>
-                <dt>主控调度</dt>
-                <dd>{{ selectedHost.dispatch_enabled ? '已开启' : '已关闭' }}</dd>
-                <dt>本机调度</dt>
-                <dd>{{ selectedHost.agent_dispatch_enabled ? '已开启' : '已关闭' }}</dd>
+                <dt>调度</dt>
+                <dd>
+                  <span :class="{ 'dispatch-on': selectedHost.dispatch_enabled }">{{ selectedHost.dispatch_enabled ? '已开启' : '已关闭' }}</span>
+                  <span v-if="!selectedHost.shared_dispatch && selectedHost.online && selectedHost.dispatch_enabled && !selectedHost.agent_dispatch_enabled" class="host-session-alert">（旧版 Agent 需在托盘开启）</span>
+                </dd>
                 <template v-if="!selectedHost.interactive_session">
                   <dt>桌面会话</dt>
                   <dd class="host-session-alert">不可用</dd>
@@ -375,6 +382,7 @@ async function copyCode() {
               <details :key="selectedHost.id" class="host-identity" :open="selectedHost.approval_status === 'pending'">
                 <summary>高级信息</summary>
                 <dl>
+                  <dt>Agent 版本</dt><dd>{{ selectedHost.agent_version || '—' }}</dd>
                   <dt>电脑编号</dt><dd>#{{ selectedHost.id }}</dd>
                   <dt>设备标识</dt><dd><code>{{ selectedHost.machine_id }}</code></dd>
                 </dl>
@@ -403,7 +411,7 @@ async function copyCode() {
                     <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14V3m-5 5 5-5 5 5M4 17h12" /></svg>
                     {{ busy === `upgrade:${selectedHost.id}` ? '提交中…' : '升级' }}
                   </button>
-                  <button class="host-button" type="button" :disabled="offline || (Boolean(busy) || Boolean(selectedHost.active_run_id))" @click="setMode(selectedHost)">{{ busy === `host:${selectedHost.id}` ? '处理中…' : selectedHost.dispatch_enabled ? '关闭主控调度' : '开启主控调度' }}</button>
+                  <button class="host-button" type="button" :disabled="offline || (Boolean(busy) || Boolean(selectedHost.active_run_id))" @click="setMode(selectedHost)">{{ busy === `host:${selectedHost.id}` ? '处理中…' : selectedHost.dispatch_enabled ? '关闭调度' : '开启调度' }}</button>
                 </div>
               </template>
               <template v-else-if="selectedHost.approval_status === 'revoked'">
@@ -643,6 +651,7 @@ async function copyCode() {
 .host-meta-card dt { color: var(--host-muted); font-size: 13px; }
 .host-meta-card dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .computer-name { font-weight: 600; color: #183d2a; letter-spacing: .02em; }
+.dispatch-on { color: #007835; }
 .host-session-alert { color: var(--state-failed); }
 .host-identity { font-size: 13px; color: var(--host-muted); }
 .host-identity summary { width: fit-content; padding: 5px 2px; cursor: pointer; }

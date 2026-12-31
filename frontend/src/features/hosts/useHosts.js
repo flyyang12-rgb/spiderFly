@@ -3,12 +3,12 @@ import { request } from '../../lib/api'
 import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
 
 export function agentVersion(version) {
-  return version === '2.0.0' ? '2.0' : version
+  return /^2\.0\.\d+$/.test(version) ? '2.0' : version
 }
 
 export const hostStateLabels = {
   upgrading: '升级中',
-  pending: '待批准', non_dispatch: '非调度', idle: '调度空闲', running: '运行中',
+  pending: '待批准', non_dispatch: '暂停接单', idle: '调度空闲', running: '运行中',
   stopping: '正在停止', offline: '离线', uncertain: '状态待确认', rejected: '已拒绝', revoked: '已撤销',
 }
 
@@ -192,8 +192,8 @@ export function useHosts({ onSessionExpired, drawerOnly = false }) {
   async function setMode(host) {
     const enabled = !host.dispatch_enabled
     return perform(`host:${host.id}`, () => request(`/hosts/${host.id}/mode`, {
-      method: 'PATCH', body: JSON.stringify({ dispatch_enabled: enabled }),
-    }), enabled ? `已允许「${host.name}」接收调度；本机也需开启调度模式。` : `已关闭「${host.name}」的主控调度。`)
+      method: 'PATCH', body: JSON.stringify({ dispatch_enabled: enabled, revision: host.dispatch_revision }),
+    }), `已${enabled ? '开启' : '关闭'}「${host.name}」的调度。`)
   }
 
   async function stopRun(run) {

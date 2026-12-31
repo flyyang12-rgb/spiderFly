@@ -2,7 +2,7 @@
 
 ### Agent 0.5.8 跨机维护
 
-仅处理 Python 任务。沿用获批宿主机的签名通道。`POST /api/agent/t3-repairs/poll` 的 `ready` 表示本机可以接单。主控核对绑定、版本、两侧调度开关、心跳、交互桌面、升级及普通任务占用。返回的 `dispatch` 至多一项，`track` 用于回查。Agent 只接收标有 `kind=python` 的记录。
+仅处理 Python 任务。沿用获批宿主机的签名通道。`POST /api/agent/t3-repairs/poll` 的 `ready` 表示本机可以接单。主控核对绑定、版本、调度状态、心跳、交互桌面、升级及普通任务占用。返回的 `dispatch` 至多一项，`track` 用于回查。Agent 只接收标有 `kind=python` 的记录。
 
 `POST /api/agent/t3-repairs/{case_id}/report` 按请求、对话和运行编号核对。忙碌且未发起时用 `busy` 重新排队。Python 排查完成后仍需独立核验。执行事件和审批规则保持原样。
 
@@ -44,7 +44,9 @@ sha256(raw_request_body)
 
 `POST /api/agent/heartbeat`：`{protocol_version:1, agent_version, dispatch_enabled, interactive_session, active_run_id:null|int, recovery_required:false}`。返回 `{host, run:null|{id,task_name,timeout_seconds,package_hash}, stop_requested:false, protocol_version, minimum_agent_version, current_agent_version}`。
 
-Agent 默认非调度。服务器管理员可设置主控侧 `dispatch_enabled`；本机也必须开启调度且有交互会话才领取任务。任一侧关闭时不领取新任务；运行期间关闭主控调度返回 409，须先停止。每台机器最多一个非终态租约。指定机器离线/非调度/忙碌时保持原目标排队。
+新登记的电脑须先批准、再开启调度。Agent 2.0.1 起，`host.shared_dispatch` 为真时，以主控保存的 `dispatch_enabled` 为准。托盘点击通过本机签名心跳附带 `dispatch_change: {enabled, revision}`。只有已批准、无活动运行、未升级且 `revision` 等于 `host.dispatch_revision` 的请求生效。旧请求直接读回当前状态。网页传入过期版本或运行中切换返回 409。两端共享同一版本号，普通心跳和重启不会改写开关。旧版 Agent 仍须满足两端调度条件。每台机器最多一个非终态租约，离线、桌面不可用、关闭调度或忙碌时任务在原机排队。
+
+顶部栏的「停止」不影响调度。「紧急接管」先把 `takeover` 事件写入本次运行的持久队列，再通知进程停止。主控按事件序号处理，在释放租约前关闭调度。断线后按序补传，重复回执不会再次关闭已恢复的调度。
 
 心跳返回的运行只是 offer，不是执行授权。Agent 必须先把运行 ID 和包哈希持久写入本地 journal，再调用 `POST /api/agent/runs/{id}/claim`。主控记录 `claimed_at` 后才返回执行描述，随后才允许下载任务包。claim 可用相同本地登记幂等重试；普通 409 不能当作取消。
 
@@ -56,7 +58,7 @@ Agent 默认非调度。服务器管理员可设置主控侧 `dispatch_enabled`�
 
 若管理员在领取后、下载前请求停止，此接口向当前租约所属 Agent 返回 `{stop_requested:true}`，不返回脚本；Agent 持久记录 cancelled 终态并回传确认，不创建环境或启动脚本。其他 409 不能一概当作取消。
 
-`POST /api/agent/runs/{id}/events`：`{events:[{seq:1,kind:'started'|'stdout'|'stderr'|'finished'|'uncertain',text:'',status:'succeeded'|'failed'|'cancelled'|'timed_out',exit_code:null|int}]}`。seq 从 1 连续递增。每批最多 100 个；单事件文本最多 16000 字符。finished 才使用 status/exit_code。返回 `{ack_seq, stop_requested}`。相同序号与内容的重复提交返回原 ack，内容冲突或序号缺口返回 409。结束事件是唯一释放宿主机占用的条件。
+`POST /api/agent/runs/{id}/events`：`{events:[{seq:1,kind:'started'|'stdout'|'stderr'|'finished'|'uncertain'|'takeover'|'environment',text:'',status:'succeeded'|'failed'|'cancelled'|'timed_out',exit_code:null|int}]}`。seq 从 1 连续递增。每批最多 100 个；单事件文本最多 16000 字符。finished 才使用 status/exit_code。返回 `{ack_seq, stop_requested}`。相同序号与内容的重复提交返回原 ack，内容冲突或序号缺口返回 409。结束事件是唯一释放宿主机占用的条件。
 
 `POST /api/agent/runs/{id}/artifacts/{filename}` 上传原始字节，签名包含原始内容；文件名仅 basename，最大 16 MiB，同名同内容幂等，同名不同内容冲突。先上传产物再发送 finished，下载必须管理员会话认证。Agent 不上传符号链接和运行目录外文件。
 
@@ -67,8 +69,8 @@ Agent 默认非调度。服务器管理员可设置主控侧 `dispatch_enabled`�
 - `POST /api/hosts/enrollment-codes` → `{code,expires_at,server_url}`。
 - `POST /api/hosts/{id}/approve`、`reject`、`revoke` → Host。
 - `DELETE /api/hosts/{id}` → `{deleted:true,id}`。仅管理员同源 JSON 请求；只接受已撤销且无未归档任务绑定、未结束运行、升级占用的电脑。重复删除幂等。清除机器身份、公钥、nonce 和已消费接入码；内部保留带 `deleted_at` 的历史关联占位，不支持恢复，列表不再返回。旧 Host ID 的机器请求返回 404；重新接入使用新的接入码、Host ID 和批准流程，协议版本保持 v1。
-- `PATCH /api/hosts/{id}/mode`，`{dispatch_enabled:bool}` → Host。
-- Host：`id,name,machine_id,approval_status(pending/approved/rejected/revoked),dispatch_enabled,agent_dispatch_enabled,interactive_session,online,state(pending/non_dispatch/idle/running/stopping/offline/uncertain/rejected/revoked),last_seen_at,agent_version,active_run_id,created_at`。
+- `PATCH /api/hosts/{id}/mode`，`{dispatch_enabled:bool,revision?:int}` → Host。
+- Host：`id,name,machine_id,approval_status(pending/approved/rejected/revoked),dispatch_enabled,dispatch_revision,shared_dispatch,agent_dispatch_enabled,interactive_session,online,state(pending/non_dispatch/idle/running/stopping/offline/uncertain/rejected/revoked),last_seen_at,agent_version,active_run_id,created_at`。
 - `POST /api/hosts/{id}/runs`，`{task_id:int,request_id:UUID-string}` → Run。请求 ID 重复必须返回同一运行；更换目标/任务时冲突。
 - `GET /api/remote-runs` → 最近 100 个 Run；`GET /api/remote-runs/{id}` → Run 含最近 500 条 `events`、`events_truncated` 和 `artifacts`。
 - `POST /api/remote-runs/{id}/stop` → Run。queued 直接 cancelled；已领取则 stopping，等待执行端确认。
@@ -99,7 +101,7 @@ Agent 验证本次独立环境路径、Python 3.12/64 位，执行 pip check，�
 
 暂停仅允许已申请/批准且没有活动租约的宿主机，在原事务中写入 token 和 30 分钟有效期；心跳候选及 claim 同时核对，防止升级检查后再领取。相同 token 可重试，不同有效 token 拒绝；恢复只接受原 token，重复恢复成功。公开状态只返回 `upgrade_pending` 和“升级中”，不返回 token。
 
-本机升级复用 `manage.ps1`，串联校验、停派发、journal 核对、停止、备份、替换和启动，保留主控/本机调度开关。失败尝试恢复旧程序，不回退 journal；断网时 `upgrade.resume.json` 保留 token/版本供重连恢复。此为 0.4.1 加入的本机流程；0.5.0 的远程升级占用不能由该恢复接口释放，需按下节确认结果和重连。原命令入口保留，[本机阶段记录](Agent一键升级需求与验收_2026-10-16.md)保持其历史时点。
+本机升级复用 `manage.ps1`，串联校验、停派发、journal 核对、停止、备份、替换和启动，保留调度状态。失败尝试恢复旧程序，不回退 journal；断网时 `upgrade.resume.json` 保留 token/版本供重连恢复。此为 0.4.1 加入的本机流程；0.5.0 的远程升级占用不能由该恢复接口释放，需按下节确认结果和重连。原命令入口保留，[本机阶段记录](Agent一键升级需求与验收_2026-10-16.md)保持其历史时点。
 
 ## 主控发起升级（Agent 0.5.0 增量）
 

@@ -26,7 +26,8 @@ from ..ego_profiles import decode_ego_profiles, encode_ego_profiles
 from . import failure_reason
 
 PROTOCOL_VERSION = 1
-CURRENT_AGENT_VERSION = "2.0.0"
+CURRENT_AGENT_VERSION = "2.0.1"
+SHARED_DISPATCH_VERSION = (2, 0, 1)
 PROJECT_AGENT_VERSION = (0, 5, 3)
 MINIMUM_AGENT_VERSION = "0.3.0"
 ENVIRONMENT_AGENT_VERSION = "0.4.0"
@@ -43,6 +44,10 @@ def _version_tuple(value: str) -> tuple[int, int, int] | None:
     if len(parts) != 3 or any(not part.isdigit() for part in parts):
         return None
     return tuple(int(part) for part in parts)
+
+
+def _shared_dispatch(version: str) -> bool:
+    return (_version_tuple(version) or ()) >= SHARED_DISPATCH_VERSION
 
 
 def supports_project_zip(agent_version: str) -> bool:
@@ -132,6 +137,8 @@ def init_tables() -> None:
         for statement in statements:
             conn.execute(statement)
         host_columns = {row['name'] for row in conn.execute('PRAGMA table_info(agent_hosts)')}
+        if 'dispatch_revision' not in host_columns:
+            conn.execute("ALTER TABLE agent_hosts ADD COLUMN dispatch_revision INTEGER NOT NULL DEFAULT 0")
         if 'computer_name' not in host_columns:
             conn.execute("ALTER TABLE agent_hosts ADD COLUMN computer_name TEXT")
         if 'deleted_at' not in host_columns:
@@ -294,6 +301,7 @@ def public_host(conn, host: dict) -> dict:
     item = {key: value for key, value in host.items() if key not in {'public_key', 'upgrade_token', 'upgrade_expires_at', 'remote_upgrade_id'}}
     item['upgrade_pending'] = _upgrading(host)
     item['current_agent_version'] = CURRENT_AGENT_VERSION
+    item['shared_dispatch'] = _shared_dispatch(host['agent_version'])
     item['supports_project_zip'] = supports_project_zip(host['agent_version'])
     item['supports_ego_probe'] = (_version_tuple(host['agent_version']) or (0, 0, 0)) >= (0, 5, 5)
     item['remote_upgrade_supported'] = bool(host.get('remote_upgrade_ready')) and (_version_tuple(host['agent_version']) or (0, 0, 0)) >= agent_updates.REMOTE_VERSION
@@ -422,7 +430,7 @@ def change_approval(host_id: int, action: str, actor: dict) -> dict:
             raise HTTPException(409, "只能批准或拒绝待批准的宿主机")
         if action == "revoke" and host["active_run_id"] is not None:
             raise HTTPException(409, "请先停止任务并等待执行端确认，再撤销宿主机")
-        conn.execute("UPDATE agent_hosts SET approval_status=?,dispatch_enabled=0,updated_at=? WHERE id=?", (desired, database.utc_now(), host_id))
+        conn.execute("UPDATE agent_hosts SET approval_status=?,dispatch_enabled=0,dispatch_revision=dispatch_revision+1,updated_at=? WHERE id=?", (desired, database.utc_now(), host_id))
         if desired in {"rejected", "revoked"}:
             conn.execute("UPDATE remote_runs SET status='cancelled',finished_at=?,error='宿主机已撤销' WHERE host_id=? AND status='queued'", (database.utc_now(), host_id))
         if desired == "revoked":
@@ -472,15 +480,26 @@ def delete_host(host_id: int, actor: dict) -> dict:
         return {'deleted': True, 'id': host_id}
 
 
-def set_mode(host_id: int, enabled: bool, actor: dict) -> dict:
+def _write_mode(conn, host, enabled: bool, actor=None, *, takeover=False):
+    # New Agents have one setting. Keep the v1 readiness field in sync for existing consumers.
+    ready = enabled if _shared_dispatch(host["agent_version"]) else host["agent_dispatch_enabled"]
+    conn.execute("""UPDATE agent_hosts SET dispatch_enabled=?,agent_dispatch_enabled=?,
+                    dispatch_revision=dispatch_revision+1,updated_at=? WHERE id=?""",
+                 (int(enabled), int(ready), database.utc_now(), host["id"]))
+    action = "开启调度" if enabled else "关闭调度"
+    _audit(conn, actor, "agent_mode", host["id"], "紧急接管，关闭调度" if takeover else action)
+
+
+def set_mode(host_id: int, enabled: bool, actor: dict, revision: int | None = None) -> dict:
     with database.transaction() as conn:
         host = host_row(conn, host_id)
         if host["approval_status"] != "approved":
             raise HTTPException(409, "只有已批准宿主机可以设置调度模式")
-        if host["active_run_id"] is not None and not enabled:
-            raise HTTPException(409, "请先停止任务并等待确认，再切换非调度模式")
-        conn.execute("UPDATE agent_hosts SET dispatch_enabled=?,updated_at=? WHERE id=?", (int(enabled), database.utc_now(), host_id))
-        _audit(conn, actor, "agent_mode", host_id, "开启调度模式" if enabled else "切换非调度模式")
+        if revision is not None and revision != host["dispatch_revision"]:
+            raise HTTPException(409, "调度状态已变化，请按最新状态操作")
+        if host["active_run_id"] is not None:
+            raise HTTPException(409, "请先停止任务并等待确认，再切换调度")
+        _write_mode(conn, host, enabled, actor)
         return public_host(conn, host_row(conn, host_id))
 
 
@@ -508,7 +527,7 @@ def public_run(conn, run: dict) -> dict:
     if run["status"] == "queued":
         item["waiting_reason"] = {
             'upgrading': '目标电脑正在升级',
-            "offline": "目标宿主机离线", "non_dispatch": "等待主控与本机开启调度，并保持用户已登录",
+            "offline": "目标宿主机离线", "non_dispatch": "等待开启调度并保持桌面可用",
             "running": "目标宿主机忙碌", "stopping": "等待目标宿主机停止", "uncertain": "等待确认旧任务状态",
         }.get(state, "等待目标宿主机领取")
     if run["status"] == "queued" and run.get("project_digest") and not supports_project_zip(host["agent_version"]):
@@ -668,11 +687,22 @@ def heartbeat(host_id: int, payload: dict) -> dict:
         if host["approval_status"] in {"rejected", "revoked"}:
             raise HTTPException(403, "宿主机接入已被拒绝或撤销")
         require_compatible_agent(payload["protocol_version"], payload["agent_version"])
+        shared = _shared_dispatch(payload["agent_version"])
+        change = payload.get("dispatch_change")
+        # A signed request can change only this approved host. Stale requests just
+        # receive the authoritative state. Never let a delayed heartbeat undo a click.
+        if (shared and change and host["approval_status"] == "approved"
+                and change["revision"] == host["dispatch_revision"]
+                and host["active_run_id"] is None and not payload.get("active_run_id")
+                and not payload["recovery_required"] and not _upgrading(host)):
+            _write_mode(conn, {**host, "agent_version": payload["agent_version"]}, change["enabled"])
+            host = host_row(conn, host_id)
+        ready = host["dispatch_enabled"] if shared else payload["dispatch_enabled"]
         conn.execute(
             """UPDATE agent_hosts SET last_seen_at=?,updated_at=?,agent_version=?,computer_name=?,
                agent_dispatch_enabled=?,interactive_session=?,remote_upgrade_ready=? WHERE id=?""",
             (database.utc_now(), database.utc_now(), payload["agent_version"], payload.get("computer_name"),
-             int(payload["dispatch_enabled"]), int(payload["interactive_session"]), int(payload.get('remote_upgrade_ready', False)), host_id),
+             int(ready), int(payload["interactive_session"]), int(payload.get('remote_upgrade_ready', False)), host_id),
         )
         from . import agent_updates
         agent_updates.late_busy(conn, host, payload.get('active_run_id'), payload['recovery_required'])
@@ -879,6 +909,10 @@ def accept_events(host_id: int, run_id: int, events: list[dict]) -> dict:
                     raise HTTPException(409, "运行已经开始，不能再次开始")
                 run["started_at"] = database.utc_now()
                 run["status"] = "stopping" if run["stop_requested"] else "running"
+            elif kind == "takeover":
+                # Journal order and sequence deduplication guarantee this precedes
+                # lease release, even after a disconnect or lost acknowledgement.
+                _write_mode(conn, host, False, takeover=True)
             elif kind == "uncertain":
                 run["status"] = "uncertain"
                 run["error"] = event["text"][:2000]

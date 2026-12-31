@@ -24,8 +24,8 @@ def main():
     setup.add_argument("--code", required=True)
     setup.add_argument("--name", default=socket.gethostname())
     commands.add_parser('registration-status', help='只读核对主控上的当前登记')
-    run = commands.add_parser("run", help="连接主控，默认非调度")
-    run.add_argument("--dispatch", action="store_true", help="允许接收任务（主控也必须开启调度）")
+    run = commands.add_parser("run", help="连接主控并同步调度状态")
+    run.add_argument("--dispatch", action="store_true", help="兼容旧主控的本机调度参数")
     run.add_argument("--desktop", action="store_true", help="启用 Windows 托盘和运行状态条")
     args = parser.parse_args()
     if os.name != "nt":
@@ -64,7 +64,7 @@ def main():
         signal.signal(signal.SIGINT, lambda *_: client.shutdown.set())
         signal.signal(signal.SIGTERM, lambda *_: client.shutdown.set())
         try:
-            print("调度已开启，请保持当前 Windows 会话登录且未锁屏。" if args.dispatch else "非调度模式：仅连接和回传状态，不领取任务。")
+            print("正在连接主控并同步调度状态。")
             if args.desktop:
                 from .desktop import DesktopApp
                 DesktopApp(client).run()

@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import psutil
+import pystray
 
 from spiderfly_agent.api import Api, ApiError, canonical
 from spiderfly_agent.client import Client, recover
@@ -359,7 +360,7 @@ class LocalStateTests(unittest.TestCase):
     def test_tray_labels_cover_registration_and_dispatch_states(self):
         base = {"run_id": None, "connection": "connected", "interactive": True, "dispatch": False}
         self.assertEqual(tray_label({**base, "host_state": "pending"}), "等待管理员批准")
-        self.assertEqual(tray_label({**base, "host_state": "non_dispatch"}), "非调度")
+        self.assertEqual(tray_label({**base, "host_state": "non_dispatch"}), "调度已关闭")
         self.assertEqual(tray_label({**base, "host_state": "idle", "dispatch": True}), "调度空闲")
         self.assertEqual(tray_label({**base, "run_id": 4, "task_name": "采集"}), "运行中 · 采集")
         self.assertEqual(tray_label({**base, "host_state": "offline", "connection": "error",
@@ -542,6 +543,57 @@ class ClientTests(TemporaryJournal):
                 client.tick()
                 worker.assert_not_called()
         self.assertIsNone(self.journal.active())
+
+    def test_shared_menu_and_controller_follow_confirmed_state_only(self):
+        api = Mock(host_id=1)
+        client = Client(api, self.journal, self.root, session_check=lambda: True)
+        host = dict(approval_status="approved", state="idle", shared_dispatch=True,
+                    dispatch_revision=2, dispatch_enabled=True)
+        api.request.return_value = {"host": host}
+        client.heartbeat()
+        desktop = DesktopApp.__new__(DesktopApp)
+        desktop.client = client
+        items = [item for item in desktop._menu().items if item is not pystray.Menu.SEPARATOR]
+        self.assertEqual([item.text for item in items],
+                         ["调度空闲", "开启调度", "关闭调度", "退出 Agent", "升级 Agent…"])
+        self.assertTrue(items[1].checked)
+        self.assertTrue(client.set_dispatch(False))
+        self.assertTrue(client.snapshot()["dispatch"])
+        self.assertFalse(items[1].enabled)
+        host.update(dispatch_enabled=False, dispatch_revision=3, state="non_dispatch")
+        client.heartbeat()
+        self.assertEqual(api.request.call_args.args[2]["dispatch_change"], {"enabled": False, "revision": 2})
+        self.assertTrue(items[2].checked)
+        self.assertEqual(items[0].text, "调度已关闭")
+        host.update(dispatch_enabled=True, dispatch_revision=4, state="idle")
+        client.heartbeat()
+        self.assertNotIn("dispatch_change", api.request.call_args.args[2])
+        self.assertTrue(items[1].checked)
+        self.assertTrue(client.set_dispatch(False))
+        api.request.side_effect = ApiError(503, "offline")
+        with self.assertRaises(ApiError):
+            client.heartbeat()
+        api.request.side_effect = None
+        client.heartbeat()
+        self.assertNotIn("dispatch_change", api.request.call_args.args[2])
+        self.assertTrue(items[1].checked)
+
+    def test_takeover_is_durable_and_regular_stop_does_not_disable_dispatch(self):
+        self.journal.claim(self.run_info)
+        client = Client(Mock(host_id=1), self.journal, self.root, dispatch=True)
+        client.dispatch_revision = 2
+        client.worker = Mock()
+        client.worker.is_alive.return_value = True
+        self.assertTrue(client.request_stop())
+        self.assertFalse(self.journal.pending(1))
+        self.assertTrue(client.request_stop(emergency=True))
+        self.assertTrue(client.request_stop(emergency=True))
+        self.journal.close()
+        self.journal = Journal(self.root / "journal.sqlite3")
+        self.journal.complete(1, "cancelled", "")
+        self.journal.terminal_after_upload(1)
+        self.assertFalse(self.journal.record_takeover())
+        self.assertEqual([e["kind"] for e in self.journal.pending(1)], ["takeover", "finished"])
 
     def test_running_host_cannot_disable_dispatch_without_stop_or_takeover(self):
         self.journal.claim(self.run_info)

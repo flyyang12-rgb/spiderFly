@@ -16,7 +16,7 @@ import pystray
 
 from . import __version__
 
-AGENT_TITLE = "Agent " + __version__.removesuffix(".0")
+AGENT_TITLE = "Agent " + ("2.0" if __version__.startswith("2.0.") else __version__)
 
 
 GREEN = "#009139"
@@ -55,7 +55,15 @@ def tray_label(snapshot: dict) -> str:
         return "正在连接"
     if not snapshot.get("interactive"):
         return "桌面不可用"
-    return "调度空闲" if snapshot.get("dispatch") else "非调度"
+    if snapshot.get("dispatch_pending"):
+        return "正在同步调度"
+    return "调度空闲" if snapshot.get("dispatch") and state != "non_dispatch" else "调度已关闭"
+
+
+def can_toggle(snapshot):
+    return (snapshot.get("connection") == "connected" and not snapshot.get("run_id")
+            and snapshot.get("host_state") in {"idle", "non_dispatch"}
+            and not snapshot.get("dispatch_pending"))
 
 
 def _icon_image(color=GREEN):
@@ -119,14 +127,12 @@ class DesktopApp:
             pystray.MenuItem(lambda _item: tray_label(self.client.snapshot()), None, enabled=False),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("开启调度", lambda *_: self.commands.put(("dispatch", True)),
+                             enabled=lambda _item: can_toggle(self.client.snapshot()),
                              checked=lambda _item: self.client.snapshot()["dispatch"], radio=True),
-            pystray.MenuItem("非调度", lambda *_: self.commands.put(("dispatch", False)),
+            pystray.MenuItem("关闭调度", lambda *_: self.commands.put(("dispatch", False)),
+                             enabled=lambda _item: can_toggle(self.client.snapshot()),
                              checked=lambda _item: not self.client.snapshot()["dispatch"], radio=True),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("停止当前任务", lambda *_: self.commands.put(("stop", None)),
-                             enabled=lambda _item: bool(self.client.snapshot()["run_id"])),
-            pystray.MenuItem("紧急接管", lambda *_: self.commands.put(("takeover", None)),
-                             enabled=lambda _item: bool(self.client.snapshot()["run_id"])),
             pystray.MenuItem("退出 Agent", lambda *_: self.commands.put(("exit", None))),
             pystray.MenuItem('升级 Agent…', lambda *_: self.commands.put(('upgrade', None)),
                              enabled=lambda _item: not self.client.snapshot().get('run_id')),
@@ -147,7 +153,7 @@ class DesktopApp:
             self.detail.set("正在安全停止任务并等待进程树退出…")
 
     def _takeover(self):
-        if not messagebox.askyesno("紧急接管", "将停止当前任务并切换为非调度模式。是否继续？",
+        if not messagebox.askyesno("紧急接管", "将停止当前任务并关闭这台电脑的调度。是否继续？",
                                    parent=self.root):
             return
         if self.client.request_stop(emergency=True):
@@ -157,7 +163,7 @@ class DesktopApp:
         if self.client.set_dispatch(enabled):
             self.icon.update_menu()
             return
-        messagebox.showwarning("运行中无法切换", "请先停止当前任务，或使用“紧急接管”。", parent=self.root)
+        messagebox.showwarning("暂时无法切换", "请确认主控已连接且这台电脑空闲。", parent=self.root)
 
     def _exit(self):
         if self.client.snapshot().get("run_id") and not messagebox.askyesno(
@@ -208,10 +214,6 @@ class DesktopApp:
                 break
             if action == "dispatch":
                 self._dispatch(value)
-            elif action == "stop":
-                self._stop()
-            elif action == "takeover":
-                self._takeover()
             elif action == "exit":
                 self._exit()
             elif action == 'upgrade':
@@ -227,7 +229,11 @@ class DesktopApp:
             if self.visible:
                 self.root.withdraw()
                 self.visible = False
-        self.icon.title = f"{AGENT_TITLE} · {tray_label(snapshot)}"[:63]
+        menu_state = (tray_label(snapshot), snapshot.get("dispatch"), can_toggle(snapshot), snapshot.get("run_id"))
+        if menu_state != getattr(self, "_last_menu_state", None):
+            self.icon.title = f"{AGENT_TITLE} · {menu_state[0]}"[:63]
+            self.icon.update_menu()
+            self._last_menu_state = menu_state
         # manage.ps1 stops via shutdown.request, which sets the Client event
         # without clicking the tray's Exit action. Wait for worker cleanup, then
         # close the desktop too so the PID/lock are released for reapplication.

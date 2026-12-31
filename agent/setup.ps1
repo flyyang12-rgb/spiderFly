@@ -34,14 +34,14 @@ function Test-ServerUrl([string]$Value) {
     return [uri]::TryCreate($Value, [System.UriKind]::Absolute, [ref]$uri) -and $uri.Scheme -in @('http','https') -and $uri.Host -and $uri.AbsolutePath -eq '/' -and -not $uri.Query
 }
 function Quote-Ps([string]$Value) { return "'" + $Value.Replace("'", "''") + "'" }
-function Set-StartupShortcut([bool]$Enabled, [bool]$Dispatch) {
+function Set-StartupShortcut([bool]$Enabled) {
     $startup = [Environment]::GetFolderPath('Startup')
     $shortcutPath = Join-Path $startup 'SpiderFly Agent.lnk'
     if (-not $Enabled) { if (Test-Path -LiteralPath $shortcutPath) { Remove-Item -LiteralPath $shortcutPath -Force }; return }
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($shortcutPath)
     $shortcut.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-    $shortcut.Arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$managePath`" Start" + $(if ($Dispatch) { ' -Dispatch' } else { '' })
+    $shortcut.Arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$managePath`" Start"
     $shortcut.WorkingDirectory = $agentRoot
     $shortcut.WindowStyle = 7
     $shortcut.Description = '登录 Windows 后启动 SpiderFly Agent'
@@ -63,7 +63,7 @@ $code = New-Field '接入码（首次接入或重新申请时填写）' 218 $tru
 $machineName = New-Field '这台电脑的名称' 290
 $machineName.Text = $env:COMPUTERNAME
 $autoStart = [System.Windows.Forms.CheckBox]::new(); $autoStart.Text='登录 Windows 后自动启动 Agent'; $autoStart.Checked=$true; $autoStart.SetBounds(30,366,540,26)
-$dispatch = [System.Windows.Forms.CheckBox]::new(); $dispatch.Text='启动后允许接收任务（主控页面也必须开启调度）'; $dispatch.Checked=$true; $dispatch.SetBounds(30,396,540,26)
+$dispatchHint = [System.Windows.Forms.Label]::new(); $dispatchHint.Text='接入后，可在主控或本机托盘开启调度。'; $dispatchHint.SetBounds(30,396,540,26)
 $status = [System.Windows.Forms.Label]::new(); $status.Text='先检查主控连接，再安装。'; $status.ForeColor=[System.Drawing.ColorTranslator]::FromHtml('#656d65'); $status.SetBounds(30,438,540,80)
 $status.AutoEllipsis=$true
 $detailsLink = [System.Windows.Forms.LinkLabel]::new(); $detailsLink.Text='查看安装详情'; $detailsLink.SetBounds(30,522,170,24); $detailsLink.Visible=$false
@@ -133,7 +133,7 @@ $timer.Add_Tick({
         $result = if (Test-Path -LiteralPath $setupResult) { try { Get-Content -LiteralPath $setupResult -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $null } } else { $null }
         $code.Enabled=$true; $machineName.Enabled=$true
         if($script:process.ExitCode -eq 0 -and $result.state -in @('pending','approved')){
-            try { Set-StartupShortcut $autoStart.Checked $dispatch.Checked } catch { $output += "`r`n自动启动设置失败：$($_.Exception.Message)" }
+            try { Set-StartupShortcut $autoStart.Checked } catch { $output += "`r`n自动启动设置失败：$($_.Exception.Message)" }
             $status.Text=$(if($result.state -eq 'pending'){'✓ 接入申请已提交，请让管理员在主控“宿主机”页面批准。'}else{'✓ 主控已确认接入，Agent 正在运行。'});$status.ForeColor=[System.Drawing.ColorTranslator]::FromHtml('#007a31');$install.Text='完成';$install.Enabled=$false
             $machineName.Text=[string]$result.name; $code.Clear()
         } else {
@@ -173,13 +173,12 @@ $install.Add_Click({
     $command="& "+(Quote-Ps $managePath)+" Connect -DataDir "+(Quote-Ps $dataRoot)+" -ResultPath "+(Quote-Ps $setupResult)
     $command+=' -Server '+(Quote-Ps $server.Text.Trim())+' -Name '+(Quote-Ps $machineName.Text.Trim())
     if(-not [string]::IsNullOrWhiteSpace($code.Text)){$command+=' -Code '+(Quote-Ps $code.Text.Trim())}
-    if($dispatch.Checked){$command+=' -Dispatch'}
     $command+=" *>&1 | Out-File -LiteralPath "+(Quote-Ps $setupLog)+" -Encoding utf8; exit `$LASTEXITCODE"
     $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName='powershell.exe';$info.Arguments="-NoLogo -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded";$info.UseShellExecute=$false;$info.CreateNoWindow=$true
     $script:process=[Diagnostics.Process]::Start($info);$timer.Start()
 })
 
-$form.Controls.AddRange(@($title,$intro,$pythonState,$autoStart,$dispatch,$status,$detailsLink,$check,$installPython,$install))
+$form.Controls.AddRange(@($title,$intro,$pythonState,$autoStart,$dispatchHint,$status,$detailsLink,$check,$installPython,$install))
 & $refresh
 [void]$form.ShowDialog()

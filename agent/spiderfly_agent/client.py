@@ -57,6 +57,8 @@ class Client:
         self.on_status = on_status
         self.status_lock = threading.RLock()
         self.pending_dispatch_off = False
+        self.dispatch_revision = None  # None until the controller advertises shared mode.
+        self.dispatch_change = None
         self.shutdown_file = shutdown_file
         self.progress_buffer = ""
         self.status = {
@@ -80,20 +82,31 @@ class Client:
                 pass
 
     def set_dispatch(self, enabled: bool) -> bool:
-        active = self.journal.active()
-        if not enabled and active:
+        if self.journal.active():
             return False
-        self.dispatch = bool(enabled)
-        self.pending_dispatch_off = False
-        self.publish(dispatch=self.dispatch)
+        with self.status_lock:
+            if self.dispatch_revision is not None:
+                if (self.status["connection"] != "connected" or self.dispatch_change
+                        or self.status["host_state"] not in {"idle", "non_dispatch"}):
+                    return False
+                if bool(enabled) != self.dispatch:
+                    self.dispatch_change = {"enabled": bool(enabled), "revision": self.dispatch_revision}
+                    self.publish(dispatch_pending=True)
+            else:
+                # Older controllers still have an independent local switch.
+                self.dispatch = bool(enabled)
+                self.publish(dispatch=self.dispatch)
         return True
 
     def request_stop(self, *, emergency=False) -> bool:
-        if not self.worker or not self.worker.is_alive():
+        worker = self.worker
+        if not worker or not worker.is_alive():
             return False
-        if emergency:
+        if emergency and not self.pending_dispatch_off:
+            if self.dispatch_revision is not None and not self.journal.record_takeover():
+                return False
             self.pending_dispatch_off = True
-        self.worker.stop_event.set()
+        worker.stop_event.set()
         self.publish(run_state="正在紧急接管" if emergency else "正在停止")
         return True
 
@@ -203,14 +216,28 @@ class Client:
             status = self.ego_probe.status()
             if status:
                 payload["ego_status"] = status
+        with self.status_lock:
+            change = self.dispatch_change
+        if change:
+            payload["dispatch_change"] = change
         try:
             response = self.api.request("POST", "/api/agent/heartbeat", payload)
-        except ApiError as error:
-            if error.status == 422:
+        except (ApiError, requests.RequestException, OSError, ValueError, RuntimeError) as error:
+            if isinstance(error, ApiError) and error.status == 422:
                 self.report_computer_name = False
                 self.ego_probe = None
+            # Never replay a click made before a disconnect. Read back on reconnect.
+            with self.status_lock:
+                self.dispatch_change = None
+                self.publish(dispatch_pending=False)
             raise
         host = response["host"]
+        with self.status_lock:
+            if self.dispatch_change is change:
+                self.dispatch_change = None
+            self.dispatch_revision = host["dispatch_revision"] if host.get("shared_dispatch") else None
+            if self.dispatch_revision is not None:
+                self.dispatch = bool(host["dispatch_enabled"])
         self.report_computer_name = response.get("report_computer_name") is True
         if (response.get("ego_probe_enabled") is True and interactive and self.dispatch
                 and host.get("approval_status") == "approved"):
@@ -243,16 +270,18 @@ class Client:
         if self.updater:
             self.updater.observe(host)
         state = host.get("state", host.get("approval_status", "unknown"))
-        self.publish(connection="connected", host_state=state, interactive=interactive,
-                     dispatch=self.dispatch, error="")
+        with self.status_lock:
+            self.publish(connection="connected", host_state=state, interactive=interactive,
+                         dispatch=self.dispatch, dispatch_pending=bool(self.dispatch_change), error="")
         if state != self.last_status:
             print(f"宿主机 #{self.api.host_id}: {state}", flush=True)
             self.last_status = state
-        if self.worker and self.worker.is_alive():
+        if self.worker:
+            # A worker may exit during the HTTP round trip. Reap it at the top of
+            # the next heartbeat, including any pending emergency takeover.
             if response.get("stop_requested") or not interactive:
                 self.worker.stop_event.set()
             return
-        self.worker = None
         if self.updater and response.get('update') and not active:
             self.updater.accept(response['update'])
             return
