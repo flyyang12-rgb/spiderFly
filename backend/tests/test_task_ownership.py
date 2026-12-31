@@ -179,18 +179,15 @@ class OwnershipTests(unittest.TestCase):
             if key == "first":
                 self.assertEqual(self.transfer(self.member).status_code, 200)
         self.assertFalse(self.client.get("/api/maintenance/notices").json()["failures"])
-        self.assertEqual(self.client.get("/api/remote-run-notices").json()["unread_count"], 2)
         self.login(self.member)
         result = self.client.get("/api/maintenance/notices")
         notice, = result.json()["failures"]
         self.assertEqual(notice["source"], "remote")
         self.assertEqual(notice["failure_reason"], "需要滑块验证")
-        self.assertEqual(host_dispatch.list_failure_notices(self.admin)["items"][0]["failure_reason"], "private log: 需要滑块验证")
         self.assertIsNone(notice["execution_id"])
         self.assertNotIn("private log", result.text)
-        self.assertEqual(self.client.get("/api/remote-run-notices").status_code, 403)
 
-    def test_remote_background_reason_updates_history_activity_and_notice(self):
+    def test_remote_background_reason_updates_history_and_activity(self):
         from unittest.mock import patch
         from app.services import failure_reason
         host_dispatch.init_tables()
@@ -210,12 +207,12 @@ class OwnershipTests(unittest.TestCase):
 
             def views():
                 return [self.client.get(path).json()["items"][0]["failure_reason"] for path in (
-                    "/api/executions/history?host=all", f"/api/tasks/{self.task_id}/activity", "/api/remote-run-notices")]
-            self.assertEqual(views(), ["京麦弹出短信验证码"]*3)
+                    "/api/executions/history?host=all", f"/api/tasks/{self.task_id}/activity")]
+            self.assertEqual(views(), ["京麦弹出短信验证码"]*2)
             model.assert_not_called()
             model.return_value = {"choices":[{"finish_reason":"stop","message":{"content":'{"reason":"需人工输入验证码"}'}}]}
             self.assertTrue(failure_reason.process_next())
-            self.assertEqual(views(), ["京麦弹出短信验证码（需人工输入验证码）"]*3)
+            self.assertEqual(views(), ["京麦弹出短信验证码（需人工输入验证码）"]*2)
             model.assert_called_once()
 
     def test_completed_notices_do_not_move_on_transfer(self):

@@ -50,6 +50,7 @@ class Client:
         self.updater = updater
         self.local_tasks = None
         self.t3_repair = None
+        self.report_computer_name = False
         self.ego_probe = None
         self.shutdown = threading.Event()
         self.last_status = None
@@ -194,6 +195,10 @@ class Client:
             'remote_upgrade_ready': bool(self.updater and self.updater.ready),
         }
         # Older controllers reject unknown fields. Wait for explicit negotiation.
+        if self.report_computer_name:
+            name = os.environ.get("COMPUTERNAME", "").strip()
+            if 0 < len(name) <= 63 and name.isprintable():
+                payload["computer_name"] = name
         if self.ego_probe and interactive and self.dispatch:
             status = self.ego_probe.status()
             if status:
@@ -202,9 +207,11 @@ class Client:
             response = self.api.request("POST", "/api/agent/heartbeat", payload)
         except ApiError as error:
             if error.status == 422:
+                self.report_computer_name = False
                 self.ego_probe = None
             raise
         host = response["host"]
+        self.report_computer_name = response.get("report_computer_name") is True
         if (response.get("ego_probe_enabled") is True and interactive and self.dispatch
                 and host.get("approval_status") == "approved"):
             if self.ego_probe is None:

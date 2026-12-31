@@ -37,6 +37,7 @@ class Registration(Payload):
 class Heartbeat(Payload):
     protocol_version: int
     agent_version: str = Field(max_length=40)
+    computer_name: str | None = Field(default=None, max_length=63, pattern=r"^[^\x00-\x1f\x7f]+$")
     dispatch_enabled: bool
     interactive_session: bool
     active_run_id: int | None = Field(default=None, gt=0)
@@ -257,16 +258,6 @@ def runs(user: dict = Depends(admin_user)):
     return service.list_runs()
 
 
-@router.get("/api/remote-run-notices")
-def failure_notices(user: dict = Depends(admin_user)):
-    return service.list_failure_notices(user)
-
-
-@router.post("/api/remote-run-notices/{run_id}/read")
-def read_failure_notice(run_id: int, user: dict = Depends(write_admin)):
-    return service.read_failure_notice(run_id, user)
-
-
 @router.get("/api/remote-runs/{run_id}")
 def details(run_id: int, user: dict = Depends(admin_user)):
     return service.run_detail(run_id)
@@ -293,6 +284,7 @@ async def heartbeat(request: Request):
     host_id, body = await signed(request, 4096)
     payload = parse(Heartbeat, body)
     result = service.heartbeat(host_id, payload)
+    result["report_computer_name"] = True
     result["ego_probe_enabled"] = host_presence.ego_enabled(result["host"])
     host_presence.heartbeat(request, host_id, payload["ego_status"] if result["ego_probe_enabled"] else None)
     result['local_automation_reader'] = result['host'].get('approval_status') == 'approved'

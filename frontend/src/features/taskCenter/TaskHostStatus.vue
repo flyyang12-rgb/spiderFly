@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { offline, lastUpdate } from '../../lib/connection'
 import { formatTime, timestampOf } from '../../lib/format'
 import { useWorkspaceContext } from '../../workspace/context'
-import { hostStateLabels } from '../hosts/useHosts'
+import { agentVersion, hostStateLabels } from '../hosts/useHosts'
 
 const props = defineProps({ task: { type: Object, required: true }, inline: Boolean })
 const { runningExecution, tasksLoaded, settings, isAdmin } = useWorkspaceContext()
@@ -106,7 +106,7 @@ onBeforeUnmount(hide)
           <dt>当前任务</dt><dd>{{ info.task_name || '—' }}</dd>
           <template v-if="remote">
             <dt>最近心跳</dt><dd>{{ heartbeat }}</dd>
-            <dt>Agent 版本</dt><dd>{{ info.agent_version || '—' }}</dd>
+            <dt>Agent 版本</dt><dd>{{ agentVersion(info.agent_version) || '—' }}</dd>
           </template>
         </template>
       </dl>

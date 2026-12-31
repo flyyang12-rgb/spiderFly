@@ -2,6 +2,10 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { request } from '../../lib/api'
 import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
 
+export function agentVersion(version) {
+  return version === '2.0.0' ? '2.0' : version
+}
+
 export const hostStateLabels = {
   upgrading: '升级中',
   pending: '待批准', non_dispatch: '非调度', idle: '调度空闲', running: '运行中',

@@ -24,6 +24,9 @@ def check(browser, url, password):
                 VALUES (?,?, 'test','approved',1,1,1,?,?,?,?)""", (
                 state, 'QA-'+state, '0.5.4' if state == 'old' else '0.5.5',
                 None if state == 'offline' else now, now, now)).lastrowid
+            if state in ("ready", "missing"):
+                conn.execute("""UPDATE agent_hosts SET computer_name=?,remote_upgrade_ready=1,agent_version=?
+                             WHERE id=?""", ("DESKTOP-TEST01", "2.0.0" if state == "missing" else "0.5.5", host_id))
             host_presence._ego[host_id] = (state if state not in ('old', 'offline') else 'ready', time.monotonic()+60)
     page = context.new_page()
     errors = []
@@ -95,12 +98,27 @@ def check(browser, url, password):
         drawer = page.get_by_role('dialog', name='电脑详情')
         expect(drawer).to_be_visible()
         expect(drawer.locator('.ego-state')).to_have_text(label)
+        if state in ('ready', 'missing'):
+            expect(drawer.locator('.computer-name')).to_have_text('DESKTOP-TEST01')
+            expect(drawer.get_by_text('桌面会话')).to_have_count(0)
+            expect(drawer.locator('.host-identity code')).not_to_be_visible()
+            drawer.get_by_text('高级信息').click()
+            expect(drawer.locator('.host-identity code')).to_have_text(state)
+            drawer.get_by_text('高级信息').click()
+        if state == 'ready':
+            upgrade = drawer.get_by_role('button', name='QA-ready：升级至 Agent 2.0')
+            expect(upgrade).to_be_enabled()
+            expect(upgrade).to_have_css('background-color', 'rgb(255, 218, 89)')
+        if state == 'missing':
+            expect(drawer.locator('.source-pill')).to_have_text('Agent 2.0')
+            expect(drawer.locator('.host-upgrade')).to_have_count(0)
+            drawer.screenshot(path=case / 'agent-2.png', animations='disabled')
         drawer.get_by_role('button', name='关闭电脑详情').click()
         expect(drawer).to_have_count(0)
     ready = page.locator('.host-card').filter(has_text='QA-ready')
     ready.locator('.host-details-toggle').click(timeout=4000)
     drawer = page.get_by_role('dialog', name='电脑详情')
-    for width in (1500, 980, 390):
+    for width in (1500, 980, 390, 320):
         page.set_viewport_size({"width": width, "height": 920})
         drawer.screenshot(path=case / f'ego-{width}.png')
         assert drawer.evaluate('(el) => el.scrollWidth <= el.clientWidth+1')

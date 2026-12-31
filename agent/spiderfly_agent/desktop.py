@@ -14,6 +14,10 @@ from tkinter import messagebox
 from PIL import Image, ImageDraw
 import pystray
 
+from . import __version__
+
+AGENT_TITLE = "Agent " + __version__.removesuffix(".0")
+
 
 GREEN = "#009139"
 INK = "#221814"
@@ -72,7 +76,7 @@ class DesktopApp:
         self.commands = queue.Queue()
         self.root = tk.Tk()
         self.root.withdraw()
-        self.root.title("SpiderFly Agent")
+        self.root.title(AGENT_TITLE)
         self.root.configure(bg=SURFACE)
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
@@ -81,7 +85,7 @@ class DesktopApp:
         self.detail = tk.StringVar(value="")
         self.elapsed = tk.StringVar(value="00:00:00")
         self._build_bar()
-        self.icon = pystray.Icon("SpiderFlyAgent", _icon_image(), "SpiderFly Agent", self._menu())
+        self.icon = pystray.Icon("SpiderFlyAgent", _icon_image(), AGENT_TITLE, self._menu())
         self.thread = threading.Thread(target=self.client.run, name="spiderfly-client", daemon=True)
         self.closing = False
         self.visible = False
@@ -223,7 +227,7 @@ class DesktopApp:
             if self.visible:
                 self.root.withdraw()
                 self.visible = False
-        self.icon.title = f"SpiderFly · {tray_label(snapshot)}"[:63]
+        self.icon.title = f"{AGENT_TITLE} · {tray_label(snapshot)}"[:63]
         # manage.ps1 stops via shutdown.request, which sets the Client event
         # without clicking the tray's Exit action. Wait for worker cleanup, then
         # close the desktop too so the PID/lock are released for reapplication.

@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 from app import config, database as db, execution_results, maintenance, project_packages, remote_maintenance, runner
 from app.repairs import local_admin, local_cases, local_dispatch, local_notice, linked_t3, trials, repair_sources
-from app.repairs import project_rules, project_finish
+from app.repairs import project_finish
 from app.services import execution_queue
 from tests import test_local_maintenance as fixtures
 

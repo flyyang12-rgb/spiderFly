@@ -26,7 +26,7 @@ from ..ego_profiles import decode_ego_profiles, encode_ego_profiles
 from . import failure_reason
 
 PROTOCOL_VERSION = 1
-CURRENT_AGENT_VERSION = "0.5.8"
+CURRENT_AGENT_VERSION = "2.0.0"
 PROJECT_AGENT_VERSION = (0, 5, 3)
 MINIMUM_AGENT_VERSION = "0.3.0"
 ENVIRONMENT_AGENT_VERSION = "0.4.0"
@@ -125,12 +125,6 @@ def init_tables() -> None:
                 run_id INTEGER PRIMARY KEY REFERENCES remote_runs(id) ON DELETE CASCADE,
                 report_json TEXT NOT NULL, received_at TEXT NOT NULL
             )""",
-            """CREATE TABLE IF NOT EXISTS remote_run_notice_reads (
-                run_id INTEGER NOT NULL REFERENCES remote_runs(id) ON DELETE CASCADE,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                read_at TEXT NOT NULL,
-                PRIMARY KEY(run_id, user_id)
-            )""",
             "CREATE INDEX IF NOT EXISTS idx_remote_runs_queue ON remote_runs(host_id,status,id)",
             """CREATE UNIQUE INDEX IF NOT EXISTS idx_remote_one_lease ON remote_runs(host_id)
                 WHERE status IN ('preparing','running','stopping','uncertain')""",
@@ -138,6 +132,8 @@ def init_tables() -> None:
         for statement in statements:
             conn.execute(statement)
         host_columns = {row['name'] for row in conn.execute('PRAGMA table_info(agent_hosts)')}
+        if 'computer_name' not in host_columns:
+            conn.execute("ALTER TABLE agent_hosts ADD COLUMN computer_name TEXT")
         if 'deleted_at' not in host_columns:
             conn.execute('ALTER TABLE agent_hosts ADD COLUMN deleted_at TEXT')
         if 'upgrade_token' not in host_columns:
@@ -367,7 +363,7 @@ def register(payload: dict) -> dict:
                 raise HTTPException(409, '这台电脑仍有未结束运行或升级，请结束后再申请')
             host_id = current['id']
             conn.execute("""UPDATE agent_hosts SET name=?,agent_version=?,approval_status='pending',
-                dispatch_enabled=0,agent_dispatch_enabled=0,interactive_session=0,last_seen_at=NULL,updated_at=? WHERE id=?""",
+                computer_name=NULL,dispatch_enabled=0,agent_dispatch_enabled=0,interactive_session=0,last_seen_at=NULL,updated_at=? WHERE id=?""",
                 (payload['name'], payload['agent_version'], now, host_id))
             conn.execute('UPDATE agent_enrollment_codes SET consumed_by=? WHERE code_hash=?', (host_id, code_hash))
             _audit(conn, None, 'agent_register', host_id, '宿主机重新申请接入，等待管理员批准')
@@ -469,7 +465,7 @@ def delete_host(host_id: int, actor: dict) -> dict:
         conn.execute('DELETE FROM agent_enrollment_codes WHERE consumed_by=?', (host_id,))
         now = database.utc_now()
         conn.execute('''UPDATE agent_hosts SET deleted_at=?,updated_at=?,machine_id=?,public_key='',
-            dispatch_enabled=0,agent_dispatch_enabled=0,interactive_session=0,last_seen_at=NULL,
+            computer_name=NULL,dispatch_enabled=0,agent_dispatch_enabled=0,interactive_session=0,last_seen_at=NULL,
             upgrade_token='',upgrade_expires_at=0,remote_upgrade_id='',remote_upgrade_ready=0 WHERE id=?''',
             (now, now, f'deleted:{host_id}', host_id))
         _audit(conn, actor, 'agent_delete', host_id, f'永久删除电脑「{host["name"]}」，保留运行历史')
@@ -673,9 +669,9 @@ def heartbeat(host_id: int, payload: dict) -> dict:
             raise HTTPException(403, "宿主机接入已被拒绝或撤销")
         require_compatible_agent(payload["protocol_version"], payload["agent_version"])
         conn.execute(
-            """UPDATE agent_hosts SET last_seen_at=?,updated_at=?,agent_version=?,
+            """UPDATE agent_hosts SET last_seen_at=?,updated_at=?,agent_version=?,computer_name=?,
                agent_dispatch_enabled=?,interactive_session=?,remote_upgrade_ready=? WHERE id=?""",
-            (database.utc_now(), database.utc_now(), payload["agent_version"],
+            (database.utc_now(), database.utc_now(), payload["agent_version"], payload.get("computer_name"),
              int(payload["dispatch_enabled"]), int(payload["interactive_session"]), int(payload.get('remote_upgrade_ready', False)), host_id),
         )
         from . import agent_updates
@@ -894,7 +890,6 @@ def accept_events(host_id: int, run_id: int, events: list[dict]) -> dict:
                 if event['status'] == 'succeeded' and run.get('environment_report_required') and run['started_at'] is None:
                     raise HTTPException(409, '未完成环境校验并开始业务，不能提交成功')
                 run.update(status=event["status"], finished_at=database.utc_now(), exit_code=event["exit_code"], error=event["text"][:2000])
-                run["notification_status"] = "disabled"
                 conn.execute("UPDATE agent_hosts SET active_run_id=NULL WHERE id=? AND active_run_id=?", (host_id, run_id))
                 _audit(conn, None, "remote_run_finished", host_id, f"远程运行 {run_id}：{run['status']}")
             if kind == "stdout":
@@ -905,9 +900,9 @@ def accept_events(host_id: int, run_id: int, events: list[dict]) -> dict:
             conn.execute("INSERT INTO remote_events VALUES(?,?,?,?)", (run_id, event["seq"], encoded, database.utc_now()))
             conn.execute(
                 """UPDATE remote_runs SET status=?,started_at=?,finished_at=?,exit_code=?,error=?,ack_seq=?,
-                   collection_progress=?,notification_status=? WHERE id=?""",
+                   collection_progress=? WHERE id=?""",
                 (run["status"], run["started_at"], run["finished_at"], run["exit_code"], run["error"],
-                 run["ack_seq"], run.get("collection_progress", "{}"), run["notification_status"], run_id),
+                 run["ack_seq"], run.get("collection_progress", "{}"), run_id),
             )
             if kind == "finished":
                 from .. import remote_maintenance
@@ -935,48 +930,6 @@ def run_detail(run_id: int) -> dict:
         item["artifacts"] = [dict(row, download_url=f"/api/remote-runs/{run_id}/artifacts/{quote(row['name'], safe='')}") for row in conn.execute(
             "SELECT name,size,sha256 FROM remote_artifacts WHERE run_id=? ORDER BY name", (run_id,))]
         return item
-
-
-def list_failure_notices(user: dict) -> dict:
-    """Remote failures are the durable notice source; reads are per administrator."""
-    from .. import ai_settings
-
-    with database.transaction() as conn:
-        rows = conn.execute(
-            """SELECT r.id,r.task_id,r.task_name,r.status,r.error,r.finished_at,
-                      h.name AS host_name,n.read_at
-               FROM remote_runs r JOIN agent_hosts h ON h.id=r.host_id
-               LEFT JOIN remote_run_notice_reads n ON n.run_id=r.id AND n.user_id=?
-               WHERE r.status IN ('failed','timed_out')
-               ORDER BY r.id DESC LIMIT 50""",
-            (user["id"],),
-        ).fetchall()
-        unread = conn.execute(
-            """SELECT COUNT(*) AS count FROM remote_runs r
-               LEFT JOIN remote_run_notice_reads n ON n.run_id=r.id AND n.user_id=?
-               WHERE r.status IN ('failed','timed_out') AND n.read_at IS NULL""",
-            (user["id"],),
-        ).fetchone()["count"]
-        items = []
-        for row in rows:
-            item = dict(row)
-            item["error"] = ai_settings.redact(item["error"])[:1000]
-            items.append(item)
-        failure_reason.attach(conn, items, "remote")
-        return {"items": items, "unread_count": unread}
-
-
-def read_failure_notice(run_id: int, user: dict) -> dict:
-    with database.transaction() as conn:
-        run = _run_row(conn, run_id)
-        if run["status"] not in {"failed", "timed_out"}:
-            raise HTTPException(404, "远程失败提醒不存在")
-        conn.execute(
-            """INSERT INTO remote_run_notice_reads(run_id,user_id,read_at) VALUES(?,?,?)
-               ON CONFLICT(run_id,user_id) DO NOTHING""",
-            (run_id, user["id"], database.utc_now()),
-        )
-    return {"read": True}
 
 
 def stop_run(run_id: int, actor: dict) -> dict:

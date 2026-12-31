@@ -173,6 +173,20 @@ class HostApiTests(unittest.TestCase):
         }
         return self.success(self.agent(host_id, "POST", "/api/agent/heartbeat", payload))
 
+    def test_computer_name_is_display_only_and_independent_of_alias_and_identity(self):
+        host_id = self.register()
+        before = self.host(host_id)
+        self.assertTrue(self.heartbeat(host_id)["report_computer_name"])
+        for name in ("DESKTOP-TEST01", "OFFICE-02"):
+            self.heartbeat(host_id, agent_version="2.0.0", computer_name=name)
+            row = self.host(host_id)
+            self.assertEqual(row["computer_name"], name)
+            for field in ("id", "name", "machine_id"):
+                self.assertEqual(row[field], before[field])
+            self.assertFalse(row["agent_update_available"])
+        self.heartbeat(host_id, agent_version="0.5.5")
+        self.assertIsNone(self.host(host_id)["computer_name"])
+
     def test_ego_status_is_signed_temporary_and_scoped_to_an_eligible_host(self):
         host = self.register()
         other = self.register()
@@ -732,31 +746,9 @@ class HostApiTests(unittest.TestCase):
         listed = next(item for item in self.success(self.request("GET", "/api/remote-runs")) if item["id"] == run["id"])
         self.assertEqual(listed["collection_progress"]["latest"]["collected"], 18)
 
-    def test_remote_failure_notice_is_immediate_admin_only_and_read_per_user(self):
-        host_id, run = self.leased()
-        self.success(self.events(
-            host_id, run["id"],
-            {"seq": 1, "kind": "finished", "status": "failed", "exit_code": 7,
-             "text": "synthetic boom token=sk-super-secret-value"},
-        ))
-        notices = self.success(self.request("GET", "/api/remote-run-notices"))
-        self.assertEqual(notices["unread_count"], 1)
-        self.assertEqual(notices["items"][0]["id"], run["id"])
-        self.assertIn("synthetic boom", notices["items"][0]["error"])
-        self.assertNotIn("sk-super-secret-value", notices["items"][0]["error"])
-        self.assertIsNone(notices["items"][0]["read_at"])
-        self.assertEqual(self.request("GET", "/api/remote-run-notices", user="member").status_code, 403)
-        self.assertEqual(self.request(
-            "POST", f"/api/remote-run-notices/{run['id']}/read", user="member",
-        ).status_code, 403)
-        self.success(self.request("POST", f"/api/remote-run-notices/{run['id']}/read"))
-        read = self.success(self.request("GET", "/api/remote-run-notices"))
-        self.assertEqual(read["unread_count"], 0)
-        self.assertIsNotNone(read["items"][0]["read_at"])
-        self.success(self.request("POST", f"/api/remote-run-notices/{run['id']}/read"))
-        self.assertEqual(database.fetch_one(
-            "SELECT COUNT(*) AS count FROM remote_run_notice_reads WHERE run_id=?", (run["id"],),
-        )["count"], 1)
+    def test_retired_remote_notice_endpoints_are_absent(self):
+        self.assertEqual(self.request("GET", "/api/remote-run-notices").status_code, 404)
+        self.assertEqual(self.request("POST", "/api/remote-run-notices/1/read").status_code, 404)
 
     def test_remote_failure_stays_local_even_when_legacy_switch_is_enabled(self):
         database.execute("UPDATE tasks SET notify_on_failure=1 WHERE id=?", (self.task_id,))

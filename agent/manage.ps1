@@ -285,8 +285,9 @@ switch ($Action) {
             $source = Join-Path $dataRoot $name
             if (Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination (Join-Path $temporary 'state') -Recurse -Force }
         }
+        . (Join-Path $PSScriptRoot 'upgrade-core.ps1')
         $manifest = @{
-            format = 1; created_at = [DateTimeOffset]::UtcNow.ToString('O'); agent_version = '0.5.0'
+            format = 1; created_at = [DateTimeOffset]::UtcNow.ToString('O'); agent_version = (Get-UpgradeVersion $agentRoot)
             source_machine = $env:COMPUTERNAME; source_user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
             includes_environment_cache = [bool]$IncludeCaches
             files = @(Get-ChildItem -LiteralPath (Join-Path $temporary 'state') -File -Recurse | ForEach-Object {

@@ -443,6 +443,20 @@ class LocalStateTests(unittest.TestCase):
 
 
 class ClientTests(TemporaryJournal):
+    @patch.dict(os.environ, {"COMPUTERNAME": "DESKTOP-TEST01"})
+    def test_computer_name_is_only_sent_after_negotiation(self):
+        api = Mock(host_id=1)
+        reply = {"host": {"approval_status": "approved", "state": "idle"}, "report_computer_name": True}
+        api.request.return_value = reply
+        client = Client(api, self.journal, self.root, session_check=lambda: True)
+        client.heartbeat()
+        self.assertNotIn("computer_name", api.request.call_args.args[2])
+        reply.pop("report_computer_name")
+        client.heartbeat()
+        self.assertEqual(api.request.call_args.args[2]["computer_name"], "DESKTOP-TEST01")
+        client.heartbeat()
+        self.assertNotIn("computer_name", api.request.call_args.args[2])
+
     def test_ego_check_is_negotiated_idle_only_and_reset_after_lock(self):
         api = Mock(host_id=1)
         reply = {"host": {"approval_status": "approved", "state": "idle"}}

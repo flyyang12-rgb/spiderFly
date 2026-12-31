@@ -94,6 +94,10 @@ class MixedExecutionHistoryTests(unittest.TestCase):
             conn.execute("INSERT INTO remote_events VALUES (?,1,'{}',?)", (old, timestamp(0)))
             conn.execute("INSERT INTO remote_artifacts VALUES (?,'report.csv',4,'test',?)", (old, timestamp(0)))
             conn.execute("INSERT INTO remote_environment_records VALUES (?,'{}',?)", (old, timestamp(0)))
+            # A pre-2.0 database can still contain the retired read receipts.
+            conn.execute("""CREATE TABLE IF NOT EXISTS remote_run_notice_reads (
+                run_id INTEGER REFERENCES remote_runs(id) ON DELETE CASCADE,
+                user_id INTEGER, read_at TEXT, PRIMARY KEY(run_id,user_id))""")
             conn.execute("INSERT INTO remote_run_notice_reads VALUES (?,?,?)", (old, self.actor, timestamp(0)))
             conn.executemany("""INSERT INTO executions(task_id,status,created_at,ended_at,stderr)
                 VALUES (?,'failed',?,?,'old log')""", [(self.task,timestamp(i),timestamp(i+10801)) for i in range(510)])
