@@ -101,10 +101,14 @@ def check(browser, url, password):
         if state in ('ready', 'missing'):
             expect(drawer.locator('.computer-name')).to_have_text('DESKTOP-TEST01')
             expect(drawer.get_by_text('桌面会话')).to_have_count(0)
-            expect(drawer.locator('.host-identity code')).not_to_be_visible()
-            drawer.get_by_text('高级信息').click()
-            expect(drawer.locator('.host-identity code')).to_have_text(state)
-            drawer.get_by_text('高级信息').click()
+        expect(drawer.locator('.source-pill, .host-identity')).to_have_count(0)
+        for caption in ('高级信息', 'Agent 版本', '电脑编号', '设备标识'):
+            expect(drawer.get_by_text(caption, exact=True)).to_have_count(0)
+        upgrade = drawer.locator('.host-info-footer .host-upgrade')
+        expect(upgrade).to_be_visible()
+        expect(upgrade).to_have_text('升级')
+        if state in ('old', 'offline'):
+            expect(upgrade).to_be_disabled()
         if state == 'ready':
             upgrade = drawer.get_by_role('button', name='QA-ready：升级至 Agent 2.0.1')
             expect(upgrade).to_be_enabled()
@@ -117,8 +121,11 @@ def check(browser, url, password):
             expect(drawer.get_by_text('已关闭', exact=True)).to_be_visible()
             drawer.get_by_role('button', name='开启调度', exact=True).click()
             expect(drawer.get_by_text('已开启', exact=True)).to_be_visible()
-            expect(drawer.locator('.source-pill')).to_have_text('Agent 2.0')
-            expect(drawer.locator('.host-upgrade')).to_have_count(0)
+            expect(card.locator('.host-card-version')).to_have_text('Agent 2.0')
+            expect(upgrade).to_be_disabled()
+            expect(upgrade).to_have_attribute('title', '已是最新版本')
+            expect(upgrade).to_have_css('background-color', 'rgb(255, 240, 184)')
+            expect(upgrade).to_have_css('opacity', '1')
             drawer.screenshot(path=case / 'agent-2.png', animations='disabled')
         drawer.get_by_role('button', name='关闭电脑详情').click()
         expect(drawer).to_have_count(0)

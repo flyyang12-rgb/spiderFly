@@ -101,9 +101,10 @@ function hostHint(host) {
 }
 
 function upgradeReason(host) {
+  if (host.upgrade_pending) return '正在升级或等待结果确认'
+  if (!host.agent_update_available) return '已是最新版本'
   if (!host.remote_upgrade_supported) return '首次需在目标电脑更新到 0.5.0'
   if (!host.online) return '目标电脑离线'
-  if (host.upgrade_pending) return '正在升级或等待结果确认'
   if (host.active_run_id) return '任务结束后可升级'
   return `升级至 Agent ${host.current_agent_version}`
 }
@@ -358,7 +359,6 @@ async function copyCode() {
                   <span v-if="selectedHost.id === currentHost?.id" class="host-viewer">当前电脑</span>
                 </div>
                 <span class="host-badge" :class="tone(selectedHost.state)"><i aria-hidden="true"></i>{{ hostLabel(selectedHost) }}</span>
-                <span class="source-pill">Agent {{ agentVersion(selectedHost.agent_version) || '未知' }}</span>
               </div>
               <dl class="host-meta-card">
                 <dt>计算机名</dt>
@@ -379,14 +379,6 @@ async function copyCode() {
                 <dt>最近心跳</dt>
                 <dd :title="formatTime(selectedHost.last_seen_at)">{{ selectedHost.last_seen_at ? compactTime(selectedHost.last_seen_at) : '—' }}</dd>
               </dl>
-              <details :key="selectedHost.id" class="host-identity" :open="selectedHost.approval_status === 'pending'">
-                <summary>高级信息</summary>
-                <dl>
-                  <dt>Agent 版本</dt><dd>{{ selectedHost.agent_version || '—' }}</dd>
-                  <dt>电脑编号</dt><dd>#{{ selectedHost.id }}</dd>
-                  <dt>设备标识</dt><dd><code>{{ selectedHost.machine_id }}</code></dd>
-                </dl>
-              </details>
               <p v-if="selectedHost.environment_reporting_supported === false" class="host-help">Agent 0.4.0 起可回传业务环境和依赖版本。</p>
               <p v-if="selectedHost.approval_status === 'approved' && selectedHost.agent_update_available && selectedHost.remote_upgrade_supported === false" class="host-help">远程升级需要 Agent 0.5.0 或以上。</p>
               <div v-if="selectedHost.agent_update && selectedHost.agent_update.status !== 'succeeded'" class="host-update-status" aria-live="polite">
@@ -407,7 +399,7 @@ async function copyCode() {
               <template v-else-if="selectedHost.approval_status === 'approved'">
                 <button class="host-button danger-ghost" type="button" :disabled="offline || Boolean(busy)" @click="confirmation = { host: selectedHost, action: 'revoke' }">撤销接入</button>
                 <div class="host-card-actions">
-                  <button v-if="isSuperAdmin && selectedHost.agent_update_available" class="host-button host-upgrade" type="button" :title="upgradeReason(selectedHost)" :aria-label="`${selectedHost.name}：${upgradeReason(selectedHost)}`" :disabled="offline || (Boolean(busy) || !selectedHost.remote_upgrade_supported || !selectedHost.online || Boolean(selectedHost.active_run_id) || selectedHost.upgrade_pending)" @click="upgradeHost(selectedHost)">
+                  <button v-if="isSuperAdmin" class="host-button host-upgrade" type="button" :title="upgradeReason(selectedHost)" :aria-label="`${selectedHost.name}：${upgradeReason(selectedHost)}`" :disabled="!selectedHost.agent_update_available || offline || Boolean(busy) || !selectedHost.remote_upgrade_supported || !selectedHost.online || Boolean(selectedHost.active_run_id) || selectedHost.upgrade_pending" @click="upgradeHost(selectedHost)">
                     <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14V3m-5 5 5-5 5 5M4 17h12" /></svg>
                     {{ busy === `upgrade:${selectedHost.id}` ? '提交中…' : '升级' }}
                   </button>
@@ -646,22 +638,16 @@ async function copyCode() {
 .host-info-body { flex: 1; min-height: 0; padding: 20px 24px 24px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 14px; }
 .host-info-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
 .host-info-title-row h3 { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; color: #142a1f; }
-.source-pill { background: #f2f4f3; color: var(--muted); border: 1px solid #e4e8e5; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 18px; flex: none; }
 .host-meta-card { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 11px 14px; padding: 14px 16px; border-radius: 12px; background: #f7faf8; border: 1px solid #e6eee8; font-size: 13.5px; align-items: baseline; }
 .host-meta-card dt { color: var(--host-muted); font-size: 13px; }
 .host-meta-card dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .computer-name { font-weight: 600; color: #183d2a; letter-spacing: .02em; }
 .dispatch-on { color: #007835; }
 .host-session-alert { color: var(--state-failed); }
-.host-identity { font-size: 13px; color: var(--host-muted); }
-.host-identity summary { width: fit-content; padding: 5px 2px; cursor: pointer; }
-.host-identity summary:hover { color: var(--action-green); }
-.host-identity dl { display: grid; grid-template-columns: 68px minmax(0,1fr); align-items: baseline; gap: 10px 12px; margin: 8px 0 0; padding: 12px 14px; border: 1px solid var(--border-soft); border-radius: 10px; }
-.host-identity dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.host-identity code { color: #3c5246; font-size: 12px; user-select: all; }
 .host-info-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 14px 24px; border-top: 1px solid var(--border-soft); background: #fcfdfc; }
 .host-info-footer .host-button { min-height: 38px; border-radius: 9px; padding: 0 14px; font-size: 13.5px; }
 .host-info-footer .host-button.host-upgrade { border-color: #edbf34; background: #ffda59; color: #493500; font-weight: 600; gap: 5px; }
+.host-info-footer .host-button.host-upgrade:disabled { background: #fff0b8; border-color: #efd47d; color: #775b0b; opacity: 1; }
 .host-info-footer .host-button.host-upgrade:hover:not(:disabled) { background: #ffce32; border-color: #d7a516; }
 .host-button.danger-ghost { margin-right: auto; border-color: transparent; background: transparent; color: #b5422d; padding-inline: 8px; }
 .host-button.danger-ghost:hover:not(:disabled) { background: var(--coral-soft); color: var(--state-failed); }
