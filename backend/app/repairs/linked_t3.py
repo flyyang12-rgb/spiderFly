@@ -86,24 +86,22 @@ def dispatcher():
 
 def prompt(binding, case, info):
     """Keep the visible message aligned with frontend/src/lib/localT3.js."""
-    summary = ' '.join(str(info.get('异常') or '').split())
-    details = '异常：' + summary if summary else '日志：\n' + info['日志摘录'].strip()
-    if binding.get('t3_environment') == LOCAL:
-        instruction = (
-            '按 AGENTS.md 修复异常；改完源码后无需手动输密码发版，由 SpiderFly 自动发版覆盖、在原执行机跑一次回写成功状态与日志，并清理临时目录。'
-            '若属临时故障或需人工介入，直接说明即可。'
-        )
-        if retry := binding.get('manual_resume'):
-            instruction = (
-                f"用户指定重跑今日失败记录 #{case['run']}。当前已发布 V{retry['sequence']}。"
-                "先读项目 AGENTS.md，按原日志核对当前版能否安全补跑，已修复就不再改动。"
-                "只在此部门对话操作，不另建项目。不要自行执行任务、操作浏览器、发版或发通知。"
-                "SpiderFly 将在原执行机实跑一次，沿用程序的去重和飞书回执。"
-                "确认安全时简述依据，末行单独写“可安全重跑”。否则回复“需人工”和原因。"
-            )
+    from ..services.failure_reason import UNKNOWN
+
+    summary = re.sub(r'[\r\n]+', ' ', str(info.get('异常') or '').strip())
+    log = str(info.get('日志摘录') or '').strip()
+    if summary and summary != UNKNOWN:
+        details = '异常：' + summary
     else:
-        instruction = '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。'
-    return instruction + '\n目录：' + binding['task']['path'] + '\n' + details
+        details = '日志：\n' + log if log else '异常：' + UNKNOWN
+    if binding.get('t3_environment') == LOCAL:
+        rule = '按 AGENTS.md 修复异常，只做离线验证。重跑、发版和通知交给 SpiderFly。'
+        if retry := binding.get('manual_resume'):
+            rule = (f"按 AGENTS.md 核对 V{retry['sequence']} 能否补跑 #{case['run']}，不要自行执行。"
+                    "末行写「可安全重跑」或「需人工」。")
+    else:
+        rule = '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。'
+    return f"{rule}\n\n---\n\n目录：{binding['task']['path']}\n{details}"
 
 
 def instructions(binding, case, message):

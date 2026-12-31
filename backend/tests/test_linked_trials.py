@@ -100,7 +100,7 @@ class LinkedTrial(TestCase):
         self.assertNotIn('private fixture', self.c.starts[0][1])
         visible = self.c.starts[0][1]
         self.assertNotIn('t3_thread_launch', visible)
-        self.assertEqual(len(visible.splitlines()), 3)
+        self.assertEqual(len(visible.split('\n\n---\n\n')[1].splitlines()), 2)
         self.assertIn('目录：' + str(self.c.path), visible)
         self.assertNotIn('environmentId', visible)
         route = json.loads((path.parent/'route.json').read_text(encoding='utf8'))
@@ -155,7 +155,12 @@ class LinkedTrial(TestCase):
         self.assertIn('目录：' + str(self.c.path), prompt)
         self.assertNotIn('instructions.md', prompt)
         self.assertNotIn('decision.json', prompt)
-        self.assertEqual(len(prompt.splitlines()), 3)
+        rule, details = prompt.split('\n\n---\n\n', 1)
+        self.assertEqual(len(details.splitlines()), 2)
+        if json.loads(case['binding']).get('manual_resume'):
+            self.assertEqual(rule, '按 AGENTS.md 核对 V1 能否补跑 #1，不要自行执行。末行写「可安全重跑」或「需人工」。')
+        else:
+            self.assertEqual(rule, '按 AGENTS.md 修复异常，只做离线验证。重跑、发版和通知交给 SpiderFly。')
         title = json.loads(case['binding'])['title']
         self.assertTrue(title.startswith('维护 ') and '｜评价采集' in title, title)
         self.assertFalse((self.c.path / '.spiderfly-repairs').exists())
@@ -503,12 +508,21 @@ class LinkedTrial(TestCase):
         self.assertEqual(json.loads(self.c.case('remote:3')['binding'])['baseline'], run['project_digest'])
 
     def test_visible_debug_format_follows_manual_button(self):
-        binding = {'task': {'path':'D:/project'}}
-        prefix = '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。\n目录：D:/project\n'
-        self.assertEqual(linked_t3.prompt(binding, {}, {'异常':'第一行\n第二行','日志摘录':'omit'}),
-                         prefix + '异常：第一行 第二行')
-        self.assertEqual(linked_t3.prompt(binding, {}, {'日志摘录':'第一行\n第二行'}),
-                         prefix + '日志：\n第一行\n第二行')
+        for mode in ({}, {'t3_environment': 'local'},
+                     {'t3_environment': 'local', 'manual_resume': {'sequence': 11}}):
+            binding = {'task': {'path': 'D:/project'}, **mode}
+            def body(info):
+                message = linked_t3.prompt(binding, {'run': 1}, info)
+                rule, body_text = message.split('\n\n---\n\n', 1)
+                self.assertEqual(len(rule.splitlines()), 1)
+                return body_text
+            with self.subTest(mode=mode):
+                self.assertEqual(body({'异常':'第一行\n第二行','日志摘录':'omit'}),
+                                 '目录：D:/project\n异常：第一行 第二行')
+                for summary in ('', '原因待确认，请查看日志'):
+                    self.assertEqual(body({'异常':summary, '日志摘录':'第一行\n第二行'}),
+                                     '目录：D:/project\n日志：\n第一行\n第二行')
+                self.assertEqual(body({}), '目录：D:/project\n异常：原因待确认，请查看日志')
 
     def test_drift_elsewhere_in_same_file_not_bundled(self):
         other = '# A 上尚未发布的修改\n'

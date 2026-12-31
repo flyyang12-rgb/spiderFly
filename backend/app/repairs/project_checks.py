@@ -37,7 +37,9 @@ def profile(snapshot):
         raise Manual('原版六店清单不完整')
     with ZipFile(BytesIO(snapshot.content)) as archive:
         app = str(UUID(json.loads(archive.read('bundled_yingdao/package.json'))['uuid']))
-    return {'kind': 'pdd', 'shops': expected, 'app': app}
+    notice = snapshot.files.get('bundled_yingdao/review_notice.py', b'')
+    return {'kind': 'pdd', 'shops': expected, 'app': app,
+            'notice_per_run': b'SPIDERFLY_TRIGGER_SOURCE' in notice}
 
 
 def verify_day(binding, day, now):
@@ -68,12 +70,13 @@ def _counts(row, *fields):
     return values
 
 
-def _pdd_notice(rule, day, stores):
-    # The existing project deduplicates by the digest of the ordered successful shop rows.
+def _pdd_notice(rule, day, stores, run):
     root = Path(os.environ.get('LOCALAPPDATA') or Path.home())
     folder = root / 'ShadowBot' / 'notice_receipts' / rule['app']
     if not folder.is_dir():
         folder = root / 'SpiderFlyApps' / 'pdd_reviews' / 'notice_receipts' / rule['app']
+    if rule.get('notice_per_run'):
+        folder = folder / 'maintenance' / str(run)
     path = folder / (day + '.json')
     event = ['verified', [stores[key] for key in rule['shops']], '']
     expected = sha256(json.dumps(event, ensure_ascii=False).encode()).hexdigest()
@@ -104,7 +107,7 @@ def _pdd(rule, trial, day, report, total):
     seen, updated, added = _counts(report, 'append_seen', 'append_updated', 'append_inserted')
     if updated + added > seen:
         raise ValueError()
-    if trial['kind'] == 'local' and not _pdd_notice(rule, day, stores):
+    if trial['kind'] == 'local' and not _pdd_notice(rule, day, stores, trial['run']):
         raise Manual('六店已核验，未确认原群恢复卡，请核对回执，勿重复补数或发卡')
     return f'六店核验 {total} 条，追评 {seen} 条'
 

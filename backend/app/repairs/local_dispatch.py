@@ -20,6 +20,47 @@ _LOCAL_MANUAL_RE = re.compile(
 )
 
 
+def _missing_reason(reason, outputs):
+    # Match the drawer's runLog.js. Leave repeated lines from the script intact.
+    message = reason.replace('\r\n', '\n').strip()
+    if not message:
+        return ''
+    for output in outputs:
+        text = output.replace('\r\n', '\n').strip()
+        if f'\n{message}\n' in f'\n{text}\n':
+            return ''
+        for line in text.splitlines():
+            line = line.rstrip()
+            if line.endswith(message) and line[:-len(message)].rstrip().endswith((':', '：')):
+                return ''
+    return reason
+
+
+def _remote_excerpt(conn, run):
+    rows = conn.execute("""SELECT seq,payload_json FROM remote_events WHERE run_id=?
+                           ORDER BY seq DESC LIMIT 24""", (run,)).fetchall()
+    blocks = []
+    previous = None
+    for seq, payload in reversed(rows):
+        try:
+            event = json.loads(payload)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get('kind')
+        text = str(event.get('text') or '')[-1500:]
+        if kind in ('stdout', 'stderr'):
+            if previous == (kind, seq - 1):
+                blocks[-1] += text
+            else:
+                blocks.append(text)
+            previous = (kind, seq)
+        elif kind in ('finished', 'uncertain') and _missing_reason(text, blocks):
+            blocks.append(text)
+    return '\n'.join(blocks)
+
+
 def details(conn, kind, run):
     # Read again under the admission lock. The worker may have finished during workspace lookup.
     analysis = triage.python_run(conn, kind, run)
@@ -30,19 +71,11 @@ def details(conn, kind, run):
     if analysis.summary:
         return {'异常': analysis.summary}
     if kind == 'remote':
-        lines = []
-        for row in conn.execute("""SELECT payload_json FROM remote_events WHERE run_id=?
-                 ORDER BY seq DESC LIMIT 24""", (run,)):
-            try:
-                event = json.loads(row[0])
-            except ValueError:
-                continue
-            if isinstance(event, dict) and event.get('kind') in ('stderr','stdout','finished'):
-                lines.append(str(event.get('text') or '')[-1500:])
-        excerpt = '\n'.join(reversed(lines))
+        excerpt = _remote_excerpt(conn, run)
     else:
-        excerpt = '\n'.join(conn.execute("""SELECT substr(stdout,-1500),substr(stderr,-1500),
-                         substr(error_message,-500) FROM executions WHERE id=?""", (run,)).fetchone())
+        out, err, reason = conn.execute("""SELECT substr(stdout,-1500),substr(stderr,-1500),
+                         substr(error_message,-500) FROM executions WHERE id=?""", (run,)).fetchone()
+        excerpt = '\n'.join(filter(None, (out, _missing_reason(reason or '', [out or '', err or '']), err)))
     if action := triage.manual_action(*excerpt.splitlines()[-12:]):
         raise triage.ManualRequired(action)
     return {'日志摘录': triage.clean(excerpt)}
@@ -221,7 +254,7 @@ def start_one(factory=None):
             info = {'异常': triage.clean(message_hint)}
         if not any(info.values()):
             if direct:
-                info = {'异常': '任务执行失败，请结合最近一次运行日志与源码排查修复'}
+                info = {'异常': failure_reason.UNKNOWN}
             else:
                 return local_guard.stop(conn, case, '缺少可安全发送的异常或日志，请人工核对')
         message = linked_t3.prompt(binding, case, info) if linked else prompt(binding, case, info)

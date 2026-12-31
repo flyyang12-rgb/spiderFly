@@ -27,6 +27,7 @@ from pathlib import Path
 
 template = Path(os.environ['SPIDERFLY_TEMPLATE_FILE'])
 work = Path(os.environ['SPIDERFLY_WORK_DIR'])
+print(os.environ['SPIDERFLY_TRIGGER_SOURCE'])
 print(template.name + ':' + template.read_text(encoding='utf-8'))
 (work / 'result.xlsx').write_text('result', encoding='utf-8')
 """.strip()
@@ -39,6 +40,7 @@ print(template.name + ':' + template.read_text(encoding='utf-8'))
             task = {
                 "id": 5,
                 "name": "模板运行测试",
+                "run_trigger": "maintenance",
                 "script_path_snapshot": str(script),
                 "python_path_snapshot": str(interpreter),
                 "template_filename": "财务模板.xlsx",
@@ -64,7 +66,7 @@ print(template.name + ':' + template.read_text(encoding='utf-8'))
                 for call in append_output.call_args_list
                 if call.args[1] == "stdout"
             )
-            self.assertIn("财务模板.xlsx:template-v1", stdout)
+            self.assertEqual(stdout.splitlines(), ["maintenance", "财务模板.xlsx:template-v1"])
             self.assertEqual(template.read_text(encoding="utf-8"), "template-v1")
             self.assertEqual(tuple((root / "work").iterdir()), ())
 
@@ -149,6 +151,7 @@ print(json.dumps({'cwd': os.getcwd(), 'environment': {key: os.environ[key] for k
                     os.environ,
                     {
                         "SPIDERFLY_PRIVATE_SECRET": "hidden",
+                        "SPIDERFLY_TRIGGER_SOURCE": "maintenance",
                         "SPIDERFLY_BROWSER_PORT": "9999",
                         "FEISHU_APP_SECRET": "hidden",
                     },

@@ -724,6 +724,21 @@ class Controller(TestCase):
             conn.execute('INSERT INTO remote_events VALUES(1,1,?,?)', (payload,self.now))
             self.assertEqual(worker.details(conn, 'remote', 1), {'日志摘录':'下载中断'})
 
+    def test_remote_excerpt_merges_stream_fragments_and_omits_duplicate_reason(self):
+        self.remote(error='Python 退出码 1')
+        with db.transaction() as conn:
+            for seq, (kind, text) in enumerate([('stdout', '开始\n'), ('stderr', '错误：下'),
+                                                ('stderr', '载中断'), ('finished', '下载中断')], 1):
+                payload = json.dumps(dict(kind=kind, text=text))
+                conn.execute('INSERT INTO remote_events VALUES(1,?,?,?)', (seq, payload, self.now))
+            self.assertEqual(worker.details(conn, 'remote', 1), {'异常': '下载中断'})
+            self.assertEqual(worker._remote_excerpt(conn, 1).split(), ['开始', '错误：下载中断'])
+
+    def test_local_reason_matches_drawer(self):
+        self.assertEqual(worker._missing_reason('超时', ['开始\r\n超时\r\n结束']), '')
+        self.assertEqual(worker._missing_reason('超时', ['任务失败： 超时']), '')
+        self.assertEqual(worker._missing_reason('超时', ['读取超时']), '超时')
+
     def test_local_zip_no_legacy_or_copy(self):
         self.local_package_failure()
         maintenance.record_failure(1)

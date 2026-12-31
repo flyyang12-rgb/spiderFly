@@ -29,7 +29,7 @@ class ReviewMaintenance(TestCase):
         self.enterContext(patch.object(execution_artifacts, 'EXECUTIONS_DIR', db.DATA_DIR/'executions'))
         self.enterContext(patch.dict(os.environ, LOCALAPPDATA=str(self.root)))
 
-    def project(self, kind):
+    def project(self, kind, *, per_run=False):
         data = BytesIO()
         entry = linked.SOURCE + f'# {kind}_REVIEWS_VERIFIED\n'
         with ZipFile(data, 'w') as package:
@@ -38,6 +38,8 @@ class ReviewMaintenance(TestCase):
                 package.writestr('jd_reviews.py', '# fixture')
             else:
                 package.writestr('run_daily.py', '# fixture')
+                if per_run:
+                    package.writestr('bundled_yingdao/review_notice.py', "source = os.getenv('SPIDERFLY_TRIGGER_SOURCE')")
                 shops = [(str(i),f'shop-{i}','unused') for i in range(6)]
                 package.writestr('bundled_yingdao/review_daily.py','SHOPS = ' + repr(shops))
                 package.writestr('bundled_yingdao/package.json', json.dumps({'uuid':APP}))
@@ -57,8 +59,8 @@ class ReviewMaintenance(TestCase):
         self.flow.prepare(entry.replace('11','12'))
         self.flow.verify('remote' if kind=='JD' else 'local')
 
-    def pdd(self, bad=None):
-        self.project('PDD')
+    def pdd(self, bad=None, *, per_run=False):
+        self.project('PDD', per_run=per_run)
         self.assertEqual(execution_queue._claim_next_execution(),2)
         self.artifacts.mkdir(parents=True)
         stores = [dict(shop_id=str(i),shop_name=f'shop-{i}', count=n, total=n, status='complete')
@@ -70,6 +72,10 @@ class ReviewMaintenance(TestCase):
         event = ['verified',[[s['shop_name'],s['count'],''] for s in stores],'']
         digest = sha256(json.dumps(event,ensure_ascii=False).encode()).hexdigest()
         (folder/(DAY+'.json')).write_text(json.dumps(dict(event=digest,state='sending' if bad=='card' else 'sent')))
+        if per_run:
+            run_folder = folder / 'maintenance' / ('1' if bad == 'old_card' else '2')
+            run_folder.mkdir(parents=True)
+            (run_folder/(DAY+'.json')).write_text(json.dumps(dict(event=digest, state='sent')))
         if bad == 'missing':
             stores[0]['status'] = 'failed'
         if bad == 'duplicate':
@@ -104,6 +110,13 @@ class ReviewMaintenance(TestCase):
         self.assertEqual(local_notice.deliver(self.c.lark), 'sent')
         self.assertIn('六店核验 370 条',str(self.c.sent))
         self.assertIsNone(local_notice.deliver(self.c.lark))
+
+    def test_pdd_accepts_maintenance_notice_for_this_run(self):
+        self.pdd(per_run=True)
+
+    def test_pdd_daily_or_earlier_notice_cannot_confirm_a_new_run(self):
+        self.pdd('old_card', per_run=True)
+        self.assertIn('原群', self.flow.case()['note'])
 
     def test_pdd_refuses_unconfirmed_zero(self):
         self.pdd('missing')

@@ -349,7 +349,7 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
         fetch_one,
         """
         SELECT t.*, e.task_id AS execution_task_id,
-               e.script_path_snapshot, e.python_path_snapshot, e.maintenance_snapshot,
+               e.script_path_snapshot, e.python_path_snapshot, e.maintenance_snapshot, e.trigger_source AS run_trigger,
                a.template_filename, a.template_path
         FROM executions e
         LEFT JOIN tasks t ON t.id = e.task_id
@@ -429,6 +429,8 @@ async def _run_execution(execution_id: int, control: ExecutionControl) -> int | 
             staged_template,
             ego_profiles=decode_ego_profiles(task.get("ego_profiles")),
         )
+        if task.get("run_trigger") == "maintenance":
+            runtime_environment["SPIDERFLY_TRIGGER_SOURCE"] = "maintenance"
         if project:
             # A nested entry can import both its siblings and modules at the project root.
             runtime_environment["PYTHONPATH"] = str(working_directory)
