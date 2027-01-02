@@ -68,6 +68,15 @@ def _result(case, row):
     return None
 
 
+def _manual_verification_note(message: str, result) -> str:
+    text = ' '.join(filter(None, (message, result.code if result else '', result.manual_code if result else '')))
+    if re.search(r'短信.{0,6}验证码|手机.{0,6}验证码|\bsms\b', text, re.I):
+        return '需要短信验证码，未启动自动维护'
+    if re.search(r'验证码|captcha|\botp\b', text, re.I):
+        return '需要验证码，未启动自动维护'
+    return '需要人工验证，未启动自动维护'
+
+
 def screen(case):
     """Check every queued run, including those waiting for the department or an AI summary."""
     if expired(case['created'], db.utc_now()):
@@ -80,16 +89,17 @@ def screen(case):
     except Exception:
         with db.transaction() as conn:
             return stop(conn, case, '请核对原机业务回执、重试结果或人工登录状态')
-    message = result.message if result else ''
+    message = (result.message or '') if result else ''
     if (result and result.code in BAN_CODES and result.outcome == 'failure' and result.retryable is False
             and not result.manual_code and not result.manual_action_url and row['status'] == 'failed'):
         with db.transaction() as conn:
             return _pause_banned(conn, case)
-    if case['kind'] == 'local' and row['business_outcome'] == 'manual_required':
+    if ((case['kind'] == 'local' and row['business_outcome'] == 'manual_required')
+            or (result and (result.outcome == 'manual_required' or result.manual_code or result.manual_action_url))):
         with db.transaction() as conn:
-            return stop(conn, case, '程序需要人工验证')
-    if (result and (result.outcome != 'failure' or result.manual_code or result.manual_action_url
-                    or result.retryable or (case['kind'] == 'remote' and result.retryable is not False))):
+            return stop(conn, case, _manual_verification_note(message, result))
+    if (result and (result.outcome != 'failure' or result.retryable
+                    or (case['kind'] == 'remote' and result.retryable is not False))):
         with db.transaction() as conn:
             return stop(conn, case, '请核对业务回执、人工验证或重试状态')
     # A verified program receipt takes precedence. Text can only stop dispatch.

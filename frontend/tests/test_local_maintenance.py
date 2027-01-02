@@ -43,7 +43,10 @@ def check_switch(page, drawer, task):
     expect(reason).not_to_contain_text('请重新登录')
     expect(drawer.locator('.maintenance-note')).to_have_text('请重新登录')
     expect(switch).to_have_attribute('aria-checked','false')
-    expect(drawer.locator('.maintenance-switch .setting')).to_have_text('自动维护关闭')
+    pill = drawer.locator('.maintenance-switch .status-pill.manual')
+    expect(pill).to_have_text('需人工处理')
+    expect(pill).to_have_css('background-color', 'rgb(255, 247, 237)')
+    expect(drawer.locator('.maintenance-switch .setting')).to_have_text('自动维护需人工处理关闭')
     style = '(el)=>{const s=getComputedStyle(el);return [s.color,s.fontSize,s.fontWeight]}'
     assert heading.evaluate(style) == records.evaluate(style)
     assert reason.bounding_box()['y'] < heading.bounding_box()['y'] < records.bounding_box()['y']
@@ -53,7 +56,7 @@ def check_switch(page, drawer, task):
         switch.click()
         expect(switch).to_have_attribute('aria-checked','true')
         assert db.fetch_one('SELECT task_id FROM local_t3_grants')['task_id'] == task
-        expect(drawer.locator('.maintenance-switch .setting')).to_have_text('自动维护开启')
+        expect(drawer.locator('.maintenance-switch .setting')).to_have_text('自动维护需人工处理开启')
         expect(drawer.get_by_text('维护中',exact=True)).to_have_count(0)
     page.set_viewport_size(dict(width=360, height=790))
     assert drawer.evaluate('e => e.scrollWidth <= e.clientWidth + 1')

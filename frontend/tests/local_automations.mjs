@@ -37,24 +37,28 @@ try {
       assert.equal(entry().label, '失败')
     }
   })
-  await test('等待初步分析和转人工都不显示维护状态，操作提示只出现一次', () => {
+  await test('等待初步分析不显示维护状态，转人工显示橙色提示且操作提示只出现一次', () => {
     const waiting = { label: '', note: '', busy: true }
     const login = { label: '需人工处理', note: '请重新登录', busy: false }
     assert.equal(maintenanceBadge(waiting.label), null)
-    assert.equal(maintenanceBadge(login.label), null)
+    assert.deepEqual(maintenanceBadge(login.label), { text: '需人工处理', tone: 'manual' })
     assert.equal(maintenanceNote('尚未获取报表', waiting), '')
     assert.equal(maintenanceNote('登录已过期', login), '请重新登录')
     assert.equal(maintenanceNote('登录已过期，请重新登录', login), '')
+    const legacy = { label: '需人工处理', note: '请核对业务回执、人工验证或重试状态' }
+    assert.equal(maintenanceNote('2027-01-01 待人工处理，需要验证码（需要本人输入验证码）', legacy), '需要验证码，未启动自动维护')
+    assert.equal(maintenanceNote('等待短信验证码超时', legacy), '需要短信验证码，未启动自动维护')
   })
-  await test('Python 任务只显示三种维护状态，不用操作锁推算结果', () => {
+  await test('Python 任务按维护阶段显示状态标签，不用操作锁推算结果', () => {
     for (const label of ['等待排错', 'T3 排错中', '待核验']) {
       assert.deepEqual(maintenanceBadge(label), { text: '维护中', tone: 'running' })
       assert.equal(maintenanceNote('缺少记录', { label, note: '原对话已结束，待核对修改、业务、版本及群回执' }), '')
     }
     assert.deepEqual(maintenanceBadge('维护成功'), { text: '维护成功', tone: 'success' })
+    assert.deepEqual(maintenanceBadge('需人工处理'), { text: '需人工处理', tone: 'manual' })
     assert.deepEqual(maintenanceBadge('失败'), { text: '维护失败', tone: 'failed' })
     assert.equal(maintenanceNote('缺少记录', { label: '失败', note: '超时', busy: true }), '超时')
-    for (const label of [undefined, '已停止', '需人工处理', '需核对原对话', '待核对维护状态', '账号封禁，任务已停用']) {
+    for (const label of [undefined, '已停止', '需核对原对话', '待核对维护状态', '账号封禁，任务已停用']) {
       assert.equal(maintenanceBadge(label), null)
     }
   })

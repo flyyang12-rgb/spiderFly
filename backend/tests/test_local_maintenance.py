@@ -150,11 +150,14 @@ class Controller(TestCase):
             row = dict(conn.execute("SELECT * FROM remote_runs WHERE id=?", (run,)).fetchone())
             remote_maintenance.enqueue_failure(conn, row)
 
-    def result(self, retry=False, outcome_name='failure', run=1, code='REVIEWS_FAILED', message=None):
+    def result(self, retry=False, outcome_name='failure', run=1, code='REVIEWS_FAILED', message=None, manual_code=''):
         path = host_dispatch.artifact_path(run, 'result.json')
         path.parent.mkdir(parents=True, exist_ok=True)
-        data = json.dumps(dict(schema_version=1, outcome=outcome_name, code=code,
-                               message=message or DAY + ' 业务核验失败', retryable=retry)).encode()
+        payload = dict(schema_version=1, outcome=outcome_name, code=code,
+                       message=message or DAY + ' 业务核验失败', retryable=retry)
+        if manual_code:
+            payload['manual_code'] = manual_code
+        data = json.dumps(payload).encode()
         path.write_bytes(data)
         with db.transaction() as conn:
             conn.execute("INSERT INTO remote_artifacts VALUES(?,'result.json',?,?,?)",
@@ -494,10 +497,30 @@ class Controller(TestCase):
 
     def test_local_manual_verification_never_pauses_the_task(self):
         self.local_failure('CAPTCHA', outcome_name='manual_required')
-        self.assertEqual(self.case('local:1')['state'], 'human')
+        case = self.case('local:1')
+        self.assertEqual(case['state'], 'human')
+        self.assertEqual(case['note'], '需要验证码，未启动自动维护')
         self.assertEqual(db.fetch_one('SELECT enabled FROM tasks')['enabled'], 1)
         self.assertFalse(self.starts)
         self.private_card('orange')
+
+    def test_remote_manual_verification_reports_direct_note(self):
+        samples = [
+            (1, 'SMS_CODE_REQUIRED', DAY + ' 待人工处理，需要短信验证码', '需要短信验证码，未启动自动维护'),
+            (2, 'CAPTCHA_REQUIRED', DAY + ' 待人工处理，需要验证码（需要本人输入验证码）', '需要验证码，未启动自动维护'),
+            (3, 'LOGIN_REQUIRED', DAY + ' 待人工处理，请本人扫码登录', '需要人工验证，未启动自动维护'),
+        ]
+        for run, code, message, expected in samples:
+            with self.subTest(code=code):
+                self.remote(run, error=message)
+                self.result(run=run, outcome_name='manual_required', code=code, message=message, manual_code=code)
+                worker.start_one(self.factory)
+                case = self.case(f'remote:{run}')
+                self.assertEqual(case['state'], 'human')
+                self.assertEqual(case['note'], expected)
+                self.assertEqual(db.fetch_one('SELECT enabled FROM tasks')['enabled'], 1)
+                self.assertFalse(self.starts)
+                self.assertIn(expected, self.private_card('orange'))
 
     def test_log_hints_and_temporary_errors_never_disable(self):
         for run, message in enumerate(('账号被封禁', '登录过期', '验证码', '等待审批', '临时限流', 'HTTP 403'), 1):

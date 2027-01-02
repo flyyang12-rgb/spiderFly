@@ -29,6 +29,7 @@ export function maintenanceBadge(label) {
   if (label === '原机验证中') return { text: label, tone: 'running' }
   if (['等待排错', 'T3 排错中', '待核验', '维护中'].includes(label)) return { text: '维护中', tone: 'running' }
   if (label === '维护成功') return { text: label, tone: 'success' }
+  if (label === '需人工处理') return { text: '需人工处理', tone: 'manual' }
   if (label === '失败' || label === '维护失败') return { text: '维护失败', tone: 'failed' }
   return null
 }
@@ -56,6 +57,12 @@ export function maintenanceNote(reason, repair) {
   if (label === '失败' && action.includes('。')) {
     const first = action.slice(0, action.indexOf('。'))
     if (first && reason.includes(first)) action = action.slice(first.length + 1)
+  }
+  // Replace historical generic receipt wording with a direct verification prompt.
+  if (label === '需人工处理' && action === '请核对业务回执、人工验证或重试状态') {
+    if (/短信.{0,6}验证码|手机.{0,6}验证码|\bsms\b/i.test(reason)) return '需要短信验证码，未启动自动维护'
+    if (/验证码|captcha|\botp\b/i.test(reason)) return '需要验证码，未启动自动维护'
+    if (/待人工处理|人工验证|扫码|滑块|人脸/.test(reason)) return '需要人工验证，未启动自动维护'
   }
   // A specific login error is clearer than the controller's list of possible blockers.
   if (label === '需人工处理' && action.includes('审批或限流') && /登录|验证码/.test(reason)) {

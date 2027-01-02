@@ -148,6 +148,7 @@ async function toggle() {
   flex: none;
 }
 .status-pill.success { color: var(--state-success); background: #e8f7ee; border-color: #c9ebd6 }
+.status-pill.manual { color: #b45309; background: #fff7ed; border-color: #fed7aa }
 .status-pill.failed { color: var(--state-failed); background: #fff0ec; border-color: #f4c8c0 }
 .status-pill.running { color: var(--state-running); background: #edf4fc; border-color: #c9def6 }
 .status-pill.running::before { animation: status-pulse 1.8s ease-in-out infinite }
