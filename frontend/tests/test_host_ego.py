@@ -122,7 +122,7 @@ def check(browser, url, password):
             expect(drawer.get_by_text('已关闭', exact=True)).to_be_visible()
             drawer.get_by_role('button', name='开启调度', exact=True).click()
             expect(drawer.get_by_text('已开启', exact=True)).to_be_visible()
-            expect(card.locator('.host-card-version')).to_have_text('Agent 2.0')
+            expect(card.locator('.host-card-version')).to_have_text(f'Agent {CURRENT_AGENT_VERSION}')
             expect(upgrade).to_be_disabled()
             expect(upgrade).to_have_attribute('title', '已是最新版本')
             expect(upgrade).to_have_css('background-color', 'rgb(255, 240, 184)')

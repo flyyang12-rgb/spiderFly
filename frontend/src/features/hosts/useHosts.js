@@ -3,7 +3,7 @@ import { request } from '../../lib/api'
 import { useVisibleTimer } from '../../lib/useVisibleTimer.js'
 
 export function agentVersion(version) {
-  return /^2\.0\.\d+$/.test(version) ? '2.0' : version
+  return version || ''
 }
 
 export const hostStateLabels = {

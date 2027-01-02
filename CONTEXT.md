@@ -1,3 +1,7 @@
+## 2027-01-02 宿主机列表显示完整 Agent 版本号
+
+[useHosts.js](frontend/src/features/hosts/useHosts.js)移除 `2.0.x` 截断规则，宿主机卡片与任务电脑浮窗统一显示完整三位版本号（如 `Agent 2.0.1` / `Agent 2.0.2`），并重建 `frontend/dist/`。纯前端静态改动，8383 已直接生效，无需重启后端；详见[验证记录](docs/开发与验证.md#2027-01-02-宿主机列表显示完整-agent-版本号)。
+
 ## 2027-01-02 人工验证状态标签与直白提示
 
 任务详情的「自动维护」区在转人工时新增橙色「需人工处理」状态标签（与飞书橙卡统一，区别于红色「维护失败」）；后端[local_guard.py](backend/app/repairs/local_guard.py)将本机与远程 `manual_required`（含 `manual_code`/`manual_action_url`）回执统一改为直白提示（`需要短信验证码，未启动自动维护` / `需要验证码，未启动自动维护` / `需要人工验证，未启动自动维护`），不再落入旧兜底文案「请核对业务回执、人工验证或重试状态」。前端[watches.js](frontend/src/features/localAutomations/watches.js)同步兼容历史记录映射，并已重建 `frontend/dist/`。
