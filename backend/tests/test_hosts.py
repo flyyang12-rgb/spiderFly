@@ -1396,6 +1396,9 @@ class ControllerDistributionTests(unittest.TestCase):
         self.scripts.mkdir(parents=True)
         for name in ("setup-controller.ps1", "build-share-bundle.ps1"):
             shutil.copyfile(Path(__file__).resolve().parents[2] / "scripts" / name, self.scripts / name)
+        main_diagram = Path(__file__).resolve().parents[2] / "00_新手上手流程图.png"
+        if main_diagram.is_file():
+            shutil.copyfile(main_diagram, self.project / main_diagram.name)
         bundle_assets = Path(__file__).resolve().parents[2] / "scripts" / "share_bundle"
         if bundle_assets.is_dir():
             shutil.copytree(bundle_assets, self.scripts / "share_bundle")

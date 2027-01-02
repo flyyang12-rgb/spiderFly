@@ -1,6 +1,6 @@
 ## 2027-01-02 新手上手主图与默认 8383 端口
 
-在 [scripts/share_bundle/](scripts/share_bundle/) 纳入极简清爽版新手指引主图 [00_新手上手流程图.png](scripts/share_bundle/00_新手上手流程图.png) 与零基础 4 步指南 [开始使用.md](scripts/share_bundle/开始使用.md)，并由 [build-share-bundle.ps1](scripts/build-share-bundle.ps1) 按需打包导出；安装向导、[start.bat](start.bat)、局域网脚本与说明文档默认端口统一改为 `8383`。未修改运行代码，无需重启 8383；详见[验证记录](docs/开发与验证.md#2027-01-02-新手上手主图与默认-8383-端口)。
+在仓库根目录放置极简清爽版新手指引主图 [00_新手上手流程图.png](00_新手上手流程图.png) 并在 [README.md](README.md#新手上手流程图) 直接展示，配套 4 步指南模板位于 [scripts/share_bundle/开始使用.md](scripts/share_bundle/开始使用.md)；按需合并打包时由 [build-share-bundle.ps1](scripts/build-share-bundle.ps1) 自动提到工具箱顶层（与 Obsidian 知识库 01/02/03 三图可拆可合）。安装向导、[start.bat](start.bat)、局域网脚本与说明文档默认端口统一改为 `8383`。未修改运行代码，无需重启 8383；详见[验证记录](docs/开发与验证.md#2027-01-02-新手上手主图与默认-8383-端口)。
 
 ## 2027-01-02 宿主机列表显示完整 Agent 版本号
 
