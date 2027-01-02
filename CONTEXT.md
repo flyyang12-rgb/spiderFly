@@ -1,6 +1,6 @@
-## 2027-01-02 新手上手主图与默认 8383 端口
+## 2027-01-02 README 极简重构与多机部署纯 SVG 图示
 
-在仓库根目录放置极简清爽版新手指引主图 [00_新手上手流程图.png](00_新手上手流程图.png) 并在 [README.md](README.md#新手上手流程图) 直接展示，配套 4 步指南模板位于 [scripts/share_bundle/开始使用.md](scripts/share_bundle/开始使用.md)；按需合并打包时由 [build-share-bundle.ps1](scripts/build-share-bundle.ps1) 自动提到工具箱顶层（与 Obsidian 知识库 01/02/03 三图可拆可合）。安装向导、[start.bat](start.bat)、局域网脚本与说明文档默认端口统一改为 `8383`。未修改运行代码，无需重启 8383；详见[验证记录](docs/开发与验证.md#2027-01-02-新手上手主图与默认-8383-端口)。
+按 `beautify-github-readme` 精简重写 [README.md](README.md)（从约 200 行缩减至 75 行，清理 2026-10 过时记录），更新 [hero.svg](assets/readme/hero.svg) 并新增 [multi-host-deploy.svg](assets/readme/multi-host-deploy.svg) 清晰展示「电脑 A 主控 → 电脑 B / C 部署与回传」；删除根目录耦合知识库的 `00_新手上手流程图.png` 与 3 张旧版 SVG。安装向导与脚本默认端口保持 `8383`，详见[验证记录](docs/开发与验证.md#2027-01-02-readme-极简重构与多机部署纯-svg-图示)。
 
 ## 2027-01-02 宿主机列表显示完整 Agent 版本号
 

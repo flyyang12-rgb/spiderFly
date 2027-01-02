@@ -87,10 +87,6 @@ try {
     }
 
     [void][IO.Directory]::CreateDirectory((Join-Path $bundle 'Workspace'))
-    $mainDiagram = Join-Path $bundle 'SpiderFly\00_新手上手流程图.png'
-    if (Test-Path -LiteralPath $mainDiagram -PathType Leaf) {
-        Copy-Item -LiteralPath $mainDiagram -Destination (Join-Path $bundle '00_新手上手流程图.png')
-    }
     $guideAssets = Join-Path $bundle 'SpiderFly\scripts\share_bundle'
     if (Test-Path -LiteralPath $guideAssets -PathType Container) {
         foreach ($asset in Get-ChildItem -LiteralPath $guideAssets -File) {
