@@ -1396,6 +1396,9 @@ class ControllerDistributionTests(unittest.TestCase):
         self.scripts.mkdir(parents=True)
         for name in ("setup-controller.ps1", "build-share-bundle.ps1"):
             shutil.copyfile(Path(__file__).resolve().parents[2] / "scripts" / name, self.scripts / name)
+        bundle_assets = Path(__file__).resolve().parents[2] / "scripts" / "share_bundle"
+        if bundle_assets.is_dir():
+            shutil.copytree(bundle_assets, self.scripts / "share_bundle")
         self.output = self.root / "分享 目录"
         self.vault = self.root / "Obsidian"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("SPIDERFLY_", "GIT_"))}
@@ -1424,8 +1427,12 @@ class ControllerDistributionTests(unittest.TestCase):
         self.powershell("build-share-bundle.ps1", "-OutputDir", self.output, "-Zip")
         bundle = self.output / "自动化工具箱"
         self.assertTrue((bundle / "开始使用.md").is_file())
+        self.assertTrue((bundle / "00_新手上手流程图.png").is_file())
+        self.assertFalse((bundle / "新手上手指南.html").exists())
+        self.assertIn("万能指令", (bundle / "开始使用.md").read_text(encoding="utf-8"))
         self.assertEqual((bundle / "Obsidian" / guide.name).read_text(encoding="utf-8"), "committed")
         self.assertTrue((bundle / "SpiderFly/scripts/setup-controller.ps1").is_file())
+        self.assertIn("$port.Text = '8383'", (bundle / "SpiderFly/scripts/setup-controller.ps1").read_text(encoding="utf-8"))
         self.assertFalse((bundle / "SpiderFly/.env").exists())
         workspace = bundle / "Workspace"
         self.assertTrue(workspace.is_dir())
@@ -1433,6 +1440,8 @@ class ControllerDistributionTests(unittest.TestCase):
         with zipfile.ZipFile(bundle.with_suffix(".zip")) as archive:
             self.assertIn("自动化工具箱/Workspace/", archive.namelist())
             self.assertIn("自动化工具箱/开始使用.md", archive.namelist())
+            self.assertIn("自动化工具箱/00_新手上手流程图.png", archive.namelist())
+            self.assertNotIn("自动化工具箱/新手上手指南.html", archive.namelist())
 
     def test_share_bundle_filters_unversioned_vault_and_blocks_committed_private_files(self):
         self.commit(self.project)

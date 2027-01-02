@@ -1,3 +1,7 @@
+## 2027-01-02 新手上手主图与默认 8383 端口
+
+在 [scripts/share_bundle/](scripts/share_bundle/) 纳入极简清爽版新手指引主图 [00_新手上手流程图.png](scripts/share_bundle/00_新手上手流程图.png) 与零基础 4 步指南 [开始使用.md](scripts/share_bundle/开始使用.md)，并由 [build-share-bundle.ps1](scripts/build-share-bundle.ps1) 按需打包导出；安装向导、[start.bat](start.bat)、局域网脚本与说明文档默认端口统一改为 `8383`。未修改运行代码，无需重启 8383；详见[验证记录](docs/开发与验证.md#2027-01-02-新手上手主图与默认-8383-端口)。
+
 ## 2027-01-02 宿主机列表显示完整 Agent 版本号
 
 [useHosts.js](frontend/src/features/hosts/useHosts.js)移除 `2.0.x` 截断规则，宿主机卡片与任务电脑浮窗统一显示完整三位版本号（如 `Agent 2.0.1` / `Agent 2.0.2`），并重建 `frontend/dist/`。纯前端静态改动，8383 已直接生效，无需重启后端；详见[验证记录](docs/开发与验证.md#2027-01-02-宿主机列表显示完整-agent-版本号)。

@@ -53,7 +53,7 @@ if not defined SPIDERFLY_PORT (
   if defined ENV_PORT (
     set "SPIDERFLY_PORT=%ENV_PORT%"
   ) else (
-    set "SPIDERFLY_PORT=8000"
+    set "SPIDERFLY_PORT=8383"
   )
 )
 set "BROWSER_HOST=127.0.0.1"

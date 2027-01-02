@@ -79,7 +79,7 @@ $checksTitle = [System.Windows.Forms.Label]::new(); $checksTitle.Text = '开箱�
 $pythonState = [System.Windows.Forms.Label]::new(); $pythonState.SetBounds(30, 146, 500, 24)
 $optionalState = [System.Windows.Forms.Label]::new(); $optionalState.ForeColor = $intro.ForeColor; $optionalState.SetBounds(30, 170, 500, 80)
 $portLabel = [System.Windows.Forms.Label]::new(); $portLabel.Text = '访问端口'; $portLabel.SetBounds(30, 266, 120, 22)
-$port = [System.Windows.Forms.TextBox]::new(); $port.Text = '8000'; $port.SetBounds(30, 290, 500, 34)
+$port = [System.Windows.Forms.TextBox]::new(); $port.Text = '8383'; $port.SetBounds(30, 290, 500, 34)
 $lan = [System.Windows.Forms.CheckBox]::new(); $lan.Text = '允许局域网其他电脑访问'; $lan.Checked = $true; $lan.SetBounds(30, 344, 500, 28)
 $hint = [System.Windows.Forms.Label]::new(); $hint.Text = '勾选后会为当前端口创建 Windows 防火墙入站规则。'; $hint.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#757a75'); $hint.SetBounds(52, 374, 475, 36)
 $status = [System.Windows.Forms.Label]::new(); $status.Text = '准备就绪。'; $status.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#656d65'); $status.SetBounds(30, 426, 500, 30)

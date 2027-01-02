@@ -87,15 +87,21 @@ try {
     }
 
     [void][IO.Directory]::CreateDirectory((Join-Path $bundle 'Workspace'))
-    Write-GuideFile (Join-Path $bundle '开始使用.md') @'
-# 三步开始使用
+    $guideAssets = Join-Path $bundle 'SpiderFly\scripts\share_bundle'
+    if (Test-Path -LiteralPath $guideAssets -PathType Container) {
+        foreach ($asset in Get-ChildItem -LiteralPath $guideAssets -File) {
+            Copy-Item -LiteralPath $asset.FullName -Destination (Join-Path $bundle $asset.Name)
+        }
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $bundle '开始使用.md'))) {
+        Write-GuideFile (Join-Path $bundle '开始使用.md') @'
+# 新手上手指南（零基础照着点就行）
 
-1. **摆好目录**。完整解压到固定位置，保持 SpiderFly、Obsidian 和 Workspace 在同一级。安装 64 位 Python 3.12，勾选 Add Python to PATH。
-2. **接入知识库并建项目**。需要自动维护时，先在 T3（推荐 Codex）打开同级 Obsidian，发送「帮我把这份知识库接入当前工具」（接入后不要随意移动目录）。按 Obsidian 里的 02 项目目录规范图在 Workspace 下建好自己的部门、平台和项目目录，再在 T3 打开对应的部门文件夹。只跑普通定时任务可跳过本步。
-3. **双击安装启动**。双击 SpiderFly\安装并启动主控.bat，点击「准备环境并启动」。首次联网安装后，用 SpiderFly\data\首次登录信息.txt 登录即可新建和运行任务。
-
-自动维护默认按任务关闭。准备工作和授权步骤见 [主控本机维护接入](SpiderFly/docs/主控本机维护接入.md)。
+1. **解压放好**。完整解压到固定位置，保持 SpiderFly、Obsidian 和 Workspace 在同一级。
+2. **双击启动主控**。双击 SpiderFly\安装并启动主控.bat，确认 64 位 Python 3.12 已就绪，端口保持默认 8383，点击「准备环境并启动」。浏览器打开后用 SpiderFly\data\首次登录信息.txt 登录即可新建和运行任务。
+3. **接入知识库与自动维护（可选）**。在 T3（推荐 Codex）打开同级自动化工具箱文件夹，让 AI 按 Obsidian\知识库\番外篇\01_SpiderFly与T3首次接入.md 接入知识库并在 Workspace 下建好部门和项目目录；T3 打开部门文件夹，SpiderFly 任务填写项目完整路径并开启自动维护。
 '@
+    }
 
     # Scan even Git exports: ignore rules do not protect a file that was committed.
     foreach ($item in Get-ChildItem -LiteralPath $bundle -Force -Recurse) {
