@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useWorkspaceContext } from '../../workspace/context'
 import EgoAvatar from '../../components/EgoAvatar.vue'
+import EgoNameHint from '../../components/EgoNameHint.vue'
 
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
@@ -117,6 +118,7 @@ onBeforeUnmount(() => {
         {{ selected.length ? '+ 添加' : '选择账号' }}
       </button>
     </div>
+    <EgoNameHint :names="[...selected, query]" />
     <div v-if="open" class="ego-picker-menu" role="listbox" aria-label="Ego 账号列表" @keydown.esc.stop.prevent="closeMenu">
       <input
         ref="input"

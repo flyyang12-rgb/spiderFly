@@ -66,7 +66,7 @@ class LinkedTrial(TestCase):
         self.c.result()
         local_dispatch.start_one(self.factory)
 
-    def local(self, single=False, *, dispatch=True):
+    def local(self, single=False, *, dispatch=True, structured=True):
         self.job = 'local:1'
         with db.transaction() as conn:
             conn.execute('UPDATE tasks SET target_host_id=NULL')
@@ -78,8 +78,9 @@ class LinkedTrial(TestCase):
             snapshot = maintenance.capture_snapshot(conn,28) if single else ''
             conn.execute("""INSERT INTO executions(id,task_id,status,exit_code,started_at,ended_at,created_at,
                 result_source,business_outcome,result_code,retryable,error_message,maintenance_snapshot)
-                VALUES(1,28,'failed',1,?,?,?,'result_json','failure','PARSE',0,'解析异常',?)""",
-                         (self.c.now,self.c.now,self.c.now,snapshot))
+                VALUES(1,28,'failed',1,?,?,?,?,?,?,0,'解析异常',?)""",
+                         (self.c.now,self.c.now,self.c.now, 'result_json' if structured else 'legacy',
+                          'failure' if structured else '', 'PARSE' if structured else '', snapshot))
             if not single:
                 conn.execute("INSERT INTO project_executions VALUES(1,7,'demo.py',?)", (self.digest,))
             local_cases.capture(conn,'local',1,28)
@@ -129,6 +130,12 @@ class LinkedTrial(TestCase):
         self.c.result(run=2, outcome_name='success', code='VERIFIED', message=day+' 核验通过')
         trials.advance()
 
+    def local_success(self, run=2):
+        db.execute("""UPDATE executions SET started_at=?,ended_at=?,status='success',exit_code=0,
+                   business_outcome='success',result_source='result_json',result_code='VERIFIED' WHERE id=?""",
+                   (db.utc_now(),db.utc_now(),run))
+        trials.advance()
+
     def direct(self, assistant_text=None):
         self.enterContext(patch.dict('os.environ', SPIDERFLY_T3_ENVIRONMENT_ID='local'))
         self.enterContext(patch.object(linked_t3, 'dispatcher', side_effect=AssertionError('unexpected relay')))
@@ -157,6 +164,9 @@ class LinkedTrial(TestCase):
         self.assertNotIn('decision.json', prompt)
         rule, details = prompt.split('\n\n---\n\n', 1)
         self.assertEqual(len(details.splitlines()), 2)
+        scratch = f"测试临时文件只能写入 work/.spiderfly-{case['id']}/，不要清空 work 或创建链接。"
+        self.assertTrue(rule.endswith(scratch))
+        rule = rule.removesuffix(scratch)
         if json.loads(case['binding']).get('manual_resume'):
             self.assertEqual(rule, '按 AGENTS.md 核对 V1 能否补跑 #1，不要自行执行。末行写「可安全重跑」或「需人工」。')
         else:
@@ -218,9 +228,7 @@ class LinkedTrial(TestCase):
         self.direct_finish(source=None)
         self.assertEqual(self.case()['state'], 'verifying', self.case()['note'])
         self.assertEqual(execution_queue._claim_next_execution(), 3)
-        db.execute("UPDATE executions SET started_at=?,ended_at=?,status='success',exit_code=0 WHERE id=3",
-                   (db.utc_now(), db.utc_now()))
-        trials.advance()
+        self.local_success(3)
         self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
         self.assertEqual(db.fetch_one('SELECT status FROM executions WHERE id=1')['status'], 'failed')
         self.assertEqual(db.fetch_one('SELECT status FROM executions WHERE id=2')['status'], 'cancelled')
@@ -258,6 +266,89 @@ class LinkedTrial(TestCase):
         reply = client.post(self.c.setting_url, json=dict(enabled=True, revision=current['revision']))
         self.assertEqual(reply.status_code, 200, reply.text)
         self.c.thread_provider, self.c.thread_model = 'claudeAgent', 'department-model'
+        return client
+
+    def test_direct_without_cli_keeps_inbox_and_can_reenable_without_pending_cards(self):
+        self.direct()
+        client = self.c.drawer(mock_lark=False)
+
+        def toggle(enabled):
+            current = client.get(self.c.activity_url).json()['maintenance']
+            reply = client.post(self.c.setting_url, json=dict(enabled=enabled, revision=current['revision']))
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.json()['enabled'], enabled)
+            return reply.json()
+
+        with (patch.dict('os.environ', APPDATA=str(db.DATA_DIR)),
+              patch.object(local_notice.shutil, 'which', return_value=None),
+              patch.object(local_notice.subprocess, 'run') as spawn):
+            self.assertIn('仅站内提醒', toggle(True)['hint'])
+            self.remote()
+            self.assertEqual(json.loads(self.case()['binding'])['account'], '')
+            self.c.reply = 'waiting'
+            local_dispatch.check_threads(factory=self.factory)
+            self.assertEqual(self.case()['state'], 'uncertain')
+            self.assertFalse(db.fetch_all('SELECT * FROM repair_notices'))
+            self.c.reply = 'completed'
+            local_dispatch.check_threads(factory=self.factory)
+            trials.advance()
+            self.verify('remote')
+            self.remote_success()
+            self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
+            self.assertIsNone(local_notice.deliver())
+            self.assertFalse(db.fetch_all('SELECT * FROM repair_notices'))
+            items, unread = local_cases.inbox(self.c.actor)
+            self.assertEqual((unread, items[0]['status'], items[0]['trial_run_id']), (1, 'succeeded', 2))
+            toggle(False)
+            toggle(True)
+            spawn.assert_not_called()
+
+        # Logging in alone cannot redirect old cards or silently bind a shared computer.
+        with patch.object(local_notice, 'cli', side_effect=self.c.lark) as cli:
+            self.c.account = 'ou_later'
+            self.assertIsNone(local_notice.deliver())
+            cli.assert_not_called()
+            toggle(False)
+            toggle(True)
+        grant = json.loads(db.fetch_one('SELECT binding FROM local_t3_grants')['binding'])
+        self.assertEqual(grant['account'], local_notice.account(self.c.lark)[0])
+        self.assertEqual(json.loads(self.case()['binding'])['account'], '')
+        self.assertFalse(self.c.sent)
+
+    def test_direct_unbound_failure_stays_in_inbox_after_cli_login(self):
+        self.direct()
+        with patch.object(local_notice, 'cli_binary', return_value=None):
+            binding = local_admin.prepare(28, factory=self.factory, from_drawer=True)
+        self.assertEqual(binding['account'], '')
+        local_admin.enable(28, binding)
+        self.remote()
+        self.c.reply = 'failed'
+        local_dispatch.check_threads(factory=self.factory)
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertFalse(db.fetch_all('SELECT * FROM repair_notices'))
+        self.assertIsNone(local_notice.deliver(self.c.lark))
+        items, unread = local_cases.inbox(dict(role='user', id=8))
+        self.assertEqual((unread, items[0]['status']), (1, 'failed'))
+        self.assertFalse(self.c.sent)
+
+    def test_direct_stage_times_are_measured_and_only_visible_to_admins(self):
+        client = self.enable_from_drawer()
+        self.c.remote(digest=self.digest)
+        self.c.result()
+        url = '/api/local-t3/maintenance/remote/1'
+        self.assertNotIn('timings', client.get(url).json()['repair'])
+        with self.c.elapsed(4):
+            local_dispatch.start_one(self.factory)
+        with self.c.elapsed(31):
+            self.direct_finish(source=None)
+        with self.c.elapsed(48):
+            self.remote_success()
+        timings = [{'label':'排队', 'seconds':4}, {'label':'排错', 'seconds':27}, {'label':'重跑', 'seconds':17}]
+        self.assertEqual(client.get(url).json()['repair']['timings'], timings)
+        self.assertEqual(client.get(self.c.activity_url).json()['failure']['local_repair']['timings'], timings)
+        self.c.actor['role'] = 'user'
+        self.assertEqual(client.get(url).json()['repair'], {'label':'维护成功'})
+        self.assertEqual(client.get(self.c.activity_url).json()['failure']['local_repair'], {'label':'维护成功'})
 
     def test_drawer_uses_t3_department_default_for_original_remote_host(self):
         self.enable_from_drawer()
@@ -362,19 +453,22 @@ class LinkedTrial(TestCase):
         self.assertEqual(self.case()['state'], 'human')
         self.assertFalse((self.c.path/'.spiderfly-repairs').exists())
 
-    def test_direct_allows_free_edits_no_result_json_and_cleans_work_temp(self):
+    def test_direct_legacy_exit_code_and_only_own_scratch_is_cleaned(self):
         self.direct()
         work = self.c.path / 'work'
         work.mkdir()
         (work / 'preexisting.txt').write_bytes(b'keep-me')
-        self.local()
+        self.local(structured=False)
         case = self.case()
-        # Simulate AI writing temp files in work/ and adding imports + try/except in Python
+        # Another process creates a top-level directory during maintenance.
         (work / 'tmp_build').mkdir()
         (work / 'tmp_build' / 'pkg.zip').write_bytes(b'zip')
         free_fix = 'import os\ndef load():\n    try:\n        return int(os.environ.get("X", "12"))\n    except ValueError:\n        return 12\nprint(load())\n'
         self.direct_finish(free_fix)
         self.verify('local')
+        scratch = work / ('.spiderfly-' + case['id'])
+        (scratch/'build').mkdir(parents=True)
+        (scratch/'build'/'test.py').write_bytes(b'temporary')
         self.assertEqual(execution_queue._claim_next_execution(), 2)
         # Succeed with exit_code=0 and NO result.json at all!
         db.execute("UPDATE executions SET started_at=?,ended_at=?,status='success',exit_code=0 WHERE id=2",
@@ -383,7 +477,8 @@ class LinkedTrial(TestCase):
         self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
         self.assertEqual(db.fetch_one('SELECT active_version_id FROM maintenance_policies')['active_version_id'], 2)
         self.assertTrue((work / 'preexisting.txt').exists())
-        self.assertFalse((work / 'tmp_build').exists())
+        self.assertEqual((work / 'tmp_build' / 'pkg.zip').read_bytes(), b'zip')
+        self.assertFalse(scratch.exists())
         self.assertFalse((db.DATA_DIR / 't3-sources' / case['id']).exists())
 
     def test_direct_js_allows_catch_and_imports(self):
@@ -395,20 +490,16 @@ class LinkedTrial(TestCase):
         module.write_bytes(b'import fs from "node:fs";\nexport function load(){try{return 12;}catch(e){return 0;}}\n')
         self.direct_finish(source=None)
         self.verify('remote')
-        db.execute("UPDATE remote_runs SET started_at=?,finished_at=?,status='succeeded',exit_code=0 WHERE id=2",
-                   (db.utc_now(), db.utc_now()))
-        trials.advance()
+        self.remote_success()
         self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
         self.assertEqual(db.fetch_one('SELECT active_version_id FROM maintenance_policies')['active_version_id'], 2)
 
     def test_direct_transient_retry_and_manual_stop(self):
-        self.direct(assistant_text='已排查为临时网络抖动，无需改代码，可直接重跑。')
+        self.direct(assistant_text='并非无法修复。已确认无需人工处理，可原版重跑。')
         self.remote()
         self.direct_finish(source=None)
         self.verify('remote')
-        db.execute("UPDATE remote_runs SET started_at=?,finished_at=?,status='succeeded',exit_code=0 WHERE id=2",
-                   (db.utc_now(), db.utc_now()))
-        trials.advance()
+        self.remote_success()
         self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
         self.assertEqual(len(db.fetch_all('SELECT * FROM task_code_versions')), 1)
 
@@ -419,18 +510,206 @@ class LinkedTrial(TestCase):
         self.assertEqual(self.case()['state'], 'human')
         self.assertFalse(db.fetch_all('SELECT * FROM t3_trials'))
 
+    def test_direct_real_manual_request_after_negation_and_edits_still_stops(self):
+        self.direct(assistant_text='无需人工审批，但请先扫码，当前无法修复。')
+        self.remote()
+        self.direct_finish()
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertFalse(db.fetch_all('SELECT * FROM t3_trials'))
+
+    def test_direct_source_addition_removal_and_new_requirements_block_build(self):
+        self.direct()
+        self.local()
+        case = self.case()
+        binding = json.loads(case['binding'])
+        folder = self.c.path/'code'
+        folder.mkdir()
+        for name in ('helper.py', 'other.JS', 'new.mjs', 'config.cjs', 'requirements.txt'):
+            with self.subTest(name=name):
+                path = folder/name
+                path.write_bytes(b'')
+                with self.assertRaisesRegex(linked_t3.Manual, '源码文件清单|requirements.txt'):
+                    repair_sources.build(binding, case)
+                path.unlink()
+        (self.c.path/'demo.py').unlink()
+        self.direct_finish(source=None)
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertIn('删除', self.case()['note'])
+        self.assertFalse(db.fetch_all('SELECT * FROM t3_trials'))
+
+    def test_linked_modified_or_removed_requirements_need_review(self):
+        requirements = self.c.path/'requirements.txt'
+        requirements.write_bytes(b'example==1')
+        self.remote()
+        case = self.case()
+        requirements.unlink()
+        with self.assertRaisesRegex(linked_t3.Manual, 'requirements.txt'):
+            repair_sources.check_layout(json.loads(case['binding']))
+        requirements.write_bytes(b'example==2')
+        self.prepare()
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertIn('requirements.txt', self.case()['note'])
+        self.assertFalse(db.fetch_all('SELECT * FROM t3_trials'))
+
+    def test_direct_overlap_never_publishes_development_source(self):
+        (self.c.path/'demo.py').write_bytes(SOURCE.replace('11', '10').encode())
+        self.direct()
+        self.local()
+        self.direct_finish()
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertIn('重叠', self.case()['note'])
+        self.assertFalse(db.fetch_all('SELECT * FROM t3_trials'))
+        self.assertEqual(len(db.fetch_all('SELECT * FROM task_code_versions')), 1)
+
+    def test_direct_local_requires_original_structured_receipt(self):
+        self.direct()
+        self.local(single=True)
+        self.direct_finish()
+        self.verify('local')
+        self.assertEqual(execution_queue._claim_next_execution(), 2)
+        db.execute("UPDATE executions SET started_at=?,ended_at=?,status='success',exit_code=0 WHERE id=2",
+                   (db.utc_now(), db.utc_now()))
+        trials.advance()
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertIn('result.json', self.case()['note'])
+        self.assertEqual(db.fetch_one('SELECT active_version_id FROM maintenance_policies')['active_version_id'], 1)
+        self.assertFalse(db.fetch_one("SELECT 1 FROM repair_notices WHERE event='succeeded'"))
+
+    def test_direct_remote_requires_original_structured_receipt(self):
+        self.direct()
+        self.remote()
+        self.direct_finish()
+        self.verify('remote')
+        db.execute("UPDATE remote_runs SET started_at=?,finished_at=?,status='succeeded',exit_code=0 WHERE id=2",
+                   (db.utc_now(), db.utc_now()))
+        trials.advance()
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertIn('result.json', self.case()['note'])
+        self.assertEqual(db.fetch_one('SELECT digest FROM project_packages')['digest'], self.digest)
+
+    def test_direct_remote_legacy_exit_code_still_works(self):
+        self.direct()
+        self.c.remote(digest=self.digest)
+        local_dispatch.start_one(self.factory)
+        self.direct_finish(source=None)
+        self.verify('remote')
+        db.execute("UPDATE remote_runs SET started_at=?,finished_at=?,status='succeeded',exit_code=0 WHERE id=2",
+                   (db.utc_now(), db.utc_now()))
+        trials.advance()
+        self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
+
+    def test_direct_retryable_receipt_cannot_promote(self):
+        self.direct()
+        self.remote()
+        self.direct_finish()
+        self.verify('remote')
+        db.execute("UPDATE remote_runs SET started_at=?,finished_at=?,status='succeeded',exit_code=0 WHERE id=2",
+                   (db.utc_now(), db.utc_now()))
+        self.c.result(run=2, outcome_name='success', code='VERIFIED', retry=True)
+        trials.advance()
+        self.assertEqual(self.case()['state'], 'failed')
+        self.assertEqual(db.fetch_one('SELECT digest FROM project_packages')['digest'], self.digest)
+
     def test_direct_recognizes_already_completed_newer_run(self):
         self.direct()
         work = self.c.path / 'work'
         work.mkdir()
         self.local()
         (work / 'temp.log').write_bytes(b'tmp')
-        db.execute("""INSERT INTO executions(id,task_id,status,exit_code,started_at,ended_at,created_at)
-                      VALUES(2,28,'success',0,?,?,?)""", (db.utc_now(), db.utc_now(), db.utc_now()))
+        scratch = work / ('.spiderfly-' + self.case()['id'])
+        scratch.mkdir()
+        (scratch/'temp.log').write_bytes(b'tmp')
+        self.newer_local()
         local_dispatch.check_threads(factory=self.factory)
         self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
         self.assertFalse(db.fetch_all('SELECT * FROM t3_trials'))
-        self.assertFalse((work / 'temp.log').exists())
+        self.assertTrue((work / 'temp.log').exists())
+        self.assertFalse(scratch.exists())
+        evidence = json.loads(db.fetch_one('SELECT evidence FROM local_t3_runs WHERE run=1')['evidence'])
+        self.assertEqual((evidence['run'], evidence['digest'], evidence['version']), (2, self.digest, 'V1'))
+
+    def newer_local(self):
+        now = db.utc_now()
+        with db.transaction() as conn:
+            conn.execute("""INSERT INTO executions(id,task_id,status,exit_code,started_at,ended_at,created_at,
+                result_source,business_outcome,result_code) VALUES(2,28,'success',0,?,?,?,'result_json','success','OK')""",
+                         (now, now, now))
+            conn.execute("INSERT INTO project_executions VALUES(2,7,'demo.py',?)", (self.digest,))
+            local_cases.capture(conn, 'local', 2, 28)
+
+    def test_newer_local_success_requires_matching_release_task_and_receipt(self):
+        self.direct()
+        self.local()
+        self.newer_local()
+        case = self.case()
+        with db.transaction() as conn:
+            self.assertTrue(local_dispatch._newer_success(conn, case))
+            for sql in (
+                "UPDATE executions SET retryable=1 WHERE id=2",
+                "UPDATE executions SET business_outcome='failure' WHERE id=2",
+                "UPDATE executions SET manual_code='ACTION' WHERE id=2",
+                "UPDATE executions SET result_source='legacy' WHERE id=2",
+                "UPDATE executions SET started_at='2000-01-01T00:00:00+00:00' WHERE id=2",
+                "UPDATE executions SET ended_at=NULL WHERE id=2",
+                "UPDATE project_executions SET entry='other.py' WHERE execution_id=2",
+                "DELETE FROM project_executions WHERE execution_id=2",
+                "UPDATE tasks SET enabled=0",
+                "UPDATE tasks SET name='Changed'",
+                "DELETE FROM local_t3_grants",
+                "UPDATE task_code_versions SET approved=0",
+            ):
+                with self.subTest(sql=sql):
+                    conn.execute('SAVEPOINT evidence')
+                    conn.execute(sql)
+                    self.assertIsNone(local_dispatch._newer_success(conn, case))
+                    conn.execute('ROLLBACK TO evidence')
+                    conn.execute('RELEASE evidence')
+            conn.execute("UPDATE project_executions SET digest=? WHERE execution_id=2", ('a'*64,))
+        local_dispatch.check_threads(factory=self.factory)
+        trials.advance()
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertFalse(db.fetch_all('SELECT * FROM t3_trials'))
+        self.assertFalse(db.fetch_all("SELECT * FROM repair_notices WHERE event='succeeded'"))
+
+    def test_newer_remote_success_requires_original_machine_and_structured_receipt(self):
+        self.direct()
+        self.remote()
+        self.c.remote(run=2, status='succeeded', digest=self.digest)
+        case = self.case()
+        with db.connection() as conn:
+            self.assertIsNone(local_dispatch._newer_success(conn, case))
+        self.c.result(run=2, outcome_name='success', code='VERIFIED', message=fixtures.DAY+' 核验通过')
+        with db.transaction() as conn:
+            self.assertTrue(local_dispatch._newer_success(conn, case))
+            self.assertIsNone(local_dispatch._newer_success(conn, dict(case, batch='2024-03-29')))
+            conn.execute("""INSERT INTO agent_hosts(id,machine_id,name,public_key,approval_status,created_at,updated_at)
+                VALUES(5,'other','Other','test','approved',?,?)""", (self.c.now,self.c.now))
+            conn.execute('UPDATE remote_runs SET host_id=5 WHERE id=2')
+        local_dispatch.check_threads(factory=self.factory)
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertFalse(db.fetch_all('SELECT * FROM t3_trials'))
+        self.assertFalse(db.fetch_all("SELECT * FROM repair_notices WHERE event='succeeded'"))
+
+    def test_newer_script_success_checks_snapshot_and_rejects_task_only_changes(self):
+        self.direct()
+        self.local(single=True)
+        now = db.utc_now()
+        case = self.case()
+        with db.transaction() as conn:
+            snapshot = maintenance.capture_snapshot(conn, 28)
+            conn.execute("""INSERT INTO executions(id,task_id,status,exit_code,started_at,ended_at,created_at,
+                result_source,business_outcome,result_code,maintenance_snapshot,script_path_snapshot)
+                VALUES(2,28,'success',0,?,?,?,'result_json','success','OK',?,?)""",
+                         (now, now, now, snapshot, str(self.script)))
+            local_cases.capture(conn, 'local', 2, 28)
+            self.assertTrue(local_dispatch._newer_success(conn, case))
+            conn.execute("UPDATE executions SET script_path_snapshot='wrong' WHERE id=2")
+            self.assertIsNone(local_dispatch._newer_success(conn, case))
+            conn.execute("UPDATE executions SET script_path_snapshot=? WHERE id=2", (str(self.script),))
+            conn.execute("UPDATE tasks SET version=version+1 WHERE id=28")
+        local_dispatch.check_threads(factory=self.factory)
+        self.assertEqual(self.case()['state'], 'human')
+        self.assertFalse(db.fetch_all('SELECT * FROM t3_trials'))
 
     def test_direct_allows_already_published_version_then_runs_once(self):
         self.direct()
@@ -453,9 +732,7 @@ class LinkedTrial(TestCase):
         trials.advance()
         self.assertEqual(self.case()['state'], 'verifying', self.case()['note'])
         self.assertEqual(execution_queue._claim_next_execution(), 2)
-        db.execute("UPDATE executions SET started_at=?,ended_at=?,status='success',exit_code=0 WHERE id=2",
-                   (db.utc_now(), db.utc_now()))
-        trials.advance()
+        self.local_success()
         self.assertEqual(self.case()['state'], 'succeeded', self.case()['note'])
         self.assertEqual(len(db.fetch_all('SELECT * FROM task_code_versions')), 2)
 
@@ -502,6 +779,7 @@ class LinkedTrial(TestCase):
             self.assertEqual(setting['trial_label'],'维护成功')
             self.assertIn('已启用 V2',setting['hint'])
             self.assertIn('飞书已送达',setting['hint'])
+            self.assertEqual([item['label'] for item in setting['timings']], ['排队', '排错', '重跑'])
         self.assertEqual(len(self.c.sent),1)
         self.assertIn('V2',str(self.c.sent))
         self.c.remote(run=3,digest=run['project_digest'])
@@ -512,7 +790,7 @@ class LinkedTrial(TestCase):
                      {'t3_environment': 'local', 'manual_resume': {'sequence': 11}}):
             binding = {'task': {'path': 'D:/project'}, **mode}
             def body(info):
-                message = linked_t3.prompt(binding, {'run': 1}, info)
+                message = linked_t3.prompt(binding, {'run': 1, 'id': 'a'*32}, info)
                 rule, body_text = message.split('\n\n---\n\n', 1)
                 self.assertEqual(len(rule.splitlines()), 1)
                 return body_text
@@ -548,10 +826,7 @@ class LinkedTrial(TestCase):
         self.prepare()
         self.verify('local')
         self.assertEqual(execution_queue._claim_next_execution(),2)
-        db.execute("""UPDATE executions SET started_at=?,ended_at=?,status='success',exit_code=0,
-                   business_outcome='success',result_source='result_json',result_code='VERIFIED' WHERE id=2""",
-                   (db.utc_now(),db.utc_now()))
-        trials.advance()
+        self.local_success()
         self.assertEqual(self.case()['state'],'succeeded',self.case()['note'])
         self.assertEqual(db.fetch_one('SELECT active_version_id FROM maintenance_policies')['active_version_id'],2)
         self.assertEqual(self.script.read_bytes(),SOURCE.encode())
@@ -688,10 +963,7 @@ class LinkedTrial(TestCase):
         self.prepare(SOURCE, files=[], action='retry')
         self.verify('local')
         self.assertEqual(execution_queue._claim_next_execution(), 2)
-        db.execute("""UPDATE executions SET started_at=?,ended_at=?,status='success',exit_code=0,
-                   business_outcome='success',result_source='result_json',result_code='VERIFIED' WHERE id=2""",
-                   (db.utc_now(),db.utc_now()))
-        trials.advance()
+        self.local_success()
         self.assertEqual(self.case()['state'],'succeeded',self.case()['note'])
         self.assertEqual(len(db.fetch_all('SELECT * FROM task_code_versions')),1)
 

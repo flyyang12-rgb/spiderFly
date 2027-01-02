@@ -1,6 +1,7 @@
 """Ownership of Python failures. All writes below share the caller's short transaction."""
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -89,13 +90,16 @@ def _original(conn, kind, run):
             FROM remote_runs WHERE id=?""", (run,)).fetchone()
     row = conn.execute("""SELECT task_id,status,started_at,ended_at AS ended,NULL AS host_id,
         result_code IN ('FORCE_STOPPED','READONLY_INPUT_ERROR') AS stopped,
-        error_message AS error,maintenance_snapshot,exit_code,business_outcome,retryable,
+        error_message AS error,maintenance_snapshot,script_path_snapshot,exit_code,business_outcome,retryable,
         result_source,result_code,result_message,manual_code,manual_action_url
         FROM executions WHERE id=?""", (run,)).fetchone()
     if row:
         package = project_packages.for_execution(conn, run)
-        code = None if package else json.loads(row['maintenance_snapshot'] or '{}').get('code_version_id')
-        return dict(row, package=package and package['digest'], code=code)
+        snapshot = {} if package else json.loads(row['maintenance_snapshot'] or '{}')
+        if not isinstance(snapshot, dict):
+            raise ValueError('运行版本快照无效')
+        return dict(row, package=package and package['digest'], code=snapshot.get('code_version_id'),
+                    project=package, snapshot_task=snapshot.get('task_id'), snapshot_version=snapshot.get('task_version'))
 
 
 def digest(conn, row):
@@ -238,12 +242,32 @@ def is_trial(conn, kind, run):
         'SELECT 1 FROM t3_trials WHERE kind=? AND run=?', (kind, run)).fetchone() is not None
 
 
+def _timings(row):
+    """Only completed intervals with observed endpoints, using the original timeout clock."""
+    analysis, trial, finished = row['analysis_started_at'], row['trial_started_at'], row['finished']
+    stages = [('排队', row['created'], analysis), ('排错', analysis, trial or finished),
+              ('重跑', trial, finished)]
+    timings = []
+    for label, start, end in stages:
+        if not start or not end:
+            continue
+        try:
+            duration = datetime.fromisoformat(end) - datetime.fromisoformat(start)
+        except (TypeError, ValueError):
+            continue
+        if duration.total_seconds() >= 0:
+            timings.append(dict(label=label, seconds=int(duration.total_seconds())))
+    return timings
+
+
 def status(conn, kind, run):
     if not db.table_exists(conn, 'local_t3_runs'):
         return None
-    row = conn.execute("""SELECT c.state,c.note,c.id,c.thread_id,r.thread_pending,
+    row = conn.execute("""SELECT c.state,c.note,c.id,c.thread_id,r.thread_pending,c.created,r.finished,
+        json_extract(r.binding,'$.analysis_started_at') AS analysis_started_at,t.created_at AS trial_started_at,
         json_extract(r.binding,'$.title') AS title FROM local_t3_runs r
-        LEFT JOIN repair_cases c ON r.case_id=c.id WHERE r.kind=? AND r.run=?""", (kind, run)).fetchone()
+        LEFT JOIN repair_cases c ON r.case_id=c.id LEFT JOIN t3_trials t ON t.case_id=c.id
+        WHERE r.kind=? AND r.run=?""", (kind, run)).fetchone()
     if not row:
         return None
     labels = {'queued': '等待排错', 'analyzing': 'T3 排错中', 'review': '待核验', 'verifying': '原机验证中',
@@ -260,6 +284,8 @@ def status(conn, kind, run):
     status = dict(label=labels.get(state, '待核对维护状态'),
                 note=note if state in ('human','uncertain','banned','review','failed','stale') else '',
                 title=(row['title'] or '自动修复 ' + row['id']) if show_title else '')
+    if timings := _timings(row):
+        status['timings'] = timings
     return status
 
 

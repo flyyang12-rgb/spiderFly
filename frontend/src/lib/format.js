@@ -198,6 +198,26 @@ export function formatDuration(value, unit = '秒') {
   return display + unit
 }
 
+export function compactDuration(ms) {
+  if (ms == null) return ''
+  const sec = Math.max(0, Number(ms) || 0) / 1000
+  if (sec < 1) return '<1秒'
+  if (sec < 10) return Number(sec.toFixed(1)) + '秒'
+  const total = Math.round(sec)
+  if (total < 60) return total + '秒'
+  const m = Math.floor(total / 60), s = total % 60
+  return s ? `${m}分${s}秒` : `${m}分钟`
+}
+
+export function formatMaintenanceTimings(timings) {
+  if (!Array.isArray(timings)) return ''
+  return timings
+    .filter(stage => typeof stage?.label === 'string' && stage.label.trim() &&
+      Number.isFinite(stage.seconds) && stage.seconds >= 0)
+    .map(({ label, seconds }) => label.trim() + ' ' + (seconds === 0 ? '0秒' : compactDuration(seconds * 1000)))
+    .join(' · ')
+}
+
 // History shows the two largest units. The cell title keeps the exact time in seconds.
 export function formatHistoryDuration(ms) {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return '—'

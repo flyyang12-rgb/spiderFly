@@ -32,7 +32,7 @@ def take(conn, *, case_id):
 
 
 def record_success(conn, row, reason, change, result):
+    from . import local_notice
     body = json.dumps({'错误原因': reason, '修改内容': change, '处理结果': result}, ensure_ascii=False)
     conn.execute("UPDATE repair_cases SET state='succeeded',note=? WHERE id=?", (body, row['id']))
-    conn.execute("""INSERT OR IGNORE INTO repair_notices(case_id,owner,event,body)
-        VALUES (?,?,'succeeded',?)""", (row['id'], row['owner'], body))
+    local_notice.enqueue(conn, row['id'], 'succeeded', body)

@@ -16,18 +16,30 @@ CN = timezone(timedelta(hours=8))
 _PRIVATE = re.compile(r'[\r\n]|[A-Za-z]:[\\/]|https?://|(?:token|secret|password|密钥|密码)\s*[：:=]', re.I)
 
 
-def cli(args):
-    # Never pass JSON, identifiers or messages through the npm .cmd shim.
+def cli_binary() -> Path | None:
+    """Probe the executable without starting a process or using the npm .cmd shim."""
     binary = shutil.which('lark-cli.exe')
-    if not binary and os.environ.get('APPDATA'):
-        binary = Path(os.environ['APPDATA']) / 'npm/node_modules/@larksuite/cli/bin/lark-cli.exe'
-    if not binary or not Path(binary).is_file():
+    if binary and Path(binary).is_file():
+        return Path(binary)
+    if appdata := os.environ.get('APPDATA'):
+        path = Path(appdata) / 'npm/node_modules/@larksuite/cli/bin/lark-cli.exe'
+        if path.is_file():
+            return path
+    return None
+
+
+def cli(args):
+    binary = cli_binary()
+    if not binary:
         raise ValueError('找不到飞书 CLI 可执行文件')
     result = subprocess.run([str(binary), *args], shell=False, capture_output=True,
                             encoding='utf-8', timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     if result.returncode:
         raise ValueError('飞书 CLI 未确认')
     return json.loads(result.stdout)
+
+
+_DEFAULT_CLI = cli
 
 
 def account(call):
@@ -45,6 +57,16 @@ def cancel_attention(conn, key):
         WHERE case_id=? AND event='attention' AND state='pending'""", (key,))
 
 
+def enqueue(conn, key, event, body):
+    # An unbound grant is web-only until an administrator re-enables it after login.
+    # Never infer a recipient from the account signed in when a run finishes.
+    conn.execute("""INSERT OR IGNORE INTO repair_notices(case_id,owner,event,body)
+        SELECT c.id,c.owner,?,? FROM repair_cases c JOIN local_t3_runs r ON r.case_id=c.id
+        JOIN local_t3_grants g ON g.generation=r.generation AND g.task_id=r.task_id
+        WHERE c.id=? AND r.kind IN ('local','remote') AND json_extract(r.binding,'$.account')<>''""",
+        (event, body, key))
+
+
 def alert(conn, key, reason, progress, action, *, failed=False):
     """Only locally authored short text. Repeated polls share one alert per event."""
     event = 'failed' if failed else 'attention'
@@ -52,9 +74,7 @@ def alert(conn, key, reason, progress, action, *, failed=False):
         cancel_attention(conn, key)
     body = json.dumps({'错误原因': reason, '处理进度': progress, '需要操作': action,
                        'at': db.utc_now()}, ensure_ascii=False)
-    conn.execute("""INSERT OR IGNORE INTO repair_notices(case_id,owner,event,body)
-        SELECT c.id,c.owner,?,? FROM repair_cases c JOIN local_t3_runs r ON r.case_id=c.id
-        JOIN local_t3_grants g ON g.generation=r.generation AND r.kind IN ('local','remote') WHERE c.id=?""", (event, body, key))
+    enqueue(conn, key, event, body)
 
 
 def check_text(*values):
@@ -83,13 +103,17 @@ def card(name, fields, at, event='succeeded'):
                  'content': f'程序名称 · {name}\n{stamp}　{when:%Y-%m-%d %H:%M:%S}（北京时间）'}}]}}
 
 
-def deliver(call=cli):
+def deliver(call=None):
     """Claim one personal card. Green always requires independent evidence."""
+    if call is None:
+        call = cli
+    if call is _DEFAULT_CLI and not cli_binary():
+        return
     with db.transaction() as conn:
         row = conn.execute("""SELECT n.rowid,n.case_id,n.event,n.body,r.binding,r.finished FROM repair_notices n
             JOIN local_t3_runs r ON r.case_id=n.case_id JOIN repair_cases c ON c.id=r.case_id
             JOIN local_t3_grants g ON g.generation=r.generation AND r.kind IN ('local','remote')
-            WHERE n.state='pending' AND c.owner=n.owner AND (
+            WHERE n.state='pending' AND c.owner=n.owner AND json_extract(r.binding,'$.account')<>'' AND (
               (n.event='succeeded' AND c.state='succeeded' AND r.evidence IS NOT NULL AND r.finished IS NOT NULL)
               OR (n.event='failed' AND c.state='failed')
               OR (n.event='attention' AND c.state IN ('human','banned','uncertain','review')))

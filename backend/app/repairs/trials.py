@@ -176,8 +176,7 @@ def _match(conn, case, trial):
             or maintenance.read_source({'app_script_path': item['path']}) != item['source']):
         raise Manual('验证记录与候选版本、执行电脑不匹配')
     if trial['kind'] == 'local':
-        path = conn.execute('SELECT script_path_snapshot FROM executions WHERE id=?', (trial['run'],)).fetchone()[0]
-        if path != item['path']:
+        if result['script_path_snapshot'] != item['path']:
             raise Manual('本机验证入口不匹配')
     else:
         remote = conn.execute('SELECT * FROM remote_runs WHERE id=?', (trial['run'],)).fetchone()
@@ -187,12 +186,21 @@ def _match(conn, case, trial):
     return dict(item), result
 
 
-def _successful(conn, case, trial, result):
+def _requires_receipt(conn, case, trial):
+    if trial['kind'] == 'local':
+        return conn.execute("""SELECT 1 FROM executions WHERE id=? AND result_source='result_json'""",
+                            (case['run'],)).fetchone() is not None
+    return conn.execute("""SELECT 1 FROM remote_artifacts WHERE run_id IN (?,?) AND name='result.json'""",
+                        (case['run'], trial['run'])).fetchone() is not None
+
+
+def _successful(conn, case, trial, result, *, existing=False):
     if result['status'] in ('pending','queued','preparing','running','stopping','uncertain'):
         return False
     if (result['status'] not in ('success','succeeded') or result['exit_code'] != 0 or result['stopped']
             or not result['started_at'] or not result['ended']
-            or datetime.fromisoformat(result['started_at']) < datetime.fromisoformat(trial['created_at'])):
+            or not (datetime.fromisoformat(trial['created_at']) <= datetime.fromisoformat(result['started_at'])
+                    <= datetime.fromisoformat(result['ended']))):
         raise Failed('原机验证未成功，原版本保持不变')
     if trial['kind'] == 'local':
         from ..native_process import cleanup_confirmed
@@ -203,13 +211,18 @@ def _successful(conn, case, trial, result):
     else:
         receipt = local_outcome.remote_result(trial['run'])
     direct = json.loads(case['binding']).get('t3_environment') == linked_t3.LOCAL
+    valid = (receipt and receipt.outcome == 'success' and not receipt.manual_action_url
+             and not receipt.manual_code and not receipt.retryable)
+    same_batch = not case['batch'] or (receipt and re.match(re.escape(case['batch']) + r'(\s|$)', receipt.message))
     if direct:
-        if receipt and (receipt.outcome != 'success' or receipt.manual_action_url or receipt.manual_code
-                        or receipt.retryable):
+        if not receipt and _requires_receipt(conn, case, trial):
+            raise Manual('原机重跑缺少 result.json 成功回执，保留原版本')
+        if receipt and not valid:
             raise Failed('原机重跑业务未通过，原版本保持不变')
+        if existing and not same_batch:
+            raise Manual('新运行缺少同一业务批次的成功回执，请核对')
         return '原机重跑成功'
-    if (not receipt or receipt.outcome != 'success' or receipt.manual_action_url or receipt.manual_code
-            or receipt.retryable or (case['batch'] and not re.match(re.escape(case['batch']) + r'(\s|$)', receipt.message))):
+    if not valid or not same_batch:
         raise Manual('验证运行已结束，缺少同一业务批次的成功回执，保留原版')
     return project_checks.verify(conn, case, trial, receipt)
 

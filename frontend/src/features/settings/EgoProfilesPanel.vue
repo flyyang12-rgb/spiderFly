@@ -6,6 +6,7 @@ import { copyText } from '../localAutomations/watches'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
 import UiDialog from '../../components/UiDialog.vue'
 import EgoAvatar from '../../components/EgoAvatar.vue'
+import EgoNameHint from '../../components/EgoNameHint.vue'
 import { egoPlatform } from './useEgoProfiles'
 
 defineProps({
@@ -244,6 +245,7 @@ onMounted(() => {
         <label class="field">
           <span>Ego 名称</span>
           <input v-model="createForm.name" type="text" maxlength="80" autocomplete="off" placeholder="例如：JD_自营" required />
+          <EgoNameHint :names="[createForm.name]" />
         </label>
         <label class="field">
           <span>店铺全称</span>
@@ -351,6 +353,7 @@ onMounted(() => {
         <label class="field">
           <span>Ego 名称</span>
           <input v-model="editForm.name" type="text" maxlength="80" autocomplete="off" required />
+          <EgoNameHint :names="[editForm.name]" />
         </label>
         <label class="field">
           <span>店铺全称</span>

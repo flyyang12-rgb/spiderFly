@@ -74,15 +74,21 @@ def _read(path):
 
 def _workspace_files(project):
     found = {}
+    sources = []
+    requirements = {}
     for base, dirs, files in os.walk(project, onerror=_walk_error):
         parent = Path(base)
         dirs[:] = [name for name in dirs if not name.startswith('.') and name.casefold() not in
                    ('data', 'logs', 'docs', 'work', 'venv', 'node_modules', '__pycache__')
                    and (parent/name).resolve() == parent/name]
         for name in files:
+            path = parent / name
             if name.lower().endswith(SOURCES):
-                found.setdefault(name.casefold(), []).append(parent / name)
-    return found
+                found.setdefault(name.casefold(), []).append(path)
+                sources.append(path.relative_to(project).as_posix())
+            elif name.casefold() == 'requirements.txt':
+                requirements[path.relative_to(project).as_posix()] = sha256(_read(path)).hexdigest()
+    return found, sorted(sources), requirements
 
 
 def _walk_error(exc):
@@ -110,21 +116,13 @@ def _backup(case, name):
     return file
 
 
-def _work_snapshot(project: Path) -> list[str] | None:
-    work = project / 'work'
-    if not work.exists() and not work.is_symlink():
-        return []
-    if work.is_symlink():
-        return None
-    try:
-        info = work.lstat()
-        import stat
-        if (work.resolve() != work or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                or not stat.S_ISDIR(info.st_mode)):
-            return None
-        return sorted(item.name for item in work.iterdir())
-    except OSError:
-        return None
+def check_layout(binding):
+    """Only edits to existing package members can be replayed on the published version."""
+    _, sources, requirements = _workspace_files(Path(binding['task']['path']))
+    if sources != binding.get('source_files'):
+        raise Manual('项目源码文件清单不一致，请核对新增、删除或重命名的文件')
+    if requirements != binding.get('requirements_sha256'):
+        raise Manual('requirements.txt 已变化，请通过版本更新流程核对依赖')
 
 
 def stage(binding, case):
@@ -132,7 +130,8 @@ def stage(binding, case):
     snapshot = original(binding, case)
     direct = binding['t3_environment'] == linked_t3.LOCAL
     project = Path(binding['task']['path'])
-    found = _workspace_files(project)
+    found, sources, requirements = _workspace_files(project)
+    binding.update(source_files=sources, requirements_sha256=requirements)
     mapping = {}
     for name, data in snapshot.files.items():
         matches = _matching(project, found, name, data)
@@ -158,8 +157,7 @@ def stage(binding, case):
         from . import remote_t3
         with db.connection() as conn:
             title = remote_t3.format_title(conn, binding['task']['name'], case.get('created'))
-        binding.update(entry=snapshot.entry, workspace_files=mapping, title=title,
-                       verification={}, work_before=_work_snapshot(project))
+        binding.update(entry=snapshot.entry, workspace_files=mapping, title=title, verification={})
         return
     directory = linked_t3.folder(binding, case['id'])
     directory.mkdir(parents=True, exist_ok=True)
@@ -246,6 +244,7 @@ def _validate(before, after, name, *, direct=False):
 def build(binding, case):
     direct = binding.get('t3_environment') == linked_t3.LOCAL
     doc = linked_t3.decision(binding, case)
+    check_layout(binding)
     snapshot = original(binding, case)
     if direct and binding.get('already_published'):
         doc['files'] = []
@@ -266,12 +265,7 @@ def build(binding, case):
         old = _read(_backup(case, local))
         if sha256(old).hexdigest() != metadata['before']:
             raise Manual('维护开始前的备份校验失败')
-        try:
-            changed[name] = _merge(snapshot.files[name], old, current)
-        except Manual:
-            if not direct:
-                raise
-            changed[name] = current
+        changed[name] = _merge(snapshot.files[name], old, current)
     if direct:
         doc['files'] = sorted(modified)
         doc['action'] = 'repair' if modified else 'retry'

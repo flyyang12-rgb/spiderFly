@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from app import config, database as db, maintenance, project_packages, remote_maintenance, security
 from app.api import local_t3, tasks
 from app.repairs import local_admin as admin, local_cases as cases, local_dispatch as worker
-from app.repairs import codex, desktop, queue, local_guard as guard, local_notice as notice, local_outcome as outcome
+from app.repairs import codex, desktop, queue, triage, local_guard as guard, local_notice as notice, local_outcome as outcome
 from app.services import execution_queue, failure_reason, host_dispatch, run_history
 
 BASE, NEW = 'a' * 64, 'b' * 64
@@ -170,7 +170,7 @@ class Controller(TestCase):
         worker.start_one(self.factory)
         self.assertEqual(len(self.starts), 1, self.case()['note'])
 
-    def drawer(self):
+    def drawer(self, *, mock_lark=True):
         admin.pause(28)
         api = FastAPI()
         api.include_router(tasks.router)
@@ -179,7 +179,8 @@ class Controller(TestCase):
         api.dependency_overrides[security.ready_user] = lambda: self.actor
         self.enterContext(patch.object(config, 'PROJECT_ROOT', self.path.parents[2] / '主控' / 'SpiderFly'))
         self.transport = self.enterContext(patch.object(worker, 'transport', side_effect=self.factory))
-        self.enterContext(patch.object(notice, 'cli', side_effect=self.lark))
+        if mock_lark:
+            self.enterContext(patch.object(notice, 'cli', side_effect=self.lark))
         self.setting_url = '/api/local-t3/tasks/28/maintenance'
         self.activity_url = '/api/tasks/28/activity'
         return self.enterContext(TestClient(api, client=('127.0.0.1',1234)))
@@ -792,6 +793,37 @@ class Controller(TestCase):
         self.assertFalse(self.sent)
         self.assertEqual(self.case()['state'], 'succeeded')
         self.assertIsNone(notice.deliver(self.lark))
+
+    def test_missing_cli_does_not_claim_an_existing_card_or_block_injected_transport(self):
+        self.assertTrue(outcome.accept(self.verified()))
+        with (patch.dict(os.environ, APPDATA=str(db.DATA_DIR)),
+              patch.object(notice.shutil, 'which', return_value=None) as probe,
+              patch.object(notice.subprocess, 'run') as spawn):
+            self.assertIsNone(notice.deliver())
+            probe.assert_called_once_with('lark-cli.exe')
+            self.assertEqual(db.fetch_one('SELECT state FROM repair_notices')['state'], 'pending')
+            self.assertEqual(notice.deliver(self.lark), 'sent')
+            npm = db.DATA_DIR/'npm/node_modules/@larksuite/cli/bin/lark-cli.exe'
+            npm.parent.mkdir(parents=True)
+            npm.touch()
+            self.assertEqual(notice.cli_binary(), npm)
+            other = db.DATA_DIR/'lark-cli.exe'
+            other.touch()
+            probe.return_value = str(other)
+            self.assertEqual(notice.cli_binary(), other)
+            spawn.assert_not_called()
+
+    def test_negated_actions_do_not_mask_real_requests(self):
+        for value in ('无需人工处理', '不需要本人介入', '不用手动验证', '不必人工审批', '无须本人扫码登录',
+                      '并非无法修复', '并非需要人工', '未要求人工处理', '未人工介入', '无需重新登录'):
+            with self.subTest(value=value):
+                self.assertFalse(triage.manual_action(value))
+                self.assertFalse(worker._LOCAL_MANUAL_RE.search(triage.strip_negated(value)))
+        for value in ('需要人工', '请先扫码', '请重新登录', '无法修复', '未能修复', '无需审批，但需要人工处理'):
+            with self.subTest(value=value):
+                self.assertTrue(worker._LOCAL_MANUAL_RE.search(triage.strip_negated(value)))
+        self.assertEqual(triage.manual_action('无需人工处理，但请重新登录'), '请重新登录')
+        self.assertEqual(triage.manual_action('无需验证', required=True), '请人工处理')
 
     def test_real_agent_terminal_and_replay_use_only_one_route(self):
         self.remote(status='running')

@@ -11,6 +11,10 @@ import base64
 import hashlib
 import io
 import json
+import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -683,12 +687,12 @@ class HostApiTests(unittest.TestCase):
         ordinary = self.queue(host, task_id=ordinary_id)
         self.assertEqual(self.heartbeat(host)["run"]["id"], ordinary["id"])
         base = f"/api/agent/runs/{ordinary['id']}"
-        self.success(self.agent(host, "POST", base + "/claim"))
+        self.assertEqual(self.success(self.agent(host, "POST", base + "/claim"))["trigger_source"], "manual")
         self.success(self.events(host, ordinary["id"], {"seq":1, "kind":"finished", "status":"cancelled", "text":"", "exit_code":None}))
         base = f"/api/agent/runs/{run['id']}"
         self.assertEqual(self.heartbeat(host, agent_version="0.5.3")["run"]["id"], run["id"])
         self.assertEqual(self.agent(host, "GET", base + "/project.zip").status_code, 409)
-        self.success(self.agent(host, "POST", base + "/claim"))
+        self.assertEqual(self.success(self.agent(host, "POST", base + "/claim"))["trigger_source"], "schedule")
         self.assertEqual(self.agent(other, "GET", base + "/project.zip").status_code, 404)
         descriptor = self.success(self.agent(host, "GET", base + "/package"))
         self.assertNotIn("script", descriptor)
@@ -917,6 +921,16 @@ class HostApiTests(unittest.TestCase):
         retry = self.success(self.agent(host_id, "POST", f"/api/agent/runs/{run['id']}/claim"))
         self.assertEqual(first, retry)
         self.success(self.agent(host_id, "GET", package_path))
+
+    def test_claim_retries_keep_frozen_maintenance_source(self):
+        host = self.register()
+        actor = database.fetch_one("SELECT id,username FROM users WHERE username='admin'")
+        run = host_dispatch.create_run(host, self.task_id, str(uuid.uuid4()), actor, trigger_source="maintenance")
+        self.assertEqual(self.heartbeat(host, agent_version=host_dispatch.CURRENT_AGENT_VERSION)["run"]["id"], run["id"])
+        for _ in range(2):
+            claim = self.success(self.agent(host, "POST", f"/api/agent/runs/{run['id']}/claim"))
+            self.assertEqual(claim["trigger_source"], "maintenance")
+            self.assertEqual(claim["package_hash"], run["package_hash"])
 
     def test_controller_never_reoffers_an_authorized_claim_to_empty_journal(self):
         host_id = self.register()
@@ -1367,6 +1381,122 @@ class HostApiTests(unittest.TestCase):
         run = database.fetch_one("SELECT status,error FROM remote_runs WHERE id=?", (run_id,))
         self.assertEqual(run["status"], "cancelled")
         self.assertIn("撤销", run["error"])
+
+
+@unittest.skipUnless(os.name == "nt", "Windows PowerShell required")
+class ControllerDistributionTests(unittest.TestCase):
+    """Exercise the actual PowerShell entry points in disposable, synthetic repositories."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="sf-share-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.project = self.root / "SpiderFly"
+        self.scripts = self.project / "scripts"
+        self.scripts.mkdir(parents=True)
+        for name in ("setup-controller.ps1", "build-share-bundle.ps1"):
+            shutil.copyfile(Path(__file__).resolve().parents[2] / "scripts" / name, self.scripts / name)
+        self.output = self.root / "分享 目录"
+        self.vault = self.root / "Obsidian"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("SPIDERFLY_", "GIT_"))}
+        self.env.update(TEMP=str(self.root), TMP=str(self.root), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+    def powershell(self, script, *args, fail=False):
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-File",
+                                 self.scripts / script, *args], cwd=self.root, env=self.env, capture_output=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
+        self.assertEqual(result.returncode != 0, fail, (result.stdout, result.stderr))
+        return result
+
+    def commit(self, repo):
+        for args in (["init", "-q"], ["add", "-f", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                                        "commit", "-qm", "fixture"]):
+            subprocess.run(["git", *args], cwd=repo, env=self.env, check=True, capture_output=True)
+
+    def test_share_bundle_uses_commits_and_keeps_workspace_clean(self):
+        self.commit(self.project)
+        (self.project / ".env").touch()
+        self.vault.mkdir()
+        guide = self.vault / "知识库.md"
+        guide.write_text("committed", encoding="utf-8")
+        self.commit(self.vault)
+        guide.write_text("private draft", encoding="utf-8")
+        self.powershell("build-share-bundle.ps1", "-OutputDir", self.output, "-Zip")
+        bundle = self.output / "自动化工具箱"
+        self.assertTrue((bundle / "开始使用.md").is_file())
+        self.assertEqual((bundle / "Obsidian" / guide.name).read_text(encoding="utf-8"), "committed")
+        self.assertTrue((bundle / "SpiderFly/scripts/setup-controller.ps1").is_file())
+        self.assertFalse((bundle / "SpiderFly/.env").exists())
+        workspace = bundle / "Workspace"
+        self.assertTrue(workspace.is_dir())
+        self.assertEqual(list(workspace.iterdir()), [])
+        with zipfile.ZipFile(bundle.with_suffix(".zip")) as archive:
+            self.assertIn("自动化工具箱/Workspace/", archive.namelist())
+            self.assertIn("自动化工具箱/开始使用.md", archive.namelist())
+
+    def test_share_bundle_filters_unversioned_vault_and_blocks_committed_private_files(self):
+        self.commit(self.project)
+        for name in (".env", ".env.before-setup-1", "data/db", ".venv/a", "node_modules/a", "a.dpapi",
+                     "本机凭据/a", "a.credential.xml", "nested/.git/config", "guide.md"):
+            path = self.vault / "知识库" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        self.powershell("build-share-bundle.ps1", "-OutputDir", self.output, "-ObsidianPath", self.vault)
+        copied = self.output / "自动化工具箱/Obsidian/知识库"
+        self.assertEqual([p for p in copied.rglob("*") if p.is_file()], [copied / "guide.md"])
+        self.assertFalse((copied / "nested/.git").exists())
+        (self.project / ".env.before-setup-test").touch()
+        self.commit(self.project)
+        blocked = self.root / "blocked"
+        failure = self.powershell("build-share-bundle.ps1", "-OutputDir", blocked, "-Zip", fail=True)
+        self.assertIn(b".env.before-setup-test", failure.stderr)
+        self.assertFalse(list(blocked.iterdir()))
+        self.powershell("build-share-bundle.ps1", "-Commit", "HEAD~1", "-OutputDir", blocked)
+        self.assertTrue((blocked / "自动化工具箱").is_dir())
+        self.powershell("build-share-bundle.ps1", "-OutputDir", self.project / "bundle", fail=True)
+        self.assertFalse((self.project / "bundle").exists())
+        self.powershell("build-share-bundle.ps1", "-Commit", "HEAD~1", "-OutputDir", str(self.project) + os.sep, fail=True)
+        self.assertFalse((self.project / "自动化工具箱").exists())
+
+    def test_wizard_defaults_only_when_both_t3_keys_absent(self):
+        # Replace only the modal entry point. Never launch a service or configure the firewall.
+        script = self.scripts / "setup-controller.ps1"
+        probe = r"""
+Set-Variable HOME $projectRoot -Force
+$env:PATH = $projectRoot
+$env:APPDATA = $projectRoot
+$env:T3CODE_CLI_PATH = ''
+$before = Get-OptionalChecks
+$env:T3CODE_CLI_PATH = Join-Path $projectRoot 'test.cmd'
+[IO.File]::WriteAllText($env:T3CODE_CLI_PATH, 'exit 1')
+[IO.File]::WriteAllText((Join-Path $projectRoot 'lark-cli.exe'), '')
+[void][IO.Directory]::CreateDirectory((Join-Path (Split-Path $projectRoot) 'Workspace'))
+$after = Get-OptionalChecks
+$results = foreach ($line in @('', '# SPIDERFLY_T3_ENVIRONMENT_ID=old', 'SPIDERFLY_T3_ENVIRONMENT_ID=',
+        'SPIDERFLY_T3_ENVIRONMENT_ID = other', ' SPIDERFLY_T3_REMOTE_HOST = ', 'SPIDERFLY_T3_REMOTE_HOST=电脑甲')) {
+    if ($line) { [IO.File]::WriteAllLines($envPath, @($line), [Text.UTF8Encoding]::new($false)) }
+    Set-EnvValues @{ SPIDERFLY_PORT = 8000 }
+    Set-EnvValues @{ SPIDERFLY_PORT = 8001 }
+    @{line=$line; saved=[IO.File]::ReadAllLines($envPath)}
+}
+[IO.File]::WriteAllText((Join-Path $projectRoot 'checks.json'), (@{before=$before;after=$after;results=$results;
+    python=$pythonState.Text} | ConvertTo-Json -Depth 5))
+"""
+        original = script.read_text(encoding="utf-8-sig")
+        self.assertIn("[void]$form.ShowDialog()", original)
+        script.write_text(original.replace("[void]$form.ShowDialog()", probe), encoding="utf-8-sig")
+        self.powershell(script.name)
+        checks = json.loads((self.project / "checks.json").read_text(encoding="utf-8"))
+        self.assertIn("Python 3.12", checks["python"])
+        self.assertIn("普通任务可照常使用", checks["before"][0])
+        self.assertIn("同级", checks["before"][1])
+        self.assertIn("未安装（可选，已跳过）", checks["before"][2])
+        self.assertEqual(sum("已就绪" in line for line in checks["after"]), 3)
+        for index, case in enumerate(checks["results"]):
+            expected = [case["line"]] if case["line"] else []
+            if index < 2:
+                expected.append("SPIDERFLY_T3_ENVIRONMENT_ID=local")
+            self.assertEqual(case["saved"], expected + ["SPIDERFLY_PORT=8001"])
 
 
 if __name__ == "__main__":

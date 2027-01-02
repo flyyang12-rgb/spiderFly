@@ -114,7 +114,8 @@ def _enable(conn, task_id, binding):
     if task != binding['task'] or baseline != binding['baseline'] or cases.busy(conn, task_id):
         raise ValueError('绑定或占用状态已变化')
     if conn.execute("""SELECT 1 FROM repair_notices n JOIN local_t3_runs r ON r.case_id=n.case_id
-        WHERE r.kind IN ('local','remote') AND r.task_id=? AND n.state IN ('pending','sending')""", (task_id,)).fetchone():
+        WHERE r.kind IN ('local','remote') AND r.task_id=? AND (n.state='sending'
+            OR (n.state='pending' AND json_extract(r.binding,'$.account')<>''))""", (task_id,)).fetchone():
         raise ValueError('请先核对上一张个人维护卡的投递状态')
     if conn.execute("""SELECT 1 FROM local_t3_runs r JOIN repair_cases c ON r.case_id=c.id
         WHERE r.kind IN ('local','remote') AND r.task_id=? AND (c.state='review' OR r.thread_pending=1)""", (task_id,)).fetchone():
@@ -162,7 +163,9 @@ def setting(conn, task_id):
             result['hint'] = ''
         else:
             result['hint'] = 'T3 关联电脑排错，原机核验后有修改才发版，完成后发飞书'
-        recent = conn.execute("""SELECT c.state,c.published,c.note,t.run,t.kind,n.state AS delivery,
+        recent = conn.execute("""SELECT c.state,c.published,c.note,c.created,r.finished,t.run,t.kind,
+            t.created_at AS trial_started_at,n.state AS delivery,
+            json_extract(r.binding,'$.analysis_started_at') AS analysis_started_at,
             json_extract(r.evidence,'$.version') AS version
             FROM local_t3_runs r JOIN repair_cases c ON c.id=r.case_id
             JOIN t3_trials t ON t.case_id=c.id
@@ -174,6 +177,8 @@ def setting(conn, task_id):
                 result['trial_label'] = {'verifying':'原机验证中', 'succeeded':'维护成功',
                                          'human':'需人工处理', 'failed':'维护失败'}[recent['state']]
                 result['hint'] = recent['note']
+                if timings := cases._timings(recent):
+                    result['timings'] = timings
                 if recent['state'] == 'succeeded':
                     if target == LOCAL:
                         result['hint'] = ''
@@ -182,6 +187,8 @@ def setting(conn, task_id):
                         version = ('已启用 ' + recent['published'] if recent['published'] else
                                    '沿用 ' + (recent['version'] or '原版'))
                         result['hint'] = f"验证运行 #{recent['run']} 通过，{version}，{sent}"
+        if target == LOCAL and not saved.get('account') and not result.get('hint'):
+            result['hint'] = '仅站内提醒。如需飞书私卡，请核对主控飞书 CLI 登录账号后关闭再开启自动维护。'
     return result
 
 

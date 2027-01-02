@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { formatHistoryDuration } from '../src/lib/format.js'
+import { formatHistoryDuration, formatMaintenanceTimings } from '../src/lib/format.js'
 import { emptyHistoryFilters, historyDates } from '../src/features/executions/historyFilters.js'
 import { localErrorLog, missingReason, remoteLogBlocks } from '../src/features/executions/runLog.js'
 
@@ -10,6 +10,15 @@ test('运行记录区分未知和零耗时，短耗时保留毫秒，较长耗�
     [60000, '1 分钟'], [74000, '1分14秒'], [119990, '2 分钟'],
     [600000, '10 分钟'], [3599999, '1 小时'], [3660000, '1时1分'],
   ]) assert.equal(formatHistoryDuration(ms), text)
+})
+
+test('维护耗时保留阶段顺序和零值，跳过旧接口缺失值和异常值', () => {
+  for (const legacy of [null, undefined, {}, '12', []]) assert.equal(formatMaintenanceTimings(legacy), '')
+  assert.equal(formatMaintenanceTimings([
+    { label: '排队', seconds: 12 }, null, {}, { label: ' ', seconds: 4 },
+    { label: '排错', seconds: 95 }, { label: '未结束', seconds: null }, { label: '无效', seconds: -1 },
+    { label: '校验', seconds: 0 }, { label: '无效', seconds: Infinity }, { label: '重跑', seconds: 48 },
+  ]), '排队 12秒 · 排错 1分35秒 · 校验 0秒 · 重跑 48秒')
 })
 
 test('按北京时间计算今天、昨天和近七天，跨月跨年自动更新', () => {

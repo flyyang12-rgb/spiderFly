@@ -9,6 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_runtime import app, case, database, seed
 from app.api import host_presence
+from app.services.host_dispatch import CURRENT_AGENT_VERSION
 
 
 def check(browser, url, password):
@@ -26,7 +27,7 @@ def check(browser, url, password):
                 None if state == 'offline' else now, now, now)).lastrowid
             if state in ("ready", "missing"):
                 conn.execute("""UPDATE agent_hosts SET computer_name=?,remote_upgrade_ready=1,agent_version=?
-                             WHERE id=?""", ("DESKTOP-TEST01", "2.0.1" if state == "missing" else "0.5.5", host_id))
+                             WHERE id=?""", ("DESKTOP-TEST01", CURRENT_AGENT_VERSION if state == "missing" else "0.5.5", host_id))
             host_presence._ego[host_id] = (state if state not in ('old', 'offline') else 'ready', time.monotonic()+60)
     page = context.new_page()
     errors = []
@@ -110,7 +111,7 @@ def check(browser, url, password):
         if state in ('old', 'offline'):
             expect(upgrade).to_be_disabled()
         if state == 'ready':
-            upgrade = drawer.get_by_role('button', name='QA-ready：升级至 Agent 2.0.1')
+            upgrade = drawer.get_by_role('button', name=f'QA-ready：升级至 Agent {CURRENT_AGENT_VERSION}')
             expect(upgrade).to_be_enabled()
             expect(upgrade).to_have_css('background-color', 'rgb(255, 218, 89)')
         if state == 'missing':

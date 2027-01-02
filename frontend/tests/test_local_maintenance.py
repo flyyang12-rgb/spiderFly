@@ -73,11 +73,13 @@ def check_version_note(page, drawer, task, run):
         assert repair['label'] == '需人工处理' and repair['note'] == expected
     # A running controller can still return the previous wording on both reads.
     legacy = dict(repair, note='该次运行因旧版源码检查转人工。新运行按实际执行版本排错。')
+    legacy.pop('timings', None)
     with patch.object(local_cases, 'status', return_value=legacy):
         drawer.get_by_role('button', name='关闭任务详情').click()
         expect(drawer).to_have_count(0)
         page.locator(f'[data-object-key="task:{task}"] .auto-title').click()
         expect(drawer.locator('.maintenance-note')).to_have_text(expected)
+        expect(drawer.locator('.maintenance-timings')).to_have_count(0)
         expect(drawer.get_by_label('初步分析')).to_contain_text('合成失败')
         # No thread was created for this historical failure. Allow a manual launch.
         page.route('**/api/local-t3/open', lambda r: r.fulfill(json={}), times=1)
@@ -156,12 +158,15 @@ def check(browser, url, password, task, run):
             response = route.fetch()
             activity = response.json()
             activity.pop('maintenance', None)
+            activity['failure']['local_repair']['timings'] = [
+                dict(label='排队', seconds=12), dict(label='排错', seconds=95), dict(label='重跑', seconds=48)]
             route.fulfill(response=response, json=activity)
         page.route(f'**/api/tasks/{task}/activity', no_switch)
         drawer.get_by_role('button', name='关闭任务详情').click()
         expect(drawer).to_have_count(0)
         page.locator(f'[data-object-key="task:{task}"] .auto-title').click()
         record = drawer.get_by_label('维护记录', exact=True)
+        expect(record.locator('.maintenance-timings')).to_have_text('排队 12秒 · 排错 1分35秒 · 重跑 48秒')
         expect(record.get_by_role('button')).to_have_count(1)
         expect(record.get_by_role('button', name='维护失败，查看详情')).to_be_visible()
         expect(drawer.locator('footer .button')).to_have_text(['打开项目', '标记已处理', '重新运行', '去 T3 排错'])

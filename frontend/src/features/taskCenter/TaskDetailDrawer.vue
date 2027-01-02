@@ -3,7 +3,7 @@ import { buildT3DebugPrompt, hasValidAnalysis, useLocalT3 } from '../../lib/loca
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { request } from '../../lib/api'
 import { lastUpdate, offline } from '../../lib/connection'
-import { compactTime, formatDuration, formatTime, programStatusLabel, publicTableLabel, shanghaiDateKey,
+import { compactDuration, compactTime, formatDuration, formatTime, programStatusLabel, publicTableLabel, shanghaiDateKey,
   sourceLabel, tableLabel, taskOwnerName, timestampOf } from '../../lib/format'
 import { useWorkspaceContext } from '../../workspace/context'
 import WorkspaceIcon from '../../components/WorkspaceIcon.vue'
@@ -46,16 +46,6 @@ const runKey = run => run.kind + ':' + run.id
 const autoExpanded = ref(false)
 const canView = run => run.kind === 'local' || isAdmin.value
 const status = run => run.status === 'queued' ? '排队中' : programStatusLabel(run.status)
-function compactDuration(ms) {
-  if (ms == null) return ''
-  const sec = Math.max(0, Number(ms) || 0) / 1000
-  if (sec < 1) return '<1秒'
-  if (sec < 10) return Number(sec.toFixed(1)) + '秒'
-  const total = Math.round(sec)
-  if (total < 60) return total + '秒'
-  const m = Math.floor(total / 60), s = total % 60
-  return s ? `${m}分${s}秒` : `${m}分钟`
-}
 const runs = computed(() => {
   const latest = activity.value?.items || []
   if (recent.value) return latest
@@ -392,6 +382,7 @@ onBeforeUnmount(() => {
           <RepairObservation v-if="setting || (current.issue && maintenance?.label)" :key="task.id"
             :endpoint="setting ? '/local-t3/tasks/' + task.id + '/maintenance' : undefined"
             :note="(current.issue && repairNote) || setting?.hint || ''"
+            :timings="maintenance?.timings ?? setting?.timings"
             :revision="setting?.revision" :enabled="setting?.enabled" :disabled="setting?.version !== task.version"
             :label="setting && (setting.trial_label || (current.issue ? maintenance?.label : undefined))" @refresh="refreshMaintenance" @expired="handleSessionExpired">
             <template v-if="current.issue && maintenance?.label === '失败'" #default>

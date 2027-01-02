@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { request } from '../../lib/api'
 import { offline } from '../../lib/connection'
+import { formatMaintenanceTimings } from '../../lib/format'
 import { maintenanceBadge } from './watches'
 
 const props = defineProps({
@@ -10,11 +11,13 @@ const props = defineProps({
   revision: [String, Number],
   label: String,
   note: String,
+  timings: null,
   disabled: Boolean,
 })
 const emit = defineEmits(['refresh', 'expired'])
 const busy = ref(false), error = ref('')
 const badge = computed(() => maintenanceBadge(props.label))
+const durations = computed(() => formatMaintenanceTimings(props.timings))
 
 async function toggle() {
   if (!props.endpoint || busy.value || offline.value || props.disabled) return
@@ -53,6 +56,7 @@ async function toggle() {
         <i aria-hidden="true"></i>
       </button>
     </div>
+    <small v-if="durations" class="maintenance-timings" aria-label="维护阶段耗时">{{ durations }}</small>
     <p v-if="note" class="maintenance-note">{{ note }}</p>
     <p v-if="error" class="maintenance-alert" role="alert">{{ error }}</p>
   </section>
@@ -147,6 +151,15 @@ async function toggle() {
 .status-pill.failed { color: var(--state-failed); background: #fff0ec; border-color: #f4c8c0 }
 .status-pill.running { color: var(--state-running); background: #edf4fc; border-color: #c9def6 }
 .status-pill.running::before { animation: status-pulse 1.8s ease-in-out infinite }
+.maintenance-timings {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .maintenance-note { margin: 6px 0 0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere }
 .maintenance-alert {
   margin: 6px 0 0;

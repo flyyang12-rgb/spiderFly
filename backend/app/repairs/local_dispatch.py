@@ -264,6 +264,7 @@ def start_one(factory=None):
             return
         conn.execute('UPDATE repair_cases SET batch=? WHERE id=?', (batch, key))
         if linked:
+            binding['analysis_started_at'] = db.utc_now()
             try:
                 linked_t3.instructions(binding, case, message)
             except (OSError, ValueError):
@@ -292,19 +293,6 @@ def start_one(factory=None):
     _set(key, 'analyzing', '', reply['threadId'], reply['runId'])
 
 
-def _local_has_edits(binding) -> bool:
-    from hashlib import sha256
-    project = Path(binding['task']['path'])
-    for local, metadata in (binding.get('workspace_files') or {}).items():
-        try:
-            current = repair_sources._read(project / local)
-        except Exception:
-            return False
-        if sha256(current).hexdigest() != metadata['before']:
-            return True
-    return False
-
-
 def _last_assistant_text(snapshot) -> str:
     messages = snapshot.get('messages') if isinstance(snapshot, dict) else None
     if not isinstance(messages, list):
@@ -318,17 +306,54 @@ def _last_assistant_text(snapshot) -> str:
 
 
 def _newer_success(conn, case):
-    if case['kind'] == 'local':
-        return conn.execute(
-            """SELECT id FROM executions WHERE task_id=? AND id>? AND status='success' AND exit_code=0
-               ORDER BY id DESC LIMIT 1""",
-            (case['task_id'], case['run']),
-        ).fetchone()
-    return conn.execute(
-        """SELECT id FROM remote_runs WHERE task_id=? AND id>? AND status='succeeded' AND exit_code=0
-           ORDER BY id DESC LIMIT 1""",
-        (case['task_id'], case['run']),
-    ).fetchone()
+    """Accept one independently completed run only against the current approved release."""
+    from fastapi import HTTPException
+    from .. import project_packages
+    from . import trials
+
+    kind, task_id = case['kind'], case['task_id']
+    table, success = ('executions', 'success') if kind == 'local' else ('remote_runs', 'succeeded')
+    row = conn.execute(f"""SELECT id FROM {table} WHERE task_id=? AND id>? AND status=? AND exit_code=0
+                           ORDER BY id DESC LIMIT 1""", (task_id, case['run'], success)).fetchone()
+    if not row or local_cases.check(conn, case, trial=row['id']):
+        return None
+    run = row['id']
+    binding = json.loads(case['binding'])
+    version = conn.execute("""SELECT v.id,v.sequence,v.digest,v.requirements,v.source,v.path FROM maintenance_policies p
+        JOIN task_code_versions v ON v.id=p.active_version_id AND v.task_id=p.task_id
+        WHERE p.task_id=? AND v.approved=1""", (task_id,)).fetchone()
+    if not version or version['id'] != binding['base_id'] or local_cases.is_trial(conn, kind, run):
+        return None
+    package = project_packages.for_task(conn, task_id)
+    digest = package['digest'] if package else version['digest']
+    try:
+        result = local_cases._original(conn, kind, run)
+        if (not result or digest != case['baseline'] or result['task_id'] != task_id
+                or result['host_id'] != binding['task']['host']
+                or bool(result['package']) != bool(package) or local_cases.digest(conn, result) != digest
+                or (not package and result['code'] != version['id'])):
+            return None
+        if kind == 'remote':
+            remote = conn.execute("""SELECT r.project_entry,r.requirements,r.script,r.ego_profiles=o.ego_profiles AS same_ego
+                FROM remote_runs r JOIN remote_runs o ON o.id=? WHERE r.id=?""", (case['run'], run)).fetchone()
+            if (not remote['same_ego'] or remote['requirements'] != version['requirements']
+                    or (package and remote['project_entry'] != package['entry'])
+                    or (not package and remote['script'] != version['source'])):
+                return None
+        elif package:
+            frozen = result['project']
+            if frozen['app_id'] != package['app_id'] or frozen['entry'] != package['entry']:
+                return None
+        elif (result['snapshot_task'] != task_id or result['snapshot_version'] != case['version']
+              or result['script_path_snapshot'] != version['path']):
+            return None
+        trial = dict(kind=kind, run=run, created_at=case['created'])
+        if not trials._successful(conn, case, trial, result, existing=True):
+            return None
+    except (HTTPException, OSError, TypeError, ValueError):
+        # Unreadable or inconsistent evidence must leave the newer-run guard in place.
+        return None
+    return dict(id=run, digest=digest, version=f"V{version['sequence']}")
 
 
 def _sync_published_for_direct(conn, case, binding) -> bool:
@@ -350,7 +375,8 @@ def _sync_published_for_direct(conn, case, binding) -> bool:
     if not version:
         return False
     new_digest = package['digest'] if package else version['digest']
-    if task['version'] == case['version'] and new_digest == case['baseline']:
+    # A task edit alone cannot stand in for a newly approved release.
+    if new_digest == case['baseline'] and version['id'] == binding['base_id']:
         return False
     binding['base_id'] = version['id']
     binding['baseline'] = new_digest
@@ -414,7 +440,7 @@ def reconcile(case, factory=transport):
         return
     with db.transaction() as conn:
         # A late result releases the original project's editing guard, never reopens a failed case.
-        current = conn.execute("SELECT id,state,created,baseline,owner FROM repair_cases WHERE id=?", (key,)).fetchone()
+        current = conn.execute("SELECT id,state,created,baseline,owner,batch FROM repair_cases WHERE id=?", (key,)).fetchone()
         if (current and current['state'] in ('analyzing', 'uncertain')
                 and local_guard.expired(current['created'], db.utc_now())):
             local_guard.expire(conn, dict(current, kind=case['kind']))
@@ -424,33 +450,30 @@ def reconcile(case, factory=transport):
             return
         if not current or current['state'] not in ('analyzing','uncertain'):
             return
-        case = dict(case, baseline=current['baseline'], owner=current['owner'])
+        case = dict(case, baseline=current['baseline'], owner=current['owner'],
+                    created=current['created'], batch=current['batch'])
         if direct and meta['status'] == 'completed':
             binding['workspace'] = meta['projectId']
             conn.execute('UPDATE local_t3_runs SET binding=? WHERE case_id=?',
                          (json.dumps(binding, ensure_ascii=False), key))
+            if not binding.get('manual_resume'):
+                _sync_published_for_direct(conn, case, binding)
             newer = _newer_success(conn, case)
             if newer:
                 from . import project_finish
                 now = db.utc_now()
-                ver = conn.execute(
-                    """SELECT v.sequence,v.digest FROM maintenance_policies p JOIN task_code_versions v
-                       ON v.id=p.active_version_id WHERE p.task_id=?""",
-                    (case['task_id'],),
-                ).fetchone()
-                version_label = f"V{ver['sequence']}" if ver else '当前版本'
+                version_label = newer['version']
                 evidence = json.dumps(dict(kind=case['kind'], run=newer['id'], version=version_label,
-                                           outcome='原机运行已成功', changed=bool(_local_has_edits(binding))),
+                                           digest=newer['digest'], outcome='原机运行已成功',
+                                           changed=bool(binding.get('already_published'))),
                                       ensure_ascii=False)
                 conn.execute("UPDATE repair_cases SET thread_id=?,run_id=? WHERE id=?", (thread, run, key))
                 conn.execute('UPDATE local_t3_runs SET finished=?,evidence=? WHERE case_id=?', (now, evidence, key))
                 local_notice.cancel_attention(conn, key)
-                queue.record_success(conn, case, '原程序执行失败', '对话已直接完成修复并运行',
+                queue.record_success(conn, case, '原程序执行失败', '已核对原执行电脑的最新成功记录',
                                      f"原机运行 #{newer['id']} 已成功，当前 {version_label}。")
                 project_finish.cleanup_local(key, binding)
                 return
-            if not binding.get('manual_resume'):
-                _sync_published_for_direct(conn, case, binding)
         reason = local_cases.check(conn, case)
         state = 'human' if reason else 'review'
         if meta['status'] != 'completed':
@@ -460,16 +483,16 @@ def reconcile(case, factory=transport):
             if binding.get('manual_resume'):
                 if reply_text.strip().rsplit('\n', 1)[-1].strip(' *。') != '可安全重跑':
                     state, reason = 'human', '原对话未确认可安全重跑，请核对'
-            elif (not binding.get('already_published') and not _local_has_edits(binding)
-                  and reply_text and _LOCAL_MANUAL_RE.search(reply_text)):
+            elif _LOCAL_MANUAL_RE.search(triage.strip_negated(reply_text)):
                 state, reason = 'human', '对话提示需要人工处理或无法自动修复，未重跑'
         elif state == 'review' and binding.get('t3_environment'):
             reason = '正在核对关联电脑的修改和原执行版本'
         changed = conn.execute("""UPDATE repair_cases SET state=?,note=?,thread_id=?,run_id=?
             WHERE id=? AND state IN ('analyzing','uncertain')""",
             (state, reason or '原对话已结束，待核对修改、业务、版本及群回执', thread, run, key)).rowcount
-        if changed and state == 'failed':
+        if changed and state in ('failed', 'human'):
             conn.execute('UPDATE local_t3_runs SET finished=? WHERE case_id=?', (db.utc_now(), key))
+        if changed and state == 'failed':
             local_notice.alert(conn, key, reason, '本次自动维护已停止', '请核对原对话和项目修改', failed=True)
             if direct:
                 from . import project_finish

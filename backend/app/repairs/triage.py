@@ -24,8 +24,14 @@ def clean(value):
 
 
 ANALYSIS_WAIT = timedelta(seconds=90)
+_NEGATED = re.compile(
+    r'(?:无需|无须|不需要?|不用|不必|并非(?:需要?)?|未(?:要求|提示|需要?)?)\s*'
+    r'(?:由|请|再|先|进行|等待)?\s*'
+    r'(?:(?:人工|本人|手动)\s*){0,2}'
+    r'(?:处理|介入|操作|确认|核对|审批|输入验证码|验证码|验证|扫码(?:登录|验证)?|重新登录|'
+    r'无法(?:自动)?修复|无法自动登录)|'
+    r'(?:无需|无须|不需要?|不用|不必|并非(?:需要?)?|未)\s*(?:人工|本人|手动)')
 _RESOLVED = re.compile(
-    r'(?:无需|不需要|不用)(?:人工|手动)?(?:处理|介入|验证|审批|输入验证码|验证码|重新登录)|'
     r'(?:登录|验证|验证码|审批)(?:已)?(?:成功|通过|完成)|已完成(?:登录|验证|审批)|'
     r'登录(?:按钮|控件|元素|页面)(?=.{0,5}(?:定位|选择器|解析))|'
     r'第\s*【?\d+】?\s*(?:行|条指令)')
@@ -38,10 +44,15 @@ _HUMAN = re.compile(
     r'身份验证未通过|manual[ _-](?:required|action)|approval[ _-]pending', re.I)
 
 
+def strip_negated(text):
+    """Remove only the negated action, leaving any subsequent request intact."""
+    return _NEGATED.sub(' ', text)
+
+
 def manual_action(*values, required=False):
     """Only fixed instructions may enter a notice. Never copy a log or model reply."""
     for value in values:
-        text = _RESOLVED.sub('', (value or '')[-2000:])
+        text = _RESOLVED.sub('', strip_negated((value or '')[-2000:]))
         if not (_HUMAN.search(text) or _MANUAL.search(text)):
             continue
         if re.search(r'封禁|被封|冻结|停用|禁用|封号', text):
@@ -103,7 +114,7 @@ def cloud_route(value):
     waiting = _WAITING_FOR_AUTH.search(raw)
     unconfirmed = bool(_LOGIN_UNCONFIRMED.search(raw) or _LOGIN_CHECK_FAILED.search(raw))
     verified = not (waiting or unconfirmed or _LOGIN_NOT_COMPLETED.search(raw)) and bool(_VERIFIED.search(raw))
-    text = raw if waiting else _RESOLVED.sub('', _VERIFIED.sub('', raw) if verified else raw)
+    text = raw if waiting else _RESOLVED.sub('', strip_negated(_VERIFIED.sub('', raw) if verified else raw))
     timeout = bool(_TIMEOUT.search(text))
     if unconfirmed:
         # A program can name the login step without asking the operator to perform it.

@@ -26,7 +26,7 @@ from ..ego_profiles import decode_ego_profiles, encode_ego_profiles
 from . import failure_reason
 
 PROTOCOL_VERSION = 1
-CURRENT_AGENT_VERSION = "2.0.1"
+CURRENT_AGENT_VERSION = "2.0.2"
 SHARED_DISPATCH_VERSION = (2, 0, 1)
 PROJECT_AGENT_VERSION = (0, 5, 3)
 MINIMUM_AGENT_VERSION = "0.3.0"
@@ -786,7 +786,7 @@ def claim_run(host_id: int, run_id: int) -> dict:
             # An idempotent retry from the same durable local claim can safely
             # recover an authorization response lost before execution began.
             conn.execute("UPDATE remote_runs SET status='preparing' WHERE id=?", (run_id,))
-        return {**{key: run[key] for key in ("id", "task_name", "timeout_seconds", "package_hash")},
+        return {**{key: run[key] for key in ("id", "task_name", "timeout_seconds", "package_hash", "trigger_source")},
                 'environment_report_version': 1}
 
 

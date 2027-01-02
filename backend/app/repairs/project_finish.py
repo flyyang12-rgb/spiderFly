@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import logging
 from pathlib import Path
+import re
 import shutil
 import stat
 
@@ -55,23 +56,18 @@ def cleanup_backup(case_id: str) -> None:
         pass
 
 
-def _cleanup_work(project: Path, case_id: str, work_before) -> None:
+def _cleanup_work(project: Path, case_id: str) -> None:
+    if not re.fullmatch('[0-9a-f]{32}', case_id):
+        return
     work = project / 'work'
-    if not work.exists() or _is_reparse(work):
-        return
-    try:
-        if work.resolve() != work or not work.is_dir():
-            return
-    except OSError:
-        return
     scratch = work / ('.spiderfly-' + case_id)
-    if scratch.exists():
-        _remove_tree_safe(scratch)
-    if isinstance(work_before, list):
-        keep = set(work_before)
-        for child in list(work.iterdir()):
-            if child.name not in keep:
-                _remove_tree_safe(child)
+    try:
+        if not work.is_dir() or _is_reparse(work) or work.resolve() != work:
+            return
+        if scratch.is_dir() and scratch.resolve() == scratch:
+            _remove_tree_safe(scratch)
+    except OSError:
+        log.warning('本单临时目录未清理，请核对 %s', case_id)
 
 
 def cleanup_local(case_id: str, binding: dict) -> None:
@@ -80,7 +76,7 @@ def cleanup_local(case_id: str, binding: dict) -> None:
         project = Path(binding['task']['path'])
     except (KeyError, TypeError, ValueError):
         return
-    _cleanup_work(project, case_id, binding.get('work_before'))
+    _cleanup_work(project, case_id)
 
 
 def _append(path, marker, record):
@@ -128,7 +124,7 @@ def complete(case, trial, result, release):
         log.warning('跳过维护变更记录写入 #%s (%s)', case['task_id'], type(exc).__name__)
     if direct:
         cleanup_backup(key)
-        _cleanup_work(project, key, binding.get('work_before'))
+        _cleanup_work(project, key)
         return
     for name, digest in binding.get('instructions', {}).items():
         if name not in ('active.md', 'route.json'):

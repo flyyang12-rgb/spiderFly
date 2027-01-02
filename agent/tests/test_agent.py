@@ -183,6 +183,17 @@ class WorkerTests(TemporaryJournal):
             worker.run()
         self.assertEqual(self.outcome()["status"], "succeeded")
 
+    def test_only_maintenance_claim_marks_the_business_process(self):
+        worker = self.make_worker("import os\nassert os.environ['SPIDERFLY_TRIGGER_SOURCE'] == 'maintenance'\n")
+        with patch.dict(os.environ, SPIDERFLY_TRIGGER_SOURCE="maintenance"):
+            self.assertNotIn("SPIDERFLY_TRIGGER_SOURCE", worker.environment())  # Older controller
+            for source in ("manual", "schedule", "MAINTENANCE", None):
+                worker.run_info["trigger_source"] = source
+                self.assertNotIn("SPIDERFLY_TRIGGER_SOURCE", worker.environment())
+        worker.run_info["trigger_source"] = "maintenance"
+        worker.run()
+        self.assertEqual(self.outcome()["status"], "succeeded")
+
     def test_remote_run_injects_bound_ego_profiles(self):
         worker = self.make_worker(
             "import json, os\n"

@@ -107,6 +107,8 @@ class Worker(threading.Thread):
                     "SPIDERFLY_EXECUTION_ID": str(self.run_id),
                     "SPIDERFLY_ARTIFACT_DIR": str(self.artifacts),
                     "SPIDERFLY_RESULT_FILE": str(self.artifacts / "result.json")})
+        if self.run_info.get("trigger_source") == "maintenance":
+            env["SPIDERFLY_TRIGGER_SOURCE"] = "maintenance"
         if self.ego_profiles:
             env["SPIDERFLY_EGO_PROFILES"] = json.dumps(self.ego_profiles, ensure_ascii=False)
             if len(self.ego_profiles) == 1:

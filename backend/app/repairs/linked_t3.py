@@ -99,6 +99,7 @@ def prompt(binding, case, info):
         if retry := binding.get('manual_resume'):
             rule = (f"按 AGENTS.md 核对 V{retry['sequence']} 能否补跑 #{case['run']}，不要自行执行。"
                     "末行写「可安全重跑」或「需人工」。")
+        rule += f"测试临时文件只能写入 work/.spiderfly-{case['id']}/，不要清空 work 或创建链接。"
     else:
         rule = '按 AGENTS.md 修复异常，验证前不发业务通知，通过后发布并补发通知。'
     return f"{rule}\n\n---\n\n目录：{binding['task']['path']}\n{details}"

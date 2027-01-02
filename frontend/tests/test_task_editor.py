@@ -100,6 +100,42 @@ class TaskEditorTests(unittest.TestCase):
             expect(note).to_have_css(prop, field.evaluate('(el, key) => getComputedStyle(el)[key]', prop))
         expect(note).to_have_css('resize','none')
 
+    def test_ego_name_hint_is_advisory_in_editor_and_account_forms(self):
+        page, dialog = self.page, self.dialog
+        name = '分' * 64
+        picker = dialog.locator('.ego-picker')
+        picker.locator('.ego-add-trigger').click()
+        query = picker.locator('.ego-picker-search')
+        query.fill(name)
+        expect(picker.locator('.ego-name-hint')).to_have_count(0)
+        query.fill(name + '身')
+        expect(picker.locator('.ego-name-hint')).to_contain_text('70 登录底座')
+        query.press('Enter')
+        query.press('Escape')
+        expect(picker.locator('.ego-name-hint')).to_be_visible()
+        dialog.get_by_role('button', name='保存', exact=True).click()
+        expect(dialog).to_have_count(0)
+        saved = next(item for item in page.request.get(self.url + '/api/tasks').json() if item['id'] == self.task_id)
+        self.assertEqual(saved['ego_profiles'], [name + '身'])
+
+        page.get_by_text('管理中心', exact=True).first.click()
+        page.locator('.management-tabs').get_by_text('Ego 账号', exact=True).click()
+        page.get_by_role('button', name='新增账号').click()
+        create = page.locator('#ego-create-form')
+        create.locator('input').first.fill(name)
+        expect(create.locator('.ego-name-hint')).to_have_count(0)
+        full = name + '名' * 16
+        create.locator('input').first.fill(full)
+        expect(create.locator('.ego-name-hint')).to_be_visible()
+        create.get_by_role('button', name='保存').click()
+        row = page.locator('.ego-row').filter(has_text=full)
+        row.get_by_role('button', name='编辑').click()
+        edit = page.locator('#ego-edit-form')
+        expect(edit.locator('.ego-name-hint')).to_be_visible()
+        edit.locator('input').first.fill(name)
+        expect(edit.locator('.ego-name-hint')).to_have_count(0)
+        self.assertEqual(self.errors, [])
+
     def test_compact_edit_and_interval_save(self):
         page, dialog = self.page, self.dialog
         def computer(route):
